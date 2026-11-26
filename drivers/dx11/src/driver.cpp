@@ -21,9 +21,13 @@
 #include <cstdlib>
 #include <cstring>
 #include <map>
+#include <set>
 
 #include "formats.h"
 #include "shaders.h"
+#include "../../../lfsp/lfsp_api.h"
+#include "../../../lfsp/lfsp_defaults.h"
+#include "../../../lfsp/lfsp_keys.h"
 
 extern HMODULE g_Module;
 
@@ -31,6 +35,48 @@ namespace dx11z
 {
     namespace
     {
+        // An export of lfsp.asi with its type from lfsp/lfsp_api.h. While lfsp.asi or the export is missing it is
+        // looked up again, at most once a second, so a plugin loaded after the first use of dx11z is still found.
+        template <typename Fn>
+        class LfspExport
+        {
+        public:
+            explicit LfspExport(
+                const char * name
+            ) : m_Name( name )
+            {
+            }
+
+            // 'fn' is the export or nullptr. True on the first lookup and on the one that finds it later: then the
+            // caller reports the state.
+            bool Get(
+                Fn & fn
+            )
+            {
+                bool report = false;
+                if (m_Fn == nullptr)
+                {
+                    const ULONGLONG now = ::GetTickCount64();
+                    if (!m_Tried || now >= m_NextTry)
+                    {
+                        m_NextTry = now + 1000;
+                        if (HMODULE lfsp = ::GetModuleHandleA( "lfsp.asi" ))
+                            m_Fn = reinterpret_cast<Fn>(reinterpret_cast<void *>(::GetProcAddress( lfsp, m_Name )));
+                        report = !m_Tried || m_Fn != nullptr;
+                        m_Tried = true;
+                    }
+                }
+                fn = m_Fn;
+                return report;
+            }
+
+        private:
+            const char * m_Name;
+            Fn m_Fn = nullptr;
+            bool m_Tried = false;
+            ULONGLONG m_NextTry = 0;
+        };
+
         // Entries of the game changed by the driver (import slots, table entries, call targets), 4 bytes each. The game
         // frees the driver at exit; RestoreGamePatches puts them back, so nothing calls into the freed module.
         struct GamePatch
@@ -1659,85 +1705,176 @@ namespace dx11z
             m_ConfigForceTwoSided ? 1 : 0 );
 
 
+        ReadLfspConfig( false );
+    }
+
+
+    // Everything dx11z takes from lfsp.ini. Also run again by ReloadLfspConfig (with reload = true): then no hooks are
+    // installed.
+    void Driver::ReadLfspConfig( bool reload )
+    {
+        char path[MAX_PATH] = {};
+        ::GetModuleFileNameA( nullptr, path, MAX_PATH );
+        std::string ini = path;
+        const std::size_t slash = ini.find_last_of( "\\/" );
+        ini = (slash != std::string::npos ? ini.substr( 0, slash + 1 ) : std::string()) + "nfs5_enhanced.ini";
+
         // The light switches belong to the LFSP mod: '[Lights]' in lfsp.ini next to the game (doc/LICHT.md 8.2a).
         // A key missing there is still read from '[Dx11]' of nfs5_enhanced.ini (installs before 9.11b).
-        const std::string lights_ini = (slash != std::string::npos ? std::string( path, slash + 1 ) : std::string()) + "lfsp.ini";
+        // lfsp.ini next to lfsp.asi, the file the plugin itself reads (the ASI loader may load it from scripts\ or
+        // plugins\); without the plugin the one next to the game.
+        std::string lights_ini = (slash != std::string::npos ? std::string( path, slash + 1 ) : std::string()) + "lfsp.ini";
+        if (HMODULE lfsp = ::GetModuleHandleA( "lfsp.asi" ))
+        {
+            char asi[MAX_PATH] = {};
+            const DWORD n = ::GetModuleFileNameA( lfsp, asi, MAX_PATH );
+            std::string folder( asi, n );
+            const std::size_t cut = folder.find_last_of( "\\/" );
+            if (n > 0 && cut != std::string::npos)
+                lights_ini = folder.substr( 0, cut + 1 ) + "lfsp.ini";
+        }
         m_LfspIni = lights_ini;
+        // Startup report (LFSP C3): every key missing from lfsp.ini goes into dx11z.log once, with the built-in value used.
+        static std::set<std::string> reported;
+        static int missing = 0;
+        const auto report_missing = [&]( const char * section, const char * key, const char * fallback )
+        {
+            const LfspDefault * d = LfspFindDefault( section, key );
+            if (d != nullptr && (d->flags & (kLfspLegacy | kLfspOptional)) != 0)
+                return;
+            if (reported.insert( std::string( section ) + "]" + key ).second)
+            {
+                ++missing;
+                Log( "Config lfsp.ini: [%s] %s missing, built-in value '%s'", section, key, fallback );
+            }
+        };
+        const auto has_key = [&]( const char * section, const char * key )
+        {
+            char probe[4] = {};
+            ::GetPrivateProfileStringA( section, key, "\x01", probe, sizeof( probe ), m_LfspIni.c_str() );
+            return probe[0] != '\x01';
+        };
+        // Built-in values from the shared table lfsp/lfsp_defaults.h (the value at the call only for keys not in it); a
+        // number outside the range of the table is reported once.
+        const auto check_range = [&]( const char * section, const char * key )
+        {
+            const LfspDefault * d = LfspFindDefault( section, key );
+            if (d == nullptr || d->min[0] == 0)
+                return;
+            char text[64] = {};
+            ::GetPrivateProfileStringA( section, key, "", text, sizeof( text ), m_LfspIni.c_str() );
+            if (LfspOutOfRange( d, text ) && reported.insert( std::string( "range:" ) + section + "]" + key ).second)
+                Log( "Config lfsp.ini: [%s] %s = %s outside %s to %s, clamped", section, key, text, d->min, d->max );
+        };
+        const auto ini_string = [&]( const char * section, const char * key, const char * fallback, char * out, DWORD size, const char * file )
+        {
+            fallback = LfspDefaultText( section, key, fallback );
+            if (!has_key( section, key ))
+                report_missing( section, key, fallback );
+            else
+                check_range( section, key );
+            return ::GetPrivateProfileStringA( section, key, fallback, out, size, file );
+        };
+        const auto ini_int = [&]( const char * section, const char * key, int fallback, const char * file )
+        {
+            fallback = LfspDefaultInt( section, key, fallback );
+            if (!has_key( section, key ))
+            {
+                char text[16] = {};
+                std::snprintf( text, sizeof( text ), "%d", fallback );
+                report_missing( section, key, text );
+            }
+            else
+                check_range( section, key );
+            return ::GetPrivateProfileIntA( section, key, fallback, file );
+        };
+        if (!reload)
+            Log( "Config lfsp.ini: %s", lights_ini.c_str() );
         const auto light_value = [&]( const char * key, const char * fallback ) -> std::string
         {
+            fallback = LfspDefaultText( "Lights", key, fallback );
             char value[MAX_PATH] = {};
             ::GetPrivateProfileStringA( "Lights", key, "\x01", value, sizeof( value ), lights_ini.c_str() );
             if (value[0] == '\x01')
-                ::GetPrivateProfileStringA( "Dx11", key, fallback, value, sizeof( value ), ini.c_str() );
+            {
+                ::GetPrivateProfileStringA( "Dx11", key, "\x01", value, sizeof( value ), ini.c_str() );
+                if (value[0] == '\x01')
+                {
+                    report_missing( "Lights", key, fallback );
+                    std::snprintf( value, sizeof( value ), "%s", fallback );
+                }
+            }
+            else
+                check_range( "Lights", key );
             std::string text = value;
             while (!text.empty() && (text.back() == ' ' || text.back() == '\t'))
                 text.pop_back();
             return text;
         };
 
-        m_ConfigNightEdgeLight = ::GetPrivateProfileIntA( "Weather", "NightEdgeLight", 1, lights_ini.c_str() ) != 0;
+        m_ConfigNightEdgeLight = ini_int( "Weather", "NightEdgeLight", 1, lights_ini.c_str() ) != 0;
         Log( "Config NightEdgeLight %d", m_ConfigNightEdgeLight ? 1 : 0 );
         {
             char snow[32] = {};
-            ::GetPrivateProfileStringA( "Weather", "SnowWhite", "0.25", snow, sizeof( snow ), lights_ini.c_str() );
-            m_ConfigSnowWhite = ::GetPrivateProfileIntA( "Weather", "Enabled", 1, lights_ini.c_str() ) != 0 && std::atof( snow ) > 0.0;
+            ini_string( "Weather", "SnowWhite", "0.25", snow, sizeof( snow ), lights_ini.c_str() );
+            m_ConfigSnowWhite = ini_int( "Weather", "Enabled", 1, lights_ini.c_str() ) != 0 && std::atof( snow ) > 0.0;
             char cells[32] = {};
-            ::GetPrivateProfileStringA( "Weather", "CarDropCells", "110", cells, sizeof( cells ), lights_ini.c_str() );
+            ini_string( "Weather", "CarDropCells", "100", cells, sizeof( cells ), lights_ini.c_str() );
             m_ConfigCarDropCells = std::clamp( static_cast<float>(std::atof( cells )), 4.0f, 400.0f );
             char flow[32] = {};
-            ::GetPrivateProfileStringA( "Weather", "CarDropFlow", "0.005", flow, sizeof( flow ), lights_ini.c_str() );
+            ini_string( "Weather", "CarDropFlow", "0.005", flow, sizeof( flow ), lights_ini.c_str() );
             m_ConfigCarDropFlow = std::clamp( static_cast<float>(std::atof( flow )), 0.0f, 0.1f );
             char shine[32] = {};
-            ::GetPrivateProfileStringA( "Weather", "CarDropShine", "1.0", shine, sizeof( shine ), lights_ini.c_str() );
+            ini_string( "Weather", "CarDropShine", "1.6", shine, sizeof( shine ), lights_ini.c_str() );
             m_ConfigCarDropShine = std::clamp( static_cast<float>(std::atof( shine )), 0.0f, 5.0f );
             {
                 char value[32] = {};
-                m_ConfigPrecip = ::GetPrivateProfileIntA( "Weather", "Precip", 1, lights_ini.c_str() );
-                ::GetPrivateProfileStringA( "Weather", "PrecipRain", "7000", value, sizeof( value ), lights_ini.c_str() );
+                m_ConfigPrecip = ini_int( "Weather", "Precip", 1, lights_ini.c_str() );
+                ini_string( "Weather", "PrecipRain", "7000", value, sizeof( value ), lights_ini.c_str() );
                 m_ConfigPrecipRain = std::clamp( static_cast<float>(std::atof( value )), 0.0f, 60000.0f );
-                ::GetPrivateProfileStringA( "Weather", "PrecipSnow", "5000", value, sizeof( value ), lights_ini.c_str() );
+                ini_string( "Weather", "PrecipSnow", "5000", value, sizeof( value ), lights_ini.c_str() );
                 m_ConfigPrecipSnow = std::clamp( static_cast<float>(std::atof( value )), 0.0f, 60000.0f );
-                ::GetPrivateProfileStringA( "Weather", "PrecipBright", "1.0", value, sizeof( value ), lights_ini.c_str() );
+                ini_string( "Weather", "PrecipBright", "0.9", value, sizeof( value ), lights_ini.c_str() );
                 m_ConfigPrecipBright = std::clamp( static_cast<float>(std::atof( value )), 0.0f, 4.0f );
                 Log( "Precipitation (dx11z p2): %s, rain %.0f streaks, snow %.0f flakes, bright %.2f", m_ConfigPrecip > 0 ? "own" : "the game's",
                     m_ConfigPrecipRain, m_ConfigPrecipSnow, m_ConfigPrecipBright );
             }
             char snow_soft[32] = {};
-            ::GetPrivateProfileStringA( "Weather", "CarSnowSoft", "1.0", snow_soft, sizeof( snow_soft ), lights_ini.c_str() );
+            ini_string( "Weather", "CarSnowSoft", "1.0", snow_soft, sizeof( snow_soft ), lights_ini.c_str() );
             m_ConfigCarSnowSoft = std::clamp( static_cast<float>(std::atof( snow_soft )), 0.0f, 5.0f );
             char snow_bright[32] = {};
-            ::GetPrivateProfileStringA( "Weather", "CarSnowBright", "0.5", snow_bright, sizeof( snow_bright ), lights_ini.c_str() );
+            ini_string( "Weather", "CarSnowBright", "0.5", snow_bright, sizeof( snow_bright ), lights_ini.c_str() );
             m_ConfigCarSnowBright = std::clamp( static_cast<float>(std::atof( snow_bright )), 0.0f, 2.0f );
             Log( "Weather fx (dx11z weather w1: storm, lightning, snow white): SnowWhite %s, track draw hook %s", snow,
                 m_ConfigSnowWhite ? "wanted" : "not needed" );
         }
-        m_ConfigHeadlights = std::clamp( std::atoi( light_value( "Headlights", "0" ).c_str() ), 0, 2 );
-        m_ConfigHeadlightsDay = std::clamp( std::atoi( light_value( "HeadlightsDay", "0" ).c_str() ), 0, 2 );
+        m_ConfigHeadlights = std::clamp( std::atoi( light_value( "Headlights", "1" ).c_str() ), 0, 2 );
+        m_ConfigHeadlightsDay = std::clamp( std::atoi( light_value( "HeadlightsDay", "1" ).c_str() ), 0, 2 );
         m_ConfigDayStrength = std::clamp( static_cast<float>(std::atof( light_value( "HeadlightsDayStrength", "1.0" ).c_str() )), 0.0f, 4.0f );
         m_ConfigDayColour = static_cast<std::uint32_t>(std::strtoul( light_value( "HeadlightsDayColour", "808080" ).c_str(), nullptr, 16 )) & 0xFFFFFFu;
-        m_ConfigDayRange = std::clamp( static_cast<float>(std::atof( light_value( "HeadlightsDayRange", "1.0" ).c_str() )), 0.25f, 4.0f );
+        m_ConfigDayRange = std::clamp( static_cast<float>(std::atof( light_value( "HeadlightsDayRange", "0.9" ).c_str() )), 0.25f, 4.0f );
 
-        m_ConfigHeadMapFile = light_value( "HeadlightsMap", "" );
+        m_ConfigHeadMapFile = light_value( "HeadlightsMap", "drivers\\headlights_low.bmp" );
         if (!m_ConfigHeadMapFile.empty() && m_ConfigHeadMapFile.find( ':' ) == std::string::npos)
             m_ConfigHeadMapFile = (slash != std::string::npos ? std::string( path, slash + 1 ) : std::string()) + m_ConfigHeadMapFile;
 
-        m_ConfigHighRange = std::clamp( static_cast<float>(std::atof( light_value( "HeadlightsHighRange", "1.0" ).c_str() )), 1.0f, 4.0f );
-        m_ConfigHighWidth = std::clamp( static_cast<float>(std::atof( light_value( "HeadlightsHighWidth", "1.0" ).c_str() )), 0.25f, 2.0f );
-        m_ConfigHighStrength = std::clamp( static_cast<float>(std::atof( light_value( "HeadlightsHighStrength", "1.2" ).c_str() )), 0.0f, 4.0f );
+        m_ConfigHighRange = std::clamp( static_cast<float>(std::atof( light_value( "HeadlightsHighRange", "1.5" ).c_str() )), 1.0f, 4.0f );
+        m_ConfigHighWidth = std::clamp( static_cast<float>(std::atof( light_value( "HeadlightsHighWidth", "1.2" ).c_str() )), 0.25f, 2.0f );
+        m_ConfigHighStrength = std::clamp( static_cast<float>(std::atof( light_value( "HeadlightsHighStrength", "1.5" ).c_str() )), 0.0f, 4.0f );
         // 'HeadlightsHighHeight' is the height reach on walls (1 = as low beam, 2 = twice as high); the shader takes the
         // inverse as factor on the vertical falloff
-        m_ConfigHighHeight = 1.0f / std::clamp( static_cast<float>(std::atof( light_value( "HeadlightsHighHeight", "2.5" ).c_str() )), 0.5f, 10.0f );
+        m_ConfigHighHeight = 1.0f / std::clamp( static_cast<float>(std::atof( light_value( "HeadlightsHighHeight", "1.5" ).c_str() )), 0.5f, 10.0f );
         Log( "Config high beam: range %.2f width %.2f strength %.2f height %.2f", m_ConfigHighRange, m_ConfigHighWidth, m_ConfigHighStrength,
             m_ConfigHighHeight );
 
         m_ConfigTailGlow = std::clamp( std::atoi( light_value( "TailGlow", "1" ).c_str() ), 0, 1 );
         m_ConfigTailColour = static_cast<std::uint32_t>(std::strtoul( light_value( "TailGlowColour", "FF1A0A" ).c_str(), nullptr, 16 )) & 0xFFFFFFu;
         m_ConfigTailStrength = std::clamp( static_cast<float>(std::atof( light_value( "TailGlowStrength", "0" ).c_str() )), 0.0f, 4.0f );
-        m_ConfigTailBrake = std::clamp( static_cast<float>(std::atof( light_value( "TailGlowBrake", "0.41" ).c_str() )), 0.0f, 4.0f );
+        m_ConfigTailBrake = std::clamp( static_cast<float>(std::atof( light_value( "TailGlowBrake", "0.3" ).c_str() )), 0.0f, 4.0f );
         m_ConfigTailSignals = std::clamp( static_cast<float>(std::atof( light_value( "TailGlowSignals", "0.3" ).c_str() )), 0.0f, 4.0f );
-        m_ConfigTailLights = std::clamp( static_cast<float>(std::atof( light_value( "TailGlowLights", "0.12" ).c_str() )), 0.0f, 4.0f );
+        m_ConfigTailLights = std::clamp( static_cast<float>(std::atof( light_value( "TailGlowLights", "0.2" ).c_str() )), 0.0f, 4.0f );
         m_ConfigTailReverse = std::clamp( static_cast<float>(std::atof( light_value( "TailGlowReverse", "0.35" ).c_str() )), 0.0f, 4.0f );
-        m_ConfigTailOffset = std::clamp( static_cast<float>(std::atof( light_value( "TailGlowOffset", "2.1" ).c_str() )), 0.0f, 10.0f );
+        m_ConfigTailOffset = std::clamp( static_cast<float>(std::atof( light_value( "TailGlowOffset", "2.3" ).c_str() )), 0.0f, 10.0f );
         m_ConfigTailReach = std::clamp( static_cast<float>(std::atof( light_value( "TailGlowReach", "1.5" ).c_str() )), 0.1f, 20.0f );
         m_ConfigTailWidth = std::clamp( static_cast<float>(std::atof( light_value( "TailGlowWidth", "0.6" ).c_str() )), 0.0f, 3.0f );
         m_ConfigTailSpread = std::clamp( static_cast<float>(std::atof( light_value( "TailGlowSpread", "0.5" ).c_str() )), 0.05f, 5.0f );
@@ -1753,26 +1890,26 @@ namespace dx11z
             const auto water_value = [&]( const char * key, const char * fallback ) -> std::string
             {
                 char value[1024] = {};
-                ::GetPrivateProfileStringA( "Water", key, fallback, value, sizeof( value ), lights_ini.c_str() );
+                ini_string( "Water", key, fallback, value, sizeof( value ), lights_ini.c_str() );
                 return value;
             };
 
             m_ConfigReflections = std::clamp( std::atoi( water_value( "Reflections", "1" ).c_str() ), 0, 1 );
             m_ConfigReflectionStrength = std::clamp( static_cast<float>(std::atof( water_value( "ReflectionStrength", "0.6" ).c_str() )), 0.0f, 1.0f );
-            m_ConfigReflectionTint = static_cast<std::uint32_t>(std::strtoul( water_value( "ReflectionTint", "FFFFFF" ).c_str(), nullptr, 16 )) & 0xFFFFFFu;
-            m_ConfigGuardBand = ::GetPrivateProfileIntA( "World", "GuardBand", 0, lights_ini.c_str() ) != 0;
+            m_ConfigReflectionTint = static_cast<std::uint32_t>(std::strtoul( water_value( "ReflectionTint", "C8D2DC" ).c_str(), nullptr, 16 )) & 0xFFFFFFu;
+            m_ConfigGuardBand = ini_int( "World", "GuardBand", 0, lights_ini.c_str() ) != 0;
             {
                 char bias[32] = {};
-                ::GetPrivateProfileStringA( "World", "SkidDepthBias", "0.003", bias, sizeof( bias ), lights_ini.c_str() );
+                ini_string( "World", "SkidDepthBias", "0.003", bias, sizeof( bias ), lights_ini.c_str() );
                 m_ConfigSkidBias = std::clamp( static_cast<float>(std::atof( bias )), 0.0f, 0.1f );
-                ::GetPrivateProfileStringA( "World", "TextureLodBias", "0", bias, sizeof( bias ), lights_ini.c_str() );
+                ini_string( "World", "TextureLodBias", "0", bias, sizeof( bias ), lights_ini.c_str() );
                 m_ConfigTextureLodBias = std::clamp( static_cast<float>(std::atof( bias )), -2.0f, 4.0f );
             }
-            m_ConfigForceMips = ::GetPrivateProfileIntA( "World", "ForceMips", 0, lights_ini.c_str() ) != 0;
-            m_ConfigReflectionDebug = std::clamp( static_cast<int>(::GetPrivateProfileIntA( "Water", "ReflectionDebug", 0, lights_ini.c_str() )), 0, 4 );
+            m_ConfigForceMips = ini_int( "World", "ForceMips", 0, lights_ini.c_str() ) != 0;
+            m_ConfigReflectionDebug = std::clamp( static_cast<int>(ini_int( "Water", "ReflectionDebug", 0, lights_ini.c_str() )), 0, 4 );
             m_ConfigReflectionTwoSided = std::clamp( std::atoi( water_value( "ReflectionTwoSided", "1" ).c_str() ), 0, 1 );
-            m_ConfigReflectionWaves = std::clamp( static_cast<float>(std::atof( water_value( "ReflectionWaves", "3" ).c_str() )), 0.0f, 20.0f );
-            m_ConfigReflectionBlur = std::clamp( static_cast<float>(std::atof( water_value( "ReflectionBlur", "2" ).c_str() )), 0.0f, 20.0f );
+            m_ConfigReflectionWaves = std::clamp( static_cast<float>(std::atof( water_value( "ReflectionWaves", "1" ).c_str() )), 0.0f, 20.0f );
+            m_ConfigReflectionBlur = std::clamp( static_cast<float>(std::atof( water_value( "ReflectionBlur", "3" ).c_str() )), 0.0f, 20.0f );
             m_ConfigReflectionFresnel = std::clamp( static_cast<float>(std::atof( water_value( "ReflectionFresnel", "0.3" ).c_str() )), 0.0f, 1.0f );
             m_ConfigShoreFade = std::clamp( static_cast<float>(std::atof( water_value( "ShoreFade", "0.27" ).c_str() )), 0.0f, 0.9f );
             m_ConfigShoreWaterLight = std::clamp( static_cast<float>(std::atof( water_value( "ShoreWaterLight", "1" ).c_str() )), 0.0f, 1.0f );
@@ -1781,25 +1918,25 @@ namespace dx11z
             m_ConfigWaterEvenColour = std::clamp( std::atoi( water_value( "WaterEvenColour", "2" ).c_str() ), 0, 2 );
             m_ConfigReflectionScale = std::clamp( static_cast<float>(std::atof( water_value( "ReflectionScale", "0.5" ).c_str() )), 0.25f, 1.0f );
             m_ConfigReflectionGrazing = std::clamp( static_cast<float>(std::atof( water_value( "ReflectionGrazing", "1" ).c_str() )), 0.0f, 1.0f );
-            m_ConfigWaterEdgeFade = std::clamp( static_cast<float>(std::atof( water_value( "EdgeFade", "40" ).c_str() )), 0.0f, 200.0f );
+            m_ConfigWaterEdgeFade = std::clamp( static_cast<float>(std::atof( water_value( "EdgeFade", "120" ).c_str() )), 0.0f, 200.0f );
             m_ConfigReflectionSky = std::clamp( std::atoi( water_value( "ReflectionSky", "1" ).c_str() ), 0, 1 );
             m_ConfigRemoveBaked = std::clamp( std::atoi( water_value( "RemoveBakedReflections", "1" ).c_str() ), 0, 1 );
             // Cheaper reflections (REFLEXION-WETTER.md 9.13d), each as before by default.
-            m_ConfigReflectionSimpleShader = std::clamp( std::atoi( water_value( "ReflectionSimpleShader", "0" ).c_str() ), 0, 1 );
-            m_ConfigReflectionMinSize = std::clamp( static_cast<float>(std::atof( water_value( "ReflectionMinSize", "0" ).c_str() )), 0.0f, 200.0f );
-            m_ConfigReflectionMirrorView = std::clamp( std::atoi( water_value( "ReflectionMirrorView", "1" ).c_str() ), 0, 1 );
-            m_ConfigReflectionSkyScale = std::atof( water_value( "ReflectionSkyScale", "1" ).c_str() ) < 0.75 ? 0.5f : 1.0f;
-            m_ConfigReflectionLights = std::clamp( std::atoi( water_value( "ReflectionLights", "0" ).c_str() ), 0, 1 );
+            m_ConfigReflectionSimpleShader = std::clamp( std::atoi( water_value( "ReflectionSimpleShader", "1" ).c_str() ), 0, 1 );
+            m_ConfigReflectionMinSize = std::clamp( static_cast<float>(std::atof( water_value( "ReflectionMinSize", "20" ).c_str() )), 0.0f, 200.0f );
+            m_ConfigReflectionMirrorView = std::clamp( std::atoi( water_value( "ReflectionMirrorView", "0" ).c_str() ), 0, 1 );
+            m_ConfigReflectionSkyScale = std::atof( water_value( "ReflectionSkyScale", "0.5" ).c_str() ) < 0.75 ? 0.5f : 1.0f;
+            m_ConfigReflectionLights = std::clamp( std::atoi( water_value( "ReflectionLights", "1" ).c_str() ), 0, 1 );
             m_ConfigReflectionLightBoost = std::clamp( static_cast<float>(std::atof( water_value( "ReflectionLightBoost", "3" ).c_str() )), 0.0f, 16.0f );
-            m_ConfigReflectionLightStreak = std::clamp( static_cast<float>(std::atof( water_value( "ReflectionLightStreak", "6" ).c_str() )), 0.0f, 40.0f );
+            m_ConfigReflectionLightStreak = std::clamp( static_cast<float>(std::atof( water_value( "ReflectionLightStreak", "6.5" ).c_str() )), 0.0f, 40.0f );
             // Waves fixed on the water, sun glint, strength at night (REFLEXION-WETTER.md 9.14b), off by default.
-            m_ConfigReflectionWorldWaves = std::clamp( std::atoi( water_value( "ReflectionWorldWaves", "0" ).c_str() ), 0, 1 );
-            m_ConfigReflectionWaveSlope = std::clamp( static_cast<float>(std::atof( water_value( "ReflectionWaveSlope", "0.06" ).c_str() )), 0.0f, 0.5f );
-            m_ConfigReflectionSunGlint = std::clamp( static_cast<float>(std::atof( water_value( "ReflectionSunGlint", "0" ).c_str() )), 0.0f, 20.0f );
-            m_ConfigReflectionWaveSize = std::clamp( static_cast<float>(std::atof( water_value( "ReflectionWaveSize", "5" ).c_str() )), 0.25f, 16.0f );
-            m_ConfigReflectionWaveDirection = static_cast<float>(std::atof( water_value( "ReflectionWaveDirection", "35" ).c_str() ));
-            m_ConfigReflectionWaveSpread = std::clamp( static_cast<float>(std::atof( water_value( "ReflectionWaveSpread", "1" ).c_str() )), 0.0f, 3.0f );
-            m_ConfigReflectionWaveHeight = std::clamp( static_cast<float>(std::atof( water_value( "ReflectionWaveHeight", "0" ).c_str() )), 0.0f, 6.0f );
+            m_ConfigReflectionWorldWaves = std::clamp( std::atoi( water_value( "ReflectionWorldWaves", "1" ).c_str() ), 0, 1 );
+            m_ConfigReflectionWaveSlope = std::clamp( static_cast<float>(std::atof( water_value( "ReflectionWaveSlope", "0.053" ).c_str() )), 0.0f, 0.5f );
+            m_ConfigReflectionSunGlint = std::clamp( static_cast<float>(std::atof( water_value( "ReflectionSunGlint", "3" ).c_str() )), 0.0f, 20.0f );
+            m_ConfigReflectionWaveSize = std::clamp( static_cast<float>(std::atof( water_value( "ReflectionWaveSize", "7.09" ).c_str() )), 0.25f, 16.0f );
+            m_ConfigReflectionWaveDirection = static_cast<float>(std::atof( water_value( "ReflectionWaveDirection", "108" ).c_str() ));
+            m_ConfigReflectionWaveSpread = std::clamp( static_cast<float>(std::atof( water_value( "ReflectionWaveSpread", "2.55" ).c_str() )), 0.0f, 3.0f );
+            m_ConfigReflectionWaveHeight = std::clamp( static_cast<float>(std::atof( water_value( "ReflectionWaveHeight", "0.72" ).c_str() )), 0.0f, 6.0f );
             {
                 char strength[32] = {};
                 std::snprintf( strength, sizeof( strength ), "%.3f", m_ConfigReflectionStrength );
@@ -1841,9 +1978,9 @@ namespace dx11z
         }
 
         m_ConfigOpponents = std::clamp( std::atoi( light_value( "HeadlightsOpponents", "1" ).c_str() ), 0, 1 );
-        m_ConfigOpponentsStrength = std::clamp( static_cast<float>(std::atof( light_value( "HeadlightsOpponentsStrength", "1.0" ).c_str() )), 0.0f, 4.0f );
+        m_ConfigOpponentsStrength = std::clamp( static_cast<float>(std::atof( light_value( "HeadlightsOpponentsStrength", "0.8" ).c_str() )), 0.0f, 4.0f );
         m_ConfigTrafficGlow = std::clamp( static_cast<float>(std::atof( light_value( "TrafficHeadlightGlow", "0.35" ).c_str() )), 0.0f, 4.0f );
-        m_ConfigTrafficRange = std::clamp( static_cast<float>(std::atof( light_value( "TrafficHeadlightRange", "0.5" ).c_str() )), 0.1f, 2.0f );
+        m_ConfigTrafficRange = std::clamp( static_cast<float>(std::atof( light_value( "TrafficHeadlightRange", "1.0" ).c_str() )), 0.1f, 2.0f );
         m_ConfigOpponentsRange = std::clamp( static_cast<float>(std::atof( light_value( "HeadlightsOpponentsRange", "1.5" ).c_str() )), 0.25f, 4.0f );
         m_ConfigCarLightRadius = std::clamp( static_cast<float>(std::atof( light_value( "CarLightRadius", "250" ).c_str() )), 50.0f, 1000.0f );
         m_ConfigMaxCarLights = std::clamp( std::atoi( light_value( "MaxCarLights", "16" ).c_str() ), 1, MAX_CAR_LIGHTS );
@@ -1860,7 +1997,7 @@ namespace dx11z
             const auto car_value = [&]( const char * key, const char * fallback ) -> std::string
             {
                 char value[MAX_PATH] = {};
-                ::GetPrivateProfileStringA( "CarReflections", key, fallback, value, sizeof( value ), lights_ini.c_str() );
+                ini_string( "CarReflections", key, fallback, value, sizeof( value ), lights_ini.c_str() );
                 std::string text = value;
                 const std::size_t comment = text.find( ';' );
                 if (comment != std::string::npos)
@@ -1869,11 +2006,11 @@ namespace dx11z
                     text.pop_back();
                 return text;
             };
-            m_ConfigCarRefl = std::clamp( std::atoi( car_value( "Reflections", "0" ).c_str() ), 0, 1 );
-            m_ConfigCarReflStrength = std::clamp( static_cast<float>(std::atof( car_value( "Strength", "0.8" ).c_str() )), 0.0f, 1.0f );
-            m_ConfigCarReflF0 = std::clamp( static_cast<float>(std::atof( car_value( "Reflectance", "0.15" ).c_str() )), 0.0f, 1.0f );
+            m_ConfigCarRefl = std::clamp( std::atoi( car_value( "Reflections", "1" ).c_str() ), 0, 1 );
+            m_ConfigCarReflStrength = std::clamp( static_cast<float>(std::atof( car_value( "Strength", "0.35" ).c_str() )), 0.0f, 1.0f );
+            m_ConfigCarReflF0 = std::clamp( static_cast<float>(std::atof( car_value( "Reflectance", "0.06" ).c_str() )), 0.0f, 1.0f );
             m_ConfigCarReflBlur = std::clamp( static_cast<float>(std::atof( car_value( "Blur", "2.0" ).c_str() )), 0.0f, 8.0f );
-            m_ConfigCarReflFresnel = std::clamp( static_cast<float>(std::atof( car_value( "Fresnel", "3.0" ).c_str() )), 1.0f, 8.0f );
+            m_ConfigCarReflFresnel = std::clamp( static_cast<float>(std::atof( car_value( "Fresnel", "5" ).c_str() )), 1.0f, 8.0f );
             m_ConfigCarReflInterval = std::clamp( std::atoi( car_value( "UpdateInterval", "1" ).c_str() ), 1, 8 );
             m_ConfigCarReflMinSize = std::clamp( static_cast<float>(std::atof( car_value( "MinSize", "0" ).c_str() )), 0.0f, 400.0f );
             m_ConfigCarReflDebug = std::clamp( std::atoi( car_value( "Debug", "0" ).c_str() ), 0, 3 );
@@ -1916,34 +2053,34 @@ namespace dx11z
                     m_ConfigCarReflGlassSkyBoost, m_ConfigCarReflSkipAlphaMid, skip_parts.c_str() );
             }
             // '[CarReflections] SourceScale' (9.13d): size of the frame copy, 1 = full, 0.5 = half (the blur level keeps the look).
-            m_ConfigCarReflSourceScale = std::atof( car_value( "SourceScale", "1" ).c_str() ) < 0.75 ? 0.5f : 1.0f;
+            m_ConfigCarReflSourceScale = std::atof( car_value( "SourceScale", "0.5" ).c_str() ) < 0.75 ? 0.5f : 1.0f;
             // '[CarReflections] BlurChain' (9.16a): the blur from the shared soft chain instead of the mip levels of the copy.
-            m_ConfigCarReflBlurChain = std::clamp( std::atoi( car_value( "BlurChain", "0" ).c_str() ), 0, 1 );
+            m_ConfigCarReflBlurChain = std::clamp( std::atoi( car_value( "BlurChain", "1" ).c_str() ), 0, 1 );
             // '[CarReflections] Sky' (9.15a): above the frame the sky image of the water reflection (previous frame) instead of the fog colour.
-            m_ConfigCarReflSky = std::clamp( std::atoi( car_value( "Sky", "0" ).c_str() ), 0, 1 );
+            m_ConfigCarReflSky = std::clamp( std::atoi( car_value( "Sky", "1" ).c_str() ), 0, 1 );
             m_ConfigCarReflSkyHold = std::clamp( static_cast<float>(std::atof( car_value( "SkyHold", "-1" ).c_str() )), -1.0f, 3600.0f );
             Log( "Config car reflections: Sky %d (sky image of the water reflection, needs '[Water] ReflectionSky'), SkyHold %.1f s",
                 m_ConfigCarReflSky, m_ConfigCarReflSkyHold );
             m_ConfigCarReflSkyPanorama = std::clamp( std::atoi( car_value( "SkyByDirection", "1" ).c_str() ), 0, 1 );
             Log( "Config car reflections: SkyByDirection %d (B36)", m_ConfigCarReflSkyPanorama );
             // 9.15b: highlights, crease angle of the normals, clearcoat; all off by default.
-            m_ConfigCarReflHighlightBoost = std::clamp( static_cast<float>(std::atof( car_value( "HighlightBoost", "0" ).c_str() )), 0.0f, 16.0f );
-            m_ConfigCarReflHighlightThreshold = std::clamp( static_cast<float>(std::atof( car_value( "HighlightThreshold", "0.75" ).c_str() )), 0.0f, 1.0f );
+            m_ConfigCarReflHighlightBoost = std::clamp( static_cast<float>(std::atof( car_value( "HighlightBoost", "3.4" ).c_str() )), 0.0f, 16.0f );
+            m_ConfigCarReflHighlightThreshold = std::clamp( static_cast<float>(std::atof( car_value( "HighlightThreshold", "0.69" ).c_str() )), 0.0f, 1.0f );
             {
-                const float crease = std::clamp( static_cast<float>(std::atof( car_value( "CreaseAngle", "0" ).c_str() )), 0.0f, 180.0f );
+                const float crease = std::clamp( static_cast<float>(std::atof( car_value( "CreaseAngle", "55" ).c_str() )), 0.0f, 180.0f );
                 m_ConfigCarReflCreaseDeg = crease;
                 m_ConfigCarReflCreaseCos = crease > 0.0f && crease < 180.0f ? std::cos( crease * 0.01745329f ) : -2.0f;
             }
-            m_ConfigCarReflClearCoat = std::clamp( std::atoi( car_value( "ClearCoat", "0" ).c_str() ), 0, 1 );
-            m_ConfigCarReflBaseCoat = std::clamp( static_cast<float>(std::atof( car_value( "BaseCoat", "0.2" ).c_str() )), 0.0f, 1.0f );
-            m_ConfigCarReflBaseBlur = std::clamp( static_cast<float>(std::atof( car_value( "BaseCoatBlur", "2.5" ).c_str() )), 0.0f, 6.0f );
-            m_ConfigCarReflBaseTint = std::clamp( static_cast<float>(std::atof( car_value( "BaseCoatTint", "0.7" ).c_str() )), 0.0f, 1.0f );
+            m_ConfigCarReflClearCoat = std::clamp( std::atoi( car_value( "ClearCoat", "1" ).c_str() ), 0, 1 );
+            m_ConfigCarReflBaseCoat = std::clamp( static_cast<float>(std::atof( car_value( "BaseCoat", "0.15" ).c_str() )), 0.0f, 1.0f );
+            m_ConfigCarReflBaseBlur = std::clamp( static_cast<float>(std::atof( car_value( "BaseCoatBlur", "4.2" ).c_str() )), 0.0f, 6.0f );
+            m_ConfigCarReflBaseTint = std::clamp( static_cast<float>(std::atof( car_value( "BaseCoatTint", "0.64" ).c_str() )), 0.0f, 1.0f );
             Log( "Config car reflections 9.15b: HighlightBoost %.2f, HighlightThreshold %.2f, CreaseAngle cos %.3f, ClearCoat %d, BaseCoat %.2f, BaseCoatBlur %.1f, BaseCoatTint %.2f",
                 m_ConfigCarReflHighlightBoost, m_ConfigCarReflHighlightThreshold, m_ConfigCarReflCreaseCos, m_ConfigCarReflClearCoat, m_ConfigCarReflBaseCoat,
                 m_ConfigCarReflBaseBlur, m_ConfigCarReflBaseTint );
             // 9.15e: normals in the space of the part with one orientation per batch; off by default.
-            m_ConfigCarReflObjectNormals = std::clamp( std::atoi( car_value( "ObjectNormals", "0" ).c_str() ), 0, 1 );
-            m_ConfigCarReflSeamFix = std::clamp( std::atoi( car_value( "SeamFix", "0" ).c_str() ), 0, 1 );
+            m_ConfigCarReflObjectNormals = std::clamp( std::atoi( car_value( "ObjectNormals", "1" ).c_str() ), 0, 1 );
+            m_ConfigCarReflSeamFix = std::clamp( std::atoi( car_value( "SeamFix", "1" ).c_str() ), 0, 1 );
             Log( "Config car reflections 9.15e: ObjectNormals %d, SeamFix %d (needs ObjectNormals)", m_ConfigCarReflObjectNormals,
                 m_ConfigCarReflSeamFix );
             // Ambient occlusion ('[AmbientOcclusion]').
@@ -1951,10 +2088,10 @@ namespace dx11z
                 const auto ao_value = [&]( const char * key, const char * fallback ) -> std::string
                 {
                     char value[64] = {};
-                    ::GetPrivateProfileStringA( "AmbientOcclusion", key, fallback, value, sizeof( value ), lights_ini.c_str() );
+                    ini_string( "AmbientOcclusion", key, fallback, value, sizeof( value ), lights_ini.c_str() );
                     return value;
                 };
-                m_ConfigAo = std::clamp( std::atoi( ao_value( "Enable", "0" ).c_str() ), 0, 1 );
+                m_ConfigAo = std::clamp( std::atoi( ao_value( "Enable", "1" ).c_str() ), 0, 1 );
                 // 'Quality' 0 low, 1 medium, 2 high. Without it the old 'SampleQuality' (0 ... 6) maps to the nearest
                 // remaining level: 0/1 -> low, 2 -> medium, 3 and above -> high.
                 {
@@ -1968,16 +2105,16 @@ namespace dx11z
                     }
                 }
                 m_ConfigAoShadingRate = std::clamp( std::atoi( ao_value( "ShadingRate", "1" ).c_str() ), 0, 1 );
-                m_ConfigAoRadius = std::clamp( static_cast<float>(std::atof( ao_value( "SampleRadius", "1.893" ).c_str() )), 0.5f, 10.0f );
+                m_ConfigAoRadius = std::clamp( static_cast<float>(std::atof( ao_value( "SampleRadius", "0.959" ).c_str() )), 0.5f, 10.0f );
                 m_ConfigAoGrow = std::clamp( std::atoi( ao_value( "IncreaseRadiusWithDistance", "1" ).c_str() ), 0, 1 );
-                m_ConfigAoAmount = std::clamp( static_cast<float>(std::atof( ao_value( "Amount", "1.0" ).c_str() )), 0.0f, 2.0f );
+                m_ConfigAoAmount = std::clamp( static_cast<float>(std::atof( ao_value( "Amount", "1.10" ).c_str() )), 0.0f, 2.0f );
                 // 'FadeDistance' in metres. INIs before it have 'FadeDepth' (0 ... 1 on the normalised depth with far plane
                 // 'FadeFarPlane'); those keep working unchanged as long as 'FadeDistance' is missing.
                 {
                     const std::string distance = ao_value( "FadeDistance", "" );
                     const std::string old_fade = ao_value( "FadeDepth", "" );
                     if (!distance.empty() || old_fade.empty())
-                        m_ConfigAoFadeDistance = std::clamp( static_cast<float>(std::atof( distance.empty() ? "250" : distance.c_str() )), 1.0f, 20000.0f );
+                        m_ConfigAoFadeDistance = std::clamp( static_cast<float>(std::atof( distance.empty() ? "247" : distance.c_str() )), 1.0f, 20000.0f );
                     else
                     {
                         m_ConfigAoFadeDistance = -1.0f;
@@ -1985,19 +2122,19 @@ namespace dx11z
                         m_ConfigAoFarPlane = std::clamp( static_cast<float>(std::atof( ao_value( "FadeFarPlane", "1000" ).c_str() )), 10.0f, 100000.0f );
                     }
                 }
-                m_ConfigAoFilter = std::clamp( std::atoi( ao_value( "FilterQuality", "2" ).c_str() ), 0, 2 );
+                m_ConfigAoFilter = std::clamp( std::atoi( ao_value( "FilterQuality", "1" ).c_str() ), 0, 2 );
                 m_ConfigAoDebug = std::clamp( std::atoi( ao_value( "Debug", "0" ).c_str() ), 0, 1 );
                 // 9zd: exact weighting, thickness, depth pyramid, accumulation over the frames, multi bounce, fog.
-                m_ConfigAoMethod = std::clamp( std::atoi( ao_value( "Method", "0" ).c_str() ), 0, 1 );
-                m_ConfigAoThickness = std::clamp( static_cast<float>(std::atof( ao_value( "Thickness", "1.0" ).c_str() )), 0.1f, 4.0f );
+                m_ConfigAoMethod = std::clamp( std::atoi( ao_value( "Method", "1" ).c_str() ), 0, 1 );
+                m_ConfigAoThickness = std::clamp( static_cast<float>(std::atof( ao_value( "Thickness", "0.57" ).c_str() )), 0.1f, 4.0f );
                 m_ConfigAoAngleBias = std::clamp( static_cast<float>(std::atof( ao_value( "AngleBias", "10" ).c_str() )), 0.0f, 30.0f );
                 m_ConfigAoFill = std::clamp( static_cast<float>(std::atof( ao_value( "Fill", "0.35" ).c_str() )), 0.0f, 1.0f );
-                m_ConfigAoDepthMips = std::clamp( std::atoi( ao_value( "DepthMips", "0" ).c_str() ), 0, 1 );
+                m_ConfigAoDepthMips = std::clamp( std::atoi( ao_value( "DepthMips", "1" ).c_str() ), 0, 1 );
                 m_ConfigAoHalfRes = std::clamp( std::atoi( ao_value( "HalfRes", "0" ).c_str() ), 0, 1 );
                 m_ConfigAoTemporal = std::clamp( std::atoi( ao_value( "Temporal", "0" ).c_str() ), 0, 1 );
-                m_ConfigAoTemporalBlend = std::clamp( static_cast<float>(std::atof( ao_value( "TemporalBlend", "0.85" ).c_str() )), 0.0f, 0.97f );
-                m_ConfigAoMultiBounce = std::clamp( std::atoi( ao_value( "MultiBounce", "0" ).c_str() ), 0, 1 );
-                m_ConfigAoFogFade = std::clamp( std::atoi( ao_value( "FogFade", "0" ).c_str() ), 0, 1 );
+                m_ConfigAoTemporalBlend = std::clamp( static_cast<float>(std::atof( ao_value( "TemporalBlend", "0.15" ).c_str() )), 0.0f, 0.97f );
+                m_ConfigAoMultiBounce = std::clamp( std::atoi( ao_value( "MultiBounce", "1" ).c_str() ), 0, 1 );
+                m_ConfigAoFogFade = std::clamp( std::atoi( ao_value( "FogFade", "1" ).c_str() ), 0, 1 );
                 Log( "Config ambient occlusion: Enable %d, Quality %d, ShadingRate %d, SampleRadius %.3f, IncreaseRadiusWithDistance %d, Amount %.2f, FadeDistance %.0f m%s, FilterQuality %d, Debug %d",
                     m_ConfigAo, m_ConfigAoQuality, m_ConfigAoShadingRate, m_ConfigAoRadius, m_ConfigAoGrow, m_ConfigAoAmount,
                     m_ConfigAoFadeDistance > 0.0f ? m_ConfigAoFadeDistance : 0.0f, m_ConfigAoFadeDistance > 0.0f ? "" : " (old FadeDepth/FadeFarPlane)",
@@ -2060,51 +2197,104 @@ namespace dx11z
                 "matte '%s'", m_ConfigCarRefl, m_ConfigCarReflStrength, m_ConfigCarReflF0, m_ConfigCarReflFresnel, m_ConfigCarReflBlur, m_ConfigCarReflGround,
                 m_ConfigCarReflDebug, skip.c_str(), matte.c_str() );
             Log( "Config car reflections: SourceScale %.1f, BlurChain %d", m_ConfigCarReflSourceScale, m_ConfigCarReflBlurChain );
-            if (m_ConfigCarRefl > 0)
+            if (m_ConfigCarRefl > 0 && !reload)
                 InstallCarReflHook();
         }
-        InstallPrecipHooks();
+        if (!reload)
+            InstallPrecipHooks();
 
-        // Distance probe key: one character, a hex virtual key ("0x2D") or INSERT / HOME / END / PAUSE; empty = off.
+        // Distance probe key, names as for all LFSP keys (lfsp/lfsp_keys.h: a letter, F1..F24, INSERT, HOME, PAGEUP,
+        // NUMPAD4, 0x2D ...); empty = off.
         {
             char key[32] = {};
-            ::GetPrivateProfileStringA( "World", "DistanceKey", "INSERT", key, sizeof( key ), lights_ini.c_str() );
-            std::string name = key;
-            while (!name.empty() && (name.back() == ' ' || name.back() == '\t'))
-                name.pop_back();
-            for (char & c : name)
-                c = static_cast<char>(std::toupper( static_cast<unsigned char>(c) ));
-
-            if (name.size() == 1)
-                m_ProbeKey = static_cast<unsigned char>(name[0]);
-            else if (name.rfind( "0X", 0 ) == 0)
-                m_ProbeKey = static_cast<int>(std::strtol( name.c_str() + 2, nullptr, 16 ));
-            else if (name == "INSERT" || name == "EINFG")
-                m_ProbeKey = VK_INSERT;
-            else if (name == "HOME" || name == "POS1")
-                m_ProbeKey = VK_HOME;
-            else if (name == "END" || name == "ENDE")
-                m_ProbeKey = VK_END;
-            else if (name == "PAUSE")
-                m_ProbeKey = VK_PAUSE;
-
-            Log( "Config DistanceKey '%s' (0x%02X)", name.c_str(), m_ProbeKey );
+            ini_string( "World", "DistanceKey", "INSERT", key, sizeof( key ), lights_ini.c_str() );
+            m_ProbeKey = LfspParseKey( key );
+            Log( "Config DistanceKey '%s' (0x%02X)", key, m_ProbeKey );
         }
 
         Log( "Config Headlights %d HeadlightsDay %d, day strength %.2f colour %06X range %.2f, map '%s'", m_ConfigHeadlights,
             m_ConfigHeadlightsDay, m_ConfigDayStrength, m_ConfigDayColour, m_ConfigDayRange,
             m_ConfigHeadMapFile.empty() ? "game" : m_ConfigHeadMapFile.c_str() );
 
-        if (m_ConfigHeadlights > 0)
+        if (m_ConfigHeadlights > 0 && !reload)
         {
             InstallHeadlightHooks();
         }
 
         Log( "Config SkidDepthBias %.4f", m_ConfigSkidBias );
         Log( "Config TextureLodBias %.2f ForceMips %d", m_ConfigTextureLodBias, m_ConfigForceMips ? 1 : 0 );
-        if (m_ConfigSkidBias > 0.0f)
+        if (m_ConfigSkidBias > 0.0f && !reload)
         {
             InstallSkidHook();
+        }
+        if (!reload)
+            Log( "Config lfsp.ini: %d keys missing, built-in values used (see above)", missing );
+    }
+
+
+    // Reload of lfsp.ini on the LFSP key '[General] ReloadKey' (LfspConfigGeneration counts the reloads). Numbers
+    // (strengths, colours, waves, distances) apply at once; switches, sizes and files need resources or hooks that are
+    // made at the start, they keep their value until the game restarts.
+    void Driver::ReloadLfspConfig()
+    {
+#define DX11Z_KEEP( member ) const auto keep_##member = member;
+#define DX11Z_RESTORE( member ) member = keep_##member;
+#define DX11Z_STRUCTURAL( X ) \
+        X( m_ConfigAo ) X( m_ConfigAoDepthMips ) X( m_ConfigAoFilter ) X( m_ConfigAoGrow ) X( m_ConfigAoHalfRes ) \
+        X( m_ConfigAoMethod ) X( m_ConfigAoMultiBounce ) X( m_ConfigAoQuality ) X( m_ConfigAoShadingRate ) X( m_ConfigAoTemporal ) \
+        X( m_ConfigAoFogFade ) X( m_ConfigAoDebug ) \
+        X( m_ConfigCarRefl ) X( m_ConfigCarReflBlurChain ) X( m_ConfigCarReflClearCoat ) X( m_ConfigCarReflDebug ) \
+        X( m_ConfigCarReflInterval ) X( m_ConfigCarReflMatteGrey ) X( m_ConfigCarReflMatteKeep ) X( m_ConfigCarReflObjectNormals ) \
+        X( m_ConfigCarReflSeamFix ) X( m_ConfigCarReflSky ) X( m_ConfigCarReflSkyPanorama ) X( m_ConfigCarReflSourceScale ) \
+        X( m_ConfigCarReflCreaseCos ) X( m_ConfigCarReflCreaseDeg ) \
+        X( m_ConfigEarlyZ ) X( m_ConfigForceMips ) X( m_ConfigGuardBand ) X( m_ConfigHeadMapFile ) X( m_ConfigHeadlights ) \
+        X( m_ConfigHeadlightsDay ) X( m_ConfigHeadlightsObjects ) X( m_ConfigLightCulling ) X( m_ConfigMaxCarLights ) \
+        X( m_ConfigNightEdgeLight ) X( m_ConfigNightGradeBlended ) X( m_ConfigOpponents ) X( m_ConfigPrecip ) \
+        X( m_ConfigPrecipRain ) X( m_ConfigPrecipSnow ) X( m_ConfigReflectionDebug ) X( m_ConfigReflectionLights ) \
+        X( m_ConfigReflectionMirrorView ) X( m_ConfigReflectionSimpleShader ) X( m_ConfigReflectionSky ) \
+        X( m_ConfigReflectionTwoSided ) X( m_ConfigReflectionWorldWaves ) X( m_ConfigReflections ) X( m_ConfigRemoveBaked ) \
+        X( m_ConfigReflectionScale ) X( m_ConfigReflectionSkyScale ) X( m_ConfigSnowWhite ) X( m_ConfigTailGlow ) \
+        X( m_ConfigWaterEvenColour ) X( m_ConfigAoFadeDistance ) X( m_ConfigAoFade ) X( m_ConfigAoFarPlane ) X( m_LfspIni )
+        DX11Z_STRUCTURAL( DX11Z_KEEP )
+        const float old_lod_bias = m_ConfigTextureLodBias;
+        ReadLfspConfig( true );
+        DX11Z_STRUCTURAL( DX11Z_RESTORE )
+        // Samplers are cached by the game's states only, a new bias needs new ones (GetSampler).
+        if (m_ConfigTextureLodBias != old_lod_bias)
+        {
+            ++m_SamplerGeneration;
+            m_SamplerCache.fill( nullptr );
+            Log( "Config: TextureLodBias %.2f -> %.2f, samplers made anew", old_lod_bias, m_ConfigTextureLodBias );
+        }
+#undef DX11Z_STRUCTURAL
+#undef DX11Z_RESTORE
+#undef DX11Z_KEEP
+        Log( "Config: lfsp.ini reloaded (%s); numbers apply now, switches and sizes after a restart", m_LfspIni.c_str() );
+    }
+
+
+    // Once per frame: has LFSP reloaded lfsp.ini (LfspConfigGeneration, lfsp.asi v9u)?
+    void Driver::PollLfspReload()
+    {
+        static LfspExport<LfspConfigGenerationFn> gen_export( "LfspConfigGeneration" );
+        static bool have_seen = false;
+        static int seen = 0;
+        LfspConfigGenerationFn gen_fn = nullptr;
+        gen_export.Get( gen_fn );
+        if (gen_fn == nullptr)
+            return;
+        const int now = gen_fn();
+        if (!have_seen)
+        {
+            // First value from the plugin: the state at start, nothing to reload.
+            have_seen = true;
+            seen = now;
+            return;
+        }
+        if (now != seen)
+        {
+            seen = now;
+            ReloadLfspConfig();
         }
     }
 
@@ -2568,6 +2758,7 @@ namespace dx11z
     {
 
         ++m_FlipCount;
+        PollLfspReload();
         // B36: a sky image held without water ('SkyHold' -1) belongs to its race; the menus end it.
         if (*reinterpret_cast<const std::int32_t *>(0x0065B928) != 0)
         {
@@ -2578,9 +2769,13 @@ namespace dx11z
         m_HeadFrameValid = false;
         m_DayMesh = false;
         Flush();
+        // The queue run never went back to list 0 (no HUD after the world, the game's F5 hides it): reflections and
+        // ambient occlusion here, as at the queue end in NoteQueueList.
         if (m_QueueList > 0)
         {
             DrawReflections();
+            if (m_ConfigAo && m_ReflViewIsMain)
+                DrawAmbientOcclusion();
             m_QueueList = 0;
         }
         m_ReflUsed = 0;
@@ -4906,7 +5101,8 @@ namespace dx11z
 
         const std::uint64_t key = static_cast<std::uint64_t>(s[tss::MAGFILTER] & 7) | (static_cast<std::uint64_t>(s[tss::MINFILTER] & 7) << 3) |
             (static_cast<std::uint64_t>(s[tss::MIPFILTER] & 3) << 6) | (static_cast<std::uint64_t>(s[tss::ADDRESSU] & 7) << 8) |
-            (static_cast<std::uint64_t>(s[tss::ADDRESSV] & 7) << 11) | (static_cast<std::uint64_t>(s[tss::MIPMAPLODBIAS]) << 32);
+            (static_cast<std::uint64_t>(s[tss::ADDRESSV] & 7) << 11) | (static_cast<std::uint64_t>(m_SamplerGeneration & 0x3FFFFu) << 14) |
+            (static_cast<std::uint64_t>(s[tss::MIPMAPLODBIAS]) << 32);
 
         const std::size_t index = static_cast<std::size_t>(stage);
 
@@ -5272,16 +5468,10 @@ namespace dx11z
         //  3 light sprites: additive draws (flares, lamps, car light sprites), brightened by 'NightLightBoost'.
         // The HUD (also depth func ALWAYS, but not far), sprites with normal blending and no depth write stay as they are.
         {
-            using NightFn = int( __cdecl * )(float *);
-            static NightFn night_fn = nullptr;
-            static bool night_resolved = false;
-            if (!night_resolved)
-            {
-                night_resolved = true;
-                if (HMODULE lfsp = ::GetModuleHandleA( "lfsp.asi" ))
-                    night_fn = reinterpret_cast<NightFn>(::GetProcAddress( lfsp, "LfspNightGradeEx" ));
+            static LfspExport<LfspNightGradeExFn> night_export( "LfspNightGradeEx" );
+            LfspNightGradeExFn night_fn = nullptr;
+            if (night_export.Get( night_fn ))
                 Log( "Night grade (dx11z build 9zk, settings menu removed): LFSP export %s", night_fn != nullptr ? "found" : "not available" );
-            }
             const std::uint32_t night_source = render[rs::SRCBLEND];
             const std::uint32_t night_destination = render[rs::DESTBLEND];
             const bool night_normal = night_source == 12 || (night_source == 5 && night_destination == 6);
@@ -7132,16 +7322,10 @@ namespace dx11z
     // Light colour by model year from the LFSP plugin (lfsp.asi, PLAN.md 9.9): multiplies the colour, no plugin = unchanged.
     void Driver::ApplyLfspTint()
     {
-        using TintFn = int( __cdecl * )(float * rgb);
-        static TintFn tint_fn = nullptr;
-        static bool resolved = false;
-        if (!resolved)
-        {
-            resolved = true;
-            if (HMODULE lfsp = ::GetModuleHandleA( "lfsp.asi" ))
-                tint_fn = reinterpret_cast<TintFn>(::GetProcAddress( lfsp, "LfspHeadlightTint" ));
+        static LfspExport<LfspHeadlightTintFn> tint_export( "LfspHeadlightTint" );
+        LfspHeadlightTintFn tint_fn = nullptr;
+        if (tint_export.Get( tint_fn ))
             Log( "Headlights: LFSP colour by year %s", tint_fn != nullptr ? "found" : "not available (lfsp.asi missing or older)" );
-        }
 
         float tint[3] = { 1.0f, 1.0f, 1.0f };
         const int year = tint_fn != nullptr ? tint_fn( tint ) : 0;
@@ -7172,15 +7356,9 @@ namespace dx11z
             std::uint32_t * capacity
         )
         {
-            using CarListFn = int( __cdecl * )(void *** list);
-            static CarListFn list_fn = nullptr;
-            static bool resolved = false;
-            if (!resolved)
-            {
-                resolved = true;
-                if (HMODULE lfsp = ::GetModuleHandleA( "lfsp.asi" ))
-                    list_fn = reinterpret_cast<CarListFn>(reinterpret_cast<void *>(::GetProcAddress( lfsp, "LfspCarList" )));
-            }
+            static LfspExport<LfspCarListFn> list_export( "LfspCarList" );
+            LfspCarListFn list_fn = nullptr;
+            list_export.Get( list_fn );
             void ** list = reinterpret_cast<void **>(0x005E8B34);
             int slots = 9;
             if (list_fn != nullptr)
@@ -7213,15 +7391,9 @@ namespace dx11z
             float * rgb
         )
         {
-            using TintFn = int( __cdecl * )(const void * car, float * rgb);
-            static TintFn tint_fn = nullptr;
-            static bool resolved = false;
-            if (!resolved)
-            {
-                resolved = true;
-                if (HMODULE lfsp = ::GetModuleHandleA( "lfsp.asi" ))
-                    tint_fn = reinterpret_cast<TintFn>(::GetProcAddress( lfsp, "LfspHeadlightTintForCar" ));
-            }
+            static LfspExport<LfspHeadlightTintForCarFn> tint_export( "LfspHeadlightTintForCar" );
+            LfspHeadlightTintForCarFn tint_fn = nullptr;
+            tint_export.Get( tint_fn );
             return tint_fn != nullptr ? tint_fn( reinterpret_cast<const void *>(car), rgb ) : 0;
         }
 
@@ -9605,16 +9777,10 @@ namespace dx11z
         if (m_HighFlip != m_FlipCount)
         {
             m_HighFlip = m_FlipCount;
-            using HighFn = float( __cdecl * )();
-            static HighFn high_fn = nullptr;
-            static bool resolved = false;
-            if (!resolved)
-            {
-                resolved = true;
-                if (HMODULE lfsp = ::GetModuleHandleA( "lfsp.asi" ))
-                    high_fn = reinterpret_cast<HighFn>(::GetProcAddress( lfsp, "LfspHighBeam" ));
+            static LfspExport<LfspHighBeamFn> high_export( "LfspHighBeam" );
+            LfspHighBeamFn high_fn = nullptr;
+            if (high_export.Get( high_fn ))
                 Log( "Headlights: LFSP high beam %s", high_fn != nullptr ? "found" : "not available (lfsp.asi missing or older)" );
-            }
             // Like a headlight flasher it also works with the light switch off (9.10c); the bytes are only logged.
             const std::uint32_t player = *reinterpret_cast<const std::uint32_t *>(0x0065741C);
             const std::uintptr_t car = RacerCar( player );
@@ -9713,22 +9879,11 @@ namespace dx11z
         if (m_ConfigTailGlow == 0 || m_CarMatrixLayout <= 0)
             return;
 
-        struct LfspLamp
-        {
-            int m_Number;
-            float m_Pos[3];
-            std::uint32_t m_Colour;
-        };
-        using LampsFn = int( __cdecl * )(const void *, LfspLamp *, int);
-        static LampsFn lamps_fn = nullptr;
-        static bool resolved = false;
-        if (!resolved)
-        {
-            resolved = true;
-            if (HMODULE lfsp = ::GetModuleHandleA( "lfsp.asi" ))
-                lamps_fn = reinterpret_cast<LampsFn>(::GetProcAddress( lfsp, "LfspModelLamps" ));
+        // LfspLamp: lfsp/lfsp_api.h, the same struct lfsp.asi fills.
+        static LfspExport<LfspModelLampsFn> lamps_export( "LfspModelLamps" );
+        LfspModelLampsFn lamps_fn = nullptr;
+        if (lamps_export.Get( lamps_fn ))
             Log( "Tail glow: LFSP lamp data %s", lamps_fn != nullptr ? "found" : "not available (lfsp.asi missing or older), no signal glow" );
-        }
 
         float colour[4] = {};
         ColorToFloat4( 0xFF000000u | m_ConfigTailColour, colour );
@@ -9794,7 +9949,7 @@ namespace dx11z
                 ? lamps_fn( reinterpret_cast<const void *>(model), known, 16 ) : 0;
             for (int k = 0; k < count; ++k)
             {
-                const int n = known[k].m_Number;
+                const int n = known[k].number;
                 // Reversing light (11.5g): lamp 8 is on in reverse gear (car + 0xD82 == 0, doc/LICHT.md 9.3) and 0 when
                 // broken; only cars whose model has the lamp. Lights both sides behind the car in the colour of the lamp.
                 if (n == 8)
@@ -9802,7 +9957,7 @@ namespace dx11z
                     if (lamps[8] != 0 && m_ConfigTailReverse > 0.0f)
                     {
                         float lamp[4] = {};
-                        ColorToFloat4( 0xFF000000u | known[k].m_Colour, lamp );
+                        ColorToFloat4( 0xFF000000u | known[k].colour, lamp );
                         const float peak = std::max( lamp[0], std::max( lamp[1], lamp[2] ) );
                         for (std::size_t c = 0; c < 3; ++c)
                         {
@@ -9830,7 +9985,7 @@ namespace dx11z
 
                 // Colour of the lamp, brightest channel = 1; black (no colour in the model) -> amber.
                 float lamp[4] = {};
-                ColorToFloat4( 0xFF000000u | known[k].m_Colour, lamp );
+                ColorToFloat4( 0xFF000000u | known[k].colour, lamp );
                 const float peak = std::max( lamp[0], std::max( lamp[1], lamp[2] ) );
                 if (peak < 0.05f)
                 {
@@ -9846,7 +10001,7 @@ namespace dx11z
 
                 // Model: x > 0 left (lamps 0, 4, 6), z < 0 front (lamps 0/1). Rear space: x > 0 is the car's left;
                 // front space (not turned): x > 0 is its right, z = -model z + forward offset.
-                const bool in_front = known[k].m_Pos[2] < 0.0f;
+                const bool in_front = known[k].pos[2] < 0.0f;
                 float * target = in_front ? (side == 0 ? front.m_Right.data() : front.m_Left.data())
                                           : (side == 0 ? light.m_Left.data() : light.m_Right.data());
                 for (std::size_t c = 0; c < 3; ++c)
@@ -9854,7 +10009,7 @@ namespace dx11z
                 if (in_front)
                 {
                     front_lit = true;
-                    front_z = std::max( front_z, -known[k].m_Pos[2] );
+                    front_z = std::max( front_z, -known[k].pos[2] );
                 }
             }
             if (count > 0 && (m_LampsLogged & (1 << i)) == 0)
@@ -9862,8 +10017,8 @@ namespace dx11z
                 m_LampsLogged |= 1 << i;
                 for (int k = 0; k < count; ++k)
                 {
-                    Log( "Tail glow: racer %u lamp %2d at %.2f %.2f %.2f colour %08X", i, known[k].m_Number, known[k].m_Pos[0],
-                        known[k].m_Pos[1], known[k].m_Pos[2], known[k].m_Colour );
+                    Log( "Tail glow: racer %u lamp %2d at %.2f %.2f %.2f colour %08X", i, known[k].number, known[k].pos[0],
+                        known[k].pos[1], known[k].pos[2], known[k].colour );
                 }
             }
 
@@ -9890,15 +10045,9 @@ namespace dx11z
     // as well for "Night" on a track that is a day track in the game; it has no such layers, so the day path must light it.
     static bool NightNative()
     {
-        using SyntheticFn = int( __cdecl * )();
-        static SyntheticFn synthetic_fn = nullptr;
-        static bool resolved = false;
-        if (!resolved)
-        {
-            resolved = true;
-            if (HMODULE lfsp = ::GetModuleHandleA( "lfsp.asi" ))
-                synthetic_fn = reinterpret_cast<SyntheticFn>(::GetProcAddress( lfsp, "LfspNightSynthetic" ));
-        }
+        static LfspExport<LfspNightSyntheticFn> synthetic_export( "LfspNightSynthetic" );
+        LfspNightSyntheticFn synthetic_fn = nullptr;
+        synthetic_export.Get( synthetic_fn );
         return *reinterpret_cast<const std::uint16_t *>(0x00628A28) != 0 && (synthetic_fn == nullptr || synthetic_fn() == 0);
     }
 
@@ -10307,14 +10456,10 @@ namespace dx11z
 
     bool Driver::WeatherFxFrame()
     {
-        using WeatherFn = int( __cdecl * )(float *);
-        static WeatherFn weather_fn = nullptr;
-        static bool weather_resolved = false;
-        if (!weather_resolved)
+        static LfspExport<LfspWeatherFxFn> weather_export( "LfspWeatherFx" );
+        LfspWeatherFxFn weather_fn = nullptr;
+        if (weather_export.Get( weather_fn ))
         {
-            weather_resolved = true;
-            if (HMODULE lfsp = ::GetModuleHandleA( "lfsp.asi" ))
-                weather_fn = reinterpret_cast<WeatherFn>(::GetProcAddress( lfsp, "LfspWeatherFx" ));
             Log( "Weather fx (dx11z weather w11: storm, lightning, snow white, snow and clear drops on cars, fixed on the car, fine snow, drops flow with speed, renew, visible beads, even snow, varied streaks, drops as w6 with LOD): LFSP export LfspWeatherFx %s",
                 weather_fn != nullptr ? "found" : "not available" );
         }
@@ -10328,32 +10473,20 @@ namespace dx11z
 
         // Snow and drops on the cars (LfspWeatherCar, LFSP v9r): lit like the world of the last frame (night, storm).
         {
-            using CarFn = int( __cdecl * )(float *);
-            static CarFn car_fn = nullptr;
-            static bool car_resolved = false;
-            if (!car_resolved)
-            {
-                car_resolved = true;
-                if (HMODULE lfsp = ::GetModuleHandleA( "lfsp.asi" ))
-                    car_fn = reinterpret_cast<CarFn>(::GetProcAddress( lfsp, "LfspWeatherCar" ));
+            static LfspExport<LfspWeatherCarFn> car_export( "LfspWeatherCar" );
+            LfspWeatherCarFn car_fn = nullptr;
+            if (car_export.Get( car_fn ))
                 Log( "Weather fx (dx11z weather w11): LFSP export LfspWeatherCar %s", car_fn != nullptr ? "found" : "not available" );
-            }
             m_CarWeatherOn = car_fn != nullptr && car_fn( m_CarWeather ) != 0;
             m_CarWeatherLight = m_CarWeatherLightNext * (NightNative() ? 0.35f : 1.0f);
             m_CarWeatherLightNext = 1.0f;
         }
         // Wetness of the track (LfspWeatherState, LFSP v9t, PLAN.md 16.1): read once per frame, logged every 10 s, no effect yet.
         {
-            using StateFn = int( __cdecl * )(float *);
-            static StateFn state_fn = nullptr;
-            static bool state_resolved = false;
-            if (!state_resolved)
-            {
-                state_resolved = true;
-                if (HMODULE lfsp = ::GetModuleHandleA( "lfsp.asi" ))
-                    state_fn = reinterpret_cast<StateFn>(::GetProcAddress( lfsp, "LfspWeatherState" ));
+            static LfspExport<LfspWeatherStateFn> state_export( "LfspWeatherState" );
+            LfspWeatherStateFn state_fn = nullptr;
+            if (state_export.Get( state_fn ))
                 Log( "Wet (dx11z wet w1): LFSP export LfspWeatherState %s", state_fn != nullptr ? "found" : "not available" );
-            }
             m_WeatherStateOn = state_fn != nullptr && state_fn( m_WeatherState ) != 0;
             const ULONGLONG now = ::GetTickCount64();
             if (m_WeatherStateOn && now >= m_WeatherStateNextReport)
@@ -10671,19 +10804,11 @@ namespace dx11z
 
     int Driver::QueryQueueList()
     {
-        using QueueListFn = int( * )();
-        static QueueListFn fn = nullptr;
-        static bool asked = false;
+        static LfspExport<LfspQueueListFn> queue_export( "LfspQueueList" );
+        LfspQueueListFn fn = nullptr;
 
-        if (!asked)
-        {
-            asked = true;
-
-            if (HMODULE lfsp = ::GetModuleHandleA( "lfsp.asi" ))
-                fn = reinterpret_cast<QueueListFn>(reinterpret_cast<void *>(::GetProcAddress( lfsp, "LfspQueueList" )));
-
+        if (queue_export.Get( fn ))
             Log( "Water: queue list from LFSP %s", fn != nullptr ? "found" : "not available (lfsp.asi missing or older than v7f), no reflections" );
-        }
 
         return fn != nullptr ? fn() : -1;
     }

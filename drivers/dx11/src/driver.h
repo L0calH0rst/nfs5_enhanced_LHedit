@@ -935,6 +935,9 @@ namespace dx11z
         std::array<ID3D11SamplerState *, MAX_STAGES> m_BoundSamplers = {};
         std::array<std::uint64_t, MAX_STAGES> m_SamplerKeys = {};
         std::array<ID3D11SamplerState *, MAX_STAGES> m_SamplerCache = {};
+        // Part of the sampler key: a reload of lfsp.ini with another '[World] TextureLodBias' makes new samplers. The
+        // old ones stay in 'm_Samplers', the water reflection batches of the frame still point at them.
+        std::uint32_t m_SamplerGeneration = 0;
         std::uint64_t m_BlendKey = ~0ull;
         ID3D11BlendState * m_BlendCache = nullptr;
         std::uint64_t m_DepthKey = ~0ull;
@@ -1043,6 +1046,9 @@ namespace dx11z
         Driver() = default;
 
         void LoadConfig();
+        void ReadLfspConfig( bool reload );
+        void ReloadLfspConfig();
+        void PollLfspReload();
 
         void MakeDpiAware();
 

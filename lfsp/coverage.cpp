@@ -14,6 +14,8 @@
 #include <string>
 #include <vector>
 
+#include "lfsp_ini.h"
+
 namespace lfsp_coverage
 {
     using LogFn = void (*)(const char *, ...);
@@ -55,6 +57,23 @@ namespace
     volatile LONG g_recordCount = 0;
     std::string g_outPath;
     int g_delay = 15;
+    // Seitenschutz von .text ändern und Bytes schreiben: immer unter dieser Sperre (Setzen im Faden, Zurückschreiben
+    // im Handler auf beliebigen Fäden), sonst stellt ein Faden den Schutz zurück, während ein anderer noch schreibt.
+    SRWLOCK g_codeLock = SRWLOCK_INIT;
+
+    // Ein Byte im Code schreiben, Seitenschutz danach wie vorher
+    void WriteCodeByte(std::uint32_t addr, unsigned char value)
+    {
+        AcquireSRWLockExclusive(&g_codeLock);
+        DWORD old = 0;
+        if (VirtualProtect(reinterpret_cast<void *>(addr), 1, PAGE_EXECUTE_READWRITE, &old))
+        {
+            *reinterpret_cast<volatile unsigned char *>(addr) = value;
+            VirtualProtect(reinterpret_cast<void *>(addr), 1, old, &old);
+        }
+        FlushInstructionCache(GetCurrentProcess(), reinterpret_cast<void *>(addr), 1);
+        ReleaseSRWLockExclusive(&g_codeLock);
+    }
 
     int ReadInt(std::uintptr_t a)
     {
@@ -84,8 +103,7 @@ namespace
             return EXCEPTION_CONTINUE_SEARCH;
         }
         // Mehrere Fäden können den Haltepunkt gleichzeitig treffen: zurückschreiben ist harmlos, gezählt wird einmal
-        *reinterpret_cast<volatile unsigned char *>(addr) = e->orig;
-        FlushInstructionCache(GetCurrentProcess(), reinterpret_cast<void *>(addr), 1);
+        WriteCodeByte(addr, e->orig);
         c.Eip = addr;
         if (InterlockedExchange(&e->hit, 1) == 0)
         {
@@ -217,8 +235,6 @@ namespace
             return off + 16 <= fileBytes.size() ? fileBytes.data() + off : nullptr;
         };
 
-        DWORD old = 0;
-        VirtualProtect(reinterpret_cast<void *>(textLo), textHi - textLo, PAGE_EXECUTE_READWRITE, &old);
         int armed = 0, changed = 0, outside = 0;
         std::vector<Entry> kept;
         kept.reserve(g_entries.size());
@@ -241,14 +257,23 @@ namespace
         g_entries.swap(kept);
         g_records.assign(g_entries.size(), Record{});
         AddVectoredExceptionHandler(1, &CoverageVeh);
-        for (Entry & e : g_entries)
+        // Unter der Sperre: ein Haltepunkt kann schon auslösen, bevor alle gesetzt sind, der Handler wartet dann.
+        // Danach hat .text wieder den Schutz von vorher (nicht dauerhaft beschreibbar).
+        AcquireSRWLockExclusive(&g_codeLock);
+        DWORD old = 0;
+        if (VirtualProtect(reinterpret_cast<void *>(textLo), textHi - textLo, PAGE_EXECUTE_READWRITE, &old))
         {
-            auto * p = reinterpret_cast<volatile unsigned char *>(e.addr);
-            e.orig = *p;
-            *p = 0xCC;
-            ++armed;
+            for (Entry & e : g_entries)
+            {
+                auto * p = reinterpret_cast<volatile unsigned char *>(e.addr);
+                e.orig = *p;
+                *p = 0xCC;
+                ++armed;
+            }
+            VirtualProtect(reinterpret_cast<void *>(textLo), textHi - textLo, old, &old);
         }
         FlushInstructionCache(GetCurrentProcess(), reinterpret_cast<void *>(textLo), textHi - textLo);
+        ReleaseSRWLockExclusive(&g_codeLock);
         Log("Coverage: %d Haltepunkte gesetzt, %d ausgelassen (Code geändert/Hook), %d ausserhalb .text; Ausgabe %s",
             armed, changed, outside, g_outPath.c_str());
 
@@ -274,15 +299,15 @@ namespace lfsp_coverage
     void Install(const char * ini, const char * dir, LogFn log)
     {
         Log = log;
-        if (!GetPrivateProfileIntA("Coverage", "Enabled", 0, ini))
+        if (!IniInt("Coverage", "Enabled", 0, ini))
         {
             return;
         }
-        g_delay = GetPrivateProfileIntA("Coverage", "Delay", 15, ini);
+        g_delay = IniInt("Coverage", "Delay", 15, ini);
         char name[MAX_PATH] = {};
-        GetPrivateProfileStringA("Coverage", "List", "lfsp_coverage.txt", name, MAX_PATH, ini);
+        IniString("Coverage", "List", "lfsp_coverage.txt", name, MAX_PATH, ini);
         const std::string list = std::string(dir) + name;
-        GetPrivateProfileStringA("Coverage", "Output", "lfsp_coverage.log", name, MAX_PATH, ini);
+        IniString("Coverage", "Output", "lfsp_coverage.log", name, MAX_PATH, ini);
         g_outPath = std::string(dir) + name;
         if (!LoadList(list))
         {

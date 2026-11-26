@@ -23,6 +23,10 @@
 #include <cstdlib>
 #include <cstring>
 #include <string>
+#include <type_traits>
+
+#include "lfsp_api.h"
+#include "lfsp_ini.h"
 
 namespace lfsp_weather
 {
@@ -34,6 +38,9 @@ namespace lfsp_weather
     bool WeatherFx(float * out16);
     bool WeatherCar(float * out8);
     bool WeatherState(float * out8);
+    void NoteFrontend();
+    void Reload();
+    int RoofHint();
 }
 
 namespace
@@ -155,6 +162,8 @@ namespace
     DWORD g_carTick = 0;
     // Nässe und Schneedecke der Strecke ([Wet], PLAN.md 16.1): gilt für die ganze Strecke, nicht nur unter der Kamera
     bool g_wetOn = false;
+    bool g_gripWet = true;         // [Wet] Grip: Haftung folgt Nässe und Schneedecke statt fest dem Wettermodus
+    constexpr float kGripFull = 0.5f; // ab dieser Nässe/Schneedecke gilt GripRain/GripSnow ganz
     float g_wetSpeed = 0.1f;       // je Sekunde
     float g_drySpeed = 0.02f;      // je Sekunde ohne Regen
     float g_startWet = 0.8f;       // beim Rennstart, wenn es regnet
@@ -468,8 +477,11 @@ namespace
     void UpdateGrip(); // Haftung, unten
     void UpdateWet();  // Nässe, unten
 
+    bool g_skySampled = false; // Regen/Schnee in diesem Rennen schon einmal abgefragt (RoofHint)
+
     float __fastcall SkyRainHook(void * sky)
     {
+        g_skySampled = true;
         float v = SkyValue(sky, kSkyLerpRain);
         g_rawRain = v;
         UpdateCover();
@@ -567,8 +579,8 @@ namespace
         if (g_wetLog && now - g_wetLogTick >= 1000)
         {
             g_wetLogTick = now;
-            Log("Naesse: Regen %.2f, Schnee %.2f, Naesse %.3f, Schneedecke %.3f, Abdeckung %.2f, Zeit %.1f s", g_preRain, g_preSnow,
-                g_wetness, g_snowCover, g_cover, (step - g_wetStartStep) / 64.0f);
+            Log("Naesse: Regen %.2f, Schnee %.2f, Naesse %.3f, Schneedecke %.3f, Abdeckung %.2f, Haftung %.3f, Zeit %.1f s",
+                g_preRain, g_preSnow, g_wetness, g_snowCover, g_cover, g_gripNow, (step - g_wetStartStep) / 64.0f);
         }
     }
 
@@ -682,12 +694,23 @@ namespace
     }
 
     // ---- Haftung bei Nässe und Schnee ----
-    // Faktor des laufenden Rennens aus der Wetterwahl; „Original“ nach der Wetterspur der Strecke (Regen/Schnee ≥ 0,2).
+    // Mit [Wet] Enabled und [Wet] Grip: aus Nässe und Schneedecke der Strecke, die mit dem Wetter steigen und fallen.
+    // Ab kGripFull gilt GripRain (Sturm/Gewitter GripStorm) bzw. GripSnow ganz, darunter anteilig; beides zusammen
+    // multipliziert (Regen auf Schnee). Sonst fest aus der Wetterwahl; „Original“ nach der Wetterspur der Strecke
+    // (Regen/Schnee ≥ 0,2).
     float GripFactor()
     {
         if (!g_gripOn)
         {
             return 1.0f;
+        }
+        if (g_wetOn && g_gripWet && g_wetStep >= 0)
+        {
+            const float wet = std::fmin(1.0f, g_wetness / kGripFull);
+            const float snow = std::fmin(1.0f, g_snowCover / kGripFull);
+            const float rainGrip = StormMode(g_effMode) ? g_gripStorm : g_gripRain;
+            const float grip = (1.0f - (1.0f - rainGrip) * wet) * (1.0f - (1.0f - g_gripSnow) * snow);
+            return std::fmax(0.3f, std::fmin(grip, 1.0f));
         }
         if (StormMode(g_effMode))
         {
@@ -745,7 +768,7 @@ namespace
         g_gripNow = GripFactor();
         if (g_gripOn && g_gripAi)
         {
-            const bool wet = g_gripNow < 1.0f;
+            const bool wet = g_gripNow < 0.98f; // allmählich trocknend: die Schalter der einfachen KI erst darunter
             *reinterpret_cast<int *>(kWeatherVar) = wet ? 1 : 0;
             *reinterpret_cast<float *>(kAiWeather) = wet ? std::sqrt(g_gripNow) : 1.0f;
         }
@@ -803,7 +826,11 @@ namespace
     Pulse g_pulses[3] = {};
     int g_pulseCount = 0;
 
-    // Wahl 3 = Zufall: je Rennstart neu würfeln (SelectSpecHook). Sonst gilt die Wahl selbst.
+    // Wahl 3 = Zufall: je Rennstart aus dem Menü neu würfeln (SelectSpecHook). Neustart und Wiederholung desselben
+    // Rennens laufen ohne Menü dazwischen und behalten Wetter und Tageszeit. Sonst gilt die Wahl selbst.
+    bool g_rollFresh = true;   // seit dem letzten Würfeln war das Menü offen (lfsp_weather::NoteFrontend)
+    int g_rolledMode = -1;     // gewürfelter Wettermodus des laufenden Rennens
+    int g_rolledNight = -1;    // gewürfelte Tageszeit (0 Tag, 1 Nacht)
     unsigned g_rng = 0;
     unsigned Roll(unsigned n)
     {
@@ -882,12 +909,28 @@ namespace
         g_nightForce = -1;
         g_nightActive = false;
         g_nightSynthetic = false;
+        const bool fresh = g_rollFresh;
+        g_rollFresh = false;
+        if (fresh)
+        {
+            g_rolledMode = -1;
+            g_rolledNight = -1;
+        }
         if (g_mode == 3)
         {
             static const int kAll[] = { 0, 1, 2, 4, 5 };
-            g_effMode = kAll[Roll(g_stormOn && g_randomStorm ? 5u : 3u)];
-            Log("Wetter: Zufall -> Modus %d", g_effMode);
+            if (g_rolledMode < 0)
+            {
+                g_rolledMode = kAll[Roll(g_stormOn && g_randomStorm ? 5u : 3u)];
+                Log("Wetter: Zufall -> Modus %d", g_rolledMode);
+            }
+            else
+            {
+                Log("Wetter: Neustart/Wiederholung ohne Menue, Zufall bleibt Modus %d", g_rolledMode);
+            }
+            g_effMode = g_rolledMode;
         }
+        g_skySampled = false;
         g_flashNext = 0; // erster Blitz erst einige Sekunden nach dem Start
         g_carSnow = 0.0f; // jedes Rennen mit sauberem, trockenem Auto
         g_carWet = 0.0f;
@@ -902,7 +945,11 @@ namespace
         }
         if (g_timeMode != 0)
         {
-            const int night = g_timeMode == 3 ? static_cast<int>(Roll(2)) : g_timeMode - 1;
+            if (g_timeMode == 3 && g_rolledNight < 0)
+            {
+                g_rolledNight = static_cast<int>(Roll(2));
+            }
+            const int night = g_timeMode == 3 ? g_rolledNight : g_timeMode - 1;
             Log("Wetter: Tageszeit %s (Wahl %d, Spiel %d)", night ? "Nacht" : "Tag", g_timeMode, time);
             g_nightForce = night;
             g_nightSynthetic = night == 1 && !NativeNight();
@@ -1145,14 +1192,14 @@ namespace
     float ReadFloat(const char * ini, const char * key, const char * fallback, float lo, float hi)
     {
         char text[32] = {};
-        GetPrivateProfileStringA("Weather", key, fallback, text, sizeof(text), ini);
+        IniString("Weather", key, fallback, text, sizeof(text), ini);
         return std::fmax(lo, std::fmin(static_cast<float>(std::atof(text)), hi));
     }
 
     void ReadColour(const char * ini, const char * key, const char * fallback, float * rgb)
     {
         char text[32] = {};
-        GetPrivateProfileStringA("Weather", key, fallback, text, sizeof(text), ini);
+        IniString("Weather", key, fallback, text, sizeof(text), ini);
         const unsigned long colour = std::strtoul(text, nullptr, 16);
         rgb[0] = ((colour >> 16) & 0xFF) / 255.0f;
         rgb[1] = ((colour >> 8) & 0xFF) / 255.0f;
@@ -1162,8 +1209,115 @@ namespace
     std::string ReadString(const char * ini, const char * key, const char * fallback)
     {
         char text[64] = {};
-        GetPrivateProfileStringA("Weather", key, fallback, text, sizeof(text), ini);
+        IniString("Weather", key, fallback, text, sizeof(text), ini);
         return text;
+    }
+}
+
+namespace
+{
+    bool g_installed = false;
+
+    // Alle Werte aus [Weather] und [Wet]. Beim Neuladen (lfsp_weather::Reload) ebenso.
+    void ReadConfig(const char * ini)
+    {
+        g_stormOn = IniInt("Weather", "Storm", 1, ini) != 0;
+        g_mode = IniInt("Weather", "Mode", 0, ini);
+        g_mode = g_mode < 0 || g_mode > (g_stormOn ? 5 : 3) ? 0 : g_mode;
+        g_randomStorm = IniInt("Weather", "RandomStorm", 1, ini) != 0;
+        g_stormRain = ReadFloat(ini, "StormRain", "1.0", 0.0f, 1.0f);
+        ReadColour(ini, "StormLight", "BDC4D1", g_stormWorld);
+        ReadColour(ini, "StormSky", "9EA8BD", g_stormSky);
+        g_stormFog = ReadFloat(ini, "StormFog", "2.0", 1.0f, 8.0f);
+        g_stormDropWind = ReadFloat(ini, "StormDropWind", "1.8", 0.0f, 5.0f);
+        g_lightMin = ReadFloat(ini, "LightningMin", "6", 1.0f, 300.0f);
+        g_lightMax = std::fmax(g_lightMin, ReadFloat(ini, "LightningMax", "20", 1.0f, 600.0f));
+        g_lightWorld = ReadFloat(ini, "LightningWorld", "1.6", 0.0f, 10.0f);
+        g_lightSky = ReadFloat(ini, "LightningSky", "2.5", 0.0f, 10.0f);
+        g_thunderOn = IniInt("Weather", "Thunder", 1, ini) != 0;
+        g_thunderMin = ReadFloat(ini, "ThunderDelayMin", "0.4", 0.0f, 10.0f);
+        g_thunderMax = std::fmax(g_thunderMin, ReadFloat(ini, "ThunderDelayMax", "2.8", 0.0f, 10.0f));
+        g_snowWhite = ReadFloat(ini, "SnowWhite", "0.25", 0.0f, 1.0f);
+        g_snowDesat = ReadFloat(ini, "SnowDesaturate", "0.3", 0.0f, 1.0f);
+        g_snowSlope = ReadFloat(ini, "SnowSlope", "0", 0.0f, 1.0f);
+        ReadColour(ini, "SnowColour", "F0F5FF", g_snowColour);
+        g_snowDebug = IniInt("Weather", "SnowDebug", 0, ini);
+        g_gripOn = IniInt("Weather", "Grip", 1, ini) != 0;
+        g_gripRain = ReadFloat(ini, "GripRain", "0.85", 0.3f, 1.0f);
+        g_gripSnow = ReadFloat(ini, "GripSnow", "0.7", 0.3f, 1.0f);
+        g_gripStorm = ReadFloat(ini, "GripStorm", "0.8", 0.3f, 1.0f);
+        g_gripAi = IniInt("Weather", "GripAi", 1, ini) != 0;
+        g_carSnowMax = ReadFloat(ini, "CarSnow", "0.5", 0.0f, 1.0f);
+        g_carSnowTime = ReadFloat(ini, "CarSnowTime", "180", 1.0f, 3600.0f);
+        g_carSnowMelt = ReadFloat(ini, "CarSnowMelt", "240", 1.0f, 3600.0f);
+        g_carDrops = ReadFloat(ini, "CarDrops", "0.7", 0.0f, 1.0f);
+        g_carWetTime = ReadFloat(ini, "CarWetTime", "15", 0.5f, 600.0f);
+        g_carDryTime = ReadFloat(ini, "CarDryTime", "90", 0.5f, 3600.0f);
+        g_effMode = g_mode == 3 ? 0 : g_mode;
+        g_nightGrade = IniInt("Weather", "NightGrade", 1, ini) != 0;
+        {
+            const unsigned long colour = std::strtoul(ReadString(ini, "NightLight", "38466F").c_str(), nullptr, 16);
+            g_nightMul[0] = ((colour >> 16) & 0xFF) / 255.0f;
+            g_nightMul[1] = ((colour >> 8) & 0xFF) / 255.0f;
+            g_nightMul[2] = (colour & 0xFF) / 255.0f;
+            g_nightTracks = ReadString(ini, "NightTracks", "monaco3");
+            g_skyDarken = ReadFloat(ini, "SkyDarken", "0.6", 0.0f, 1.0f);
+            g_lightBoost = ReadFloat(ini, "NightLightBoost", "1.6", 0.5f, 8.0f);
+        }
+        g_timeMode = IniInt("Weather", "TimeMode", 0, ini);
+        g_timeMode = g_timeMode < 0 || g_timeMode > 3 ? 0 : g_timeMode;
+        g_menu = IniInt("Weather", "Menu", 1, ini);
+        g_posLocation = ReadString(ini, "MenuPosLocation", "377,71");
+        g_posQuick = ReadString(ini, "MenuPosQuickRace", "");
+        g_posTimeLocation = ReadString(ini, "MenuPosTimeLocation", "428,95");
+        g_posTimeQuick = ReadString(ini, "MenuPosTimeQuickRace", "");
+        g_rainAmount = ReadFloat(ini, "RainAmount", "0.8", 0.0f, 1.0f);
+        g_snowAmount = ReadFloat(ini, "SnowAmount", "0.8", 0.0f, 1.0f);
+        g_coverOn = IniInt("Weather", "Cover", 1, ini);
+        g_coverFade = ReadFloat(ini, "CoverFade", "0.4", 0.0f, 10.0f);
+        g_coverMin = ReadFloat(ini, "CoverMin", "0.3", 0.0f, 20.0f);
+        g_coverMax = ReadFloat(ini, "CoverMax", "60", 1.0f, 500.0f);
+        g_coverAhead = ReadFloat(ini, "CoverAhead", "0.7", 0.0f, 5.0f);
+        g_dropsOn = IniInt("Weather", "Drops", 1, ini);
+        g_dropWind = ReadFloat(ini, "DropWind", "0.5", -5.0f, 5.0f);
+        g_dropSlide = ReadFloat(ini, "DropSlide", "0.04", 0.0f, 2.0f);
+        g_dropSpread = ReadFloat(ini, "DropSpread", "0.25", 0.0f, 2.0f);
+        g_windStart = ReadFloat(ini, "DropWindStart", "30", 0.0f, 400.0f);
+        g_windFull = ReadFloat(ini, "DropWindFull", "150", 0.0f, 400.0f);
+        g_logOn = IniInt("Weather", "Log", 0, ini);
+        {
+            auto wet = [ini](const char * key, const char * fallback, float lo, float hi)
+            {
+                char text[32] = {};
+                IniString("Wet", key, fallback, text, sizeof(text), ini);
+                return std::fmax(lo, std::fmin(static_cast<float>(std::atof(text)), hi));
+            };
+            g_wetOn = IniInt("Wet", "Enabled", 1, ini) != 0;
+            g_gripWet = IniInt("Wet", "Grip", 1, ini) != 0;
+            g_wetSpeed = wet("WetSpeed", "0.1", 0.001f, 10.0f);
+            g_drySpeed = wet("DrySpeed", "0.02", 0.0001f, 10.0f);
+            g_startWet = wet("StartWetness", "0.8", 0.0f, 1.0f);
+            g_snowSpeed = wet("SnowSpeed", "0.01", 0.0001f, 10.0f);
+            g_meltSpeed = wet("MeltSpeed", "0.005", 0.0001f, 10.0f);
+            g_startSnow = wet("StartSnowCover", "0.6", 0.0f, 1.0f);
+            g_wetLog = g_logOn != 0;
+            Log("Wetter: Haftung aus Naesse %d (ab %.1f ganz, sonst fest nach Modus)", g_wetOn && g_gripWet ? 1 : 0, kGripFull);
+            Log("Wetter: Naesse %d (nass %.3f/s, trocken %.3f/s, Start %.2f), Schneedecke (%.4f/s, Abbau %.4f/s, Start %.2f), Log %d",
+                g_wetOn ? 1 : 0, g_wetSpeed, g_drySpeed, g_startWet, g_snowSpeed, g_meltSpeed, g_startSnow, g_wetLog ? 1 : 0);
+        }
+        Log("Wetter: Modus %d, Tageszeit %d, Menue %d, Regen %.2f, Schnee %.2f, Abdeckung %d (%.1f s), Tropfen %d (Wind %.2f, %.0f-%.0f km/h, "
+            "Rutschen %.2f)",
+            g_mode, g_timeMode, g_menu, g_rainAmount, g_snowAmount, g_coverOn, g_coverFade, g_dropsOn, g_dropWind, g_windStart,
+            g_windFull, g_dropSlide);
+        Log("Wetter: Sturm %d (Regen %.2f, Licht %.2f %.2f %.2f, Himmel %.2f %.2f %.2f, Nebel %.2f, Fahrtwind x%.2f), Blitze %.0f-%.0f s "
+            "(Welt %.2f, Himmel %.2f), Donner %d (%.1f-%.1f s), Schnee-Weiss %.2f (Entsaettigen %.2f, Neigung %.2f, Test %d)",
+            g_stormOn ? 1 : 0, g_stormRain, g_stormWorld[0], g_stormWorld[1], g_stormWorld[2], g_stormSky[0], g_stormSky[1], g_stormSky[2],
+            g_stormFog, g_stormDropWind, g_lightMin, g_lightMax, g_lightWorld, g_lightSky, g_thunderOn ? 1 : 0, g_thunderMin, g_thunderMax,
+            g_snowWhite, g_snowDesat, g_snowSlope, g_snowDebug);
+        Log("Wetter: Haftung %d (Regen %.2f, Schnee %.2f, Sturm %.2f, KI %d), Auto: Schnee %.2f (%.0f s, Abbau %.0f s), Tropfen %.2f "
+            "(nass %.0f s, trocken %.0f s)",
+            g_gripOn ? 1 : 0, g_gripRain, g_gripSnow, g_gripStorm, g_gripAi ? 1 : 0, g_carSnowMax, g_carSnowTime, g_carSnowMelt,
+            g_carDrops, g_carWetTime, g_carDryTime);
     }
 }
 
@@ -1171,107 +1325,14 @@ void lfsp_weather::Install(const char * ini, LogFn log)
 {
     Log = log;
     g_ini = ini;
-    if (!GetPrivateProfileIntA("Weather", "Enabled", 1, ini))
+    if (!IniInt("Weather", "Enabled", 1, ini))
     {
         Log("Wetter: aus");
         return;
     }
-    g_stormOn = GetPrivateProfileIntA("Weather", "Storm", 1, ini) != 0;
-    g_mode = GetPrivateProfileIntA("Weather", "Mode", 0, ini);
-    g_mode = g_mode < 0 || g_mode > (g_stormOn ? 5 : 3) ? 0 : g_mode;
+    g_installed = true;
+    ReadConfig(ini);
     BuildWeatherList();
-    g_randomStorm = GetPrivateProfileIntA("Weather", "RandomStorm", 1, ini) != 0;
-    g_stormRain = ReadFloat(ini, "StormRain", "1.0", 0.0f, 1.0f);
-    ReadColour(ini, "StormLight", "BDC4D1", g_stormWorld);
-    ReadColour(ini, "StormSky", "9EA8BD", g_stormSky);
-    g_stormFog = ReadFloat(ini, "StormFog", "2.0", 1.0f, 8.0f);
-    g_stormDropWind = ReadFloat(ini, "StormDropWind", "1.8", 0.0f, 5.0f);
-    g_lightMin = ReadFloat(ini, "LightningMin", "6", 1.0f, 300.0f);
-    g_lightMax = std::fmax(g_lightMin, ReadFloat(ini, "LightningMax", "20", 1.0f, 600.0f));
-    g_lightWorld = ReadFloat(ini, "LightningWorld", "1.6", 0.0f, 10.0f);
-    g_lightSky = ReadFloat(ini, "LightningSky", "2.5", 0.0f, 10.0f);
-    g_thunderOn = GetPrivateProfileIntA("Weather", "Thunder", 1, ini) != 0;
-    g_thunderMin = ReadFloat(ini, "ThunderDelayMin", "0.4", 0.0f, 10.0f);
-    g_thunderMax = std::fmax(g_thunderMin, ReadFloat(ini, "ThunderDelayMax", "2.8", 0.0f, 10.0f));
-    g_snowWhite = ReadFloat(ini, "SnowWhite", "0.25", 0.0f, 1.0f);
-    g_snowDesat = ReadFloat(ini, "SnowDesaturate", "0.3", 0.0f, 1.0f);
-    g_snowSlope = ReadFloat(ini, "SnowSlope", "0", 0.0f, 1.0f);
-    ReadColour(ini, "SnowColour", "F0F5FF", g_snowColour);
-    g_snowDebug = GetPrivateProfileIntA("Weather", "SnowDebug", 0, ini);
-    g_gripOn = GetPrivateProfileIntA("Weather", "Grip", 0, ini) != 0;
-    g_gripRain = ReadFloat(ini, "GripRain", "0.85", 0.3f, 1.0f);
-    g_gripSnow = ReadFloat(ini, "GripSnow", "0.7", 0.3f, 1.0f);
-    g_gripStorm = ReadFloat(ini, "GripStorm", "0.8", 0.3f, 1.0f);
-    g_gripAi = GetPrivateProfileIntA("Weather", "GripAi", 1, ini) != 0;
-    g_carSnowMax = ReadFloat(ini, "CarSnow", "0.5", 0.0f, 1.0f);
-    g_carSnowTime = ReadFloat(ini, "CarSnowTime", "180", 1.0f, 3600.0f);
-    g_carSnowMelt = ReadFloat(ini, "CarSnowMelt", "240", 1.0f, 3600.0f);
-    g_carDrops = ReadFloat(ini, "CarDrops", "0.6", 0.0f, 1.0f);
-    g_carWetTime = ReadFloat(ini, "CarWetTime", "15", 0.5f, 600.0f);
-    g_carDryTime = ReadFloat(ini, "CarDryTime", "90", 0.5f, 3600.0f);
-    g_effMode = g_mode == 3 ? 0 : g_mode;
-    g_nightGrade = GetPrivateProfileIntA("Weather", "NightGrade", 1, ini) != 0;
-    {
-        const unsigned long colour = std::strtoul(ReadString(ini, "NightLight", "38466F").c_str(), nullptr, 16);
-        g_nightMul[0] = ((colour >> 16) & 0xFF) / 255.0f;
-        g_nightMul[1] = ((colour >> 8) & 0xFF) / 255.0f;
-        g_nightMul[2] = (colour & 0xFF) / 255.0f;
-        g_nightTracks = ReadString(ini, "NightTracks", "monaco3");
-        g_skyDarken = ReadFloat(ini, "SkyDarken", "0.6", 0.0f, 1.0f);
-        g_lightBoost = ReadFloat(ini, "NightLightBoost", "1.6", 0.5f, 8.0f);
-    }
-    g_timeMode = GetPrivateProfileIntA("Weather", "TimeMode", 0, ini);
-    g_timeMode = g_timeMode < 0 || g_timeMode > 3 ? 0 : g_timeMode;
-    g_menu = GetPrivateProfileIntA("Weather", "Menu", 1, ini);
-    g_posLocation = ReadString(ini, "MenuPosLocation", "377,71");
-    g_posQuick = ReadString(ini, "MenuPosQuickRace", "");
-    g_posTimeLocation = ReadString(ini, "MenuPosTimeLocation", "428,95");
-    g_posTimeQuick = ReadString(ini, "MenuPosTimeQuickRace", "");
-    g_rainAmount = ReadFloat(ini, "RainAmount", "0.8", 0.0f, 1.0f);
-    g_snowAmount = ReadFloat(ini, "SnowAmount", "0.8", 0.0f, 1.0f);
-    g_coverOn = GetPrivateProfileIntA("Weather", "Cover", 1, ini);
-    g_coverFade = ReadFloat(ini, "CoverFade", "0.7", 0.0f, 10.0f);
-    g_coverMin = ReadFloat(ini, "CoverMin", "0.3", 0.0f, 20.0f);
-    g_coverMax = ReadFloat(ini, "CoverMax", "60", 1.0f, 500.0f);
-    g_coverAhead = ReadFloat(ini, "CoverAhead", "0.8", 0.0f, 5.0f);
-    g_dropsOn = GetPrivateProfileIntA("Weather", "Drops", 1, ini);
-    g_dropWind = ReadFloat(ini, "DropWind", "0.5", -5.0f, 5.0f);
-    g_dropSlide = ReadFloat(ini, "DropSlide", "0.04", 0.0f, 2.0f);
-    g_dropSpread = ReadFloat(ini, "DropSpread", "0.25", 0.0f, 2.0f);
-    g_windStart = ReadFloat(ini, "DropWindStart", "30", 0.0f, 400.0f);
-    g_windFull = ReadFloat(ini, "DropWindFull", "150", 0.0f, 400.0f);
-    g_logOn = GetPrivateProfileIntA("Weather", "Log", 0, ini);
-    {
-        auto wet = [ini](const char * key, const char * fallback, float lo, float hi)
-        {
-            char text[32] = {};
-            GetPrivateProfileStringA("Wet", key, fallback, text, sizeof(text), ini);
-            return std::fmax(lo, std::fmin(static_cast<float>(std::atof(text)), hi));
-        };
-        g_wetOn = GetPrivateProfileIntA("Wet", "Enabled", 0, ini) != 0;
-        g_wetSpeed = wet("WetSpeed", "0.1", 0.001f, 10.0f);
-        g_drySpeed = wet("DrySpeed", "0.02", 0.0001f, 10.0f);
-        g_startWet = wet("StartWetness", "0.8", 0.0f, 1.0f);
-        g_snowSpeed = wet("SnowSpeed", "0.01", 0.0001f, 10.0f);
-        g_meltSpeed = wet("MeltSpeed", "0.005", 0.0001f, 10.0f);
-        g_startSnow = wet("StartSnowCover", "0.6", 0.0f, 1.0f);
-        g_wetLog = g_logOn != 0;
-        Log("Wetter: Naesse %d (nass %.3f/s, trocken %.3f/s, Start %.2f), Schneedecke (%.4f/s, Abbau %.4f/s, Start %.2f), Log %d",
-            g_wetOn ? 1 : 0, g_wetSpeed, g_drySpeed, g_startWet, g_snowSpeed, g_meltSpeed, g_startSnow, g_wetLog ? 1 : 0);
-    }
-    Log("Wetter: Modus %d, Tageszeit %d, Menue %d, Regen %.2f, Schnee %.2f, Abdeckung %d (%.1f s), Tropfen %d (Wind %.2f, %.0f-%.0f km/h, "
-        "Rutschen %.2f)",
-        g_mode, g_timeMode, g_menu, g_rainAmount, g_snowAmount, g_coverOn, g_coverFade, g_dropsOn, g_dropWind, g_windStart,
-        g_windFull, g_dropSlide);
-    Log("Wetter: Sturm %d (Regen %.2f, Licht %.2f %.2f %.2f, Himmel %.2f %.2f %.2f, Nebel %.2f, Fahrtwind x%.2f), Blitze %.0f-%.0f s "
-        "(Welt %.2f, Himmel %.2f), Donner %d (%.1f-%.1f s), Schnee-Weiss %.2f (Entsaettigen %.2f, Neigung %.2f, Test %d)",
-        g_stormOn ? 1 : 0, g_stormRain, g_stormWorld[0], g_stormWorld[1], g_stormWorld[2], g_stormSky[0], g_stormSky[1], g_stormSky[2],
-        g_stormFog, g_stormDropWind, g_lightMin, g_lightMax, g_lightWorld, g_lightSky, g_thunderOn ? 1 : 0, g_thunderMin, g_thunderMax,
-        g_snowWhite, g_snowDesat, g_snowSlope, g_snowDebug);
-    Log("Wetter: Haftung %d (Regen %.2f, Schnee %.2f, Sturm %.2f, KI %d), Auto: Schnee %.2f (%.0f s, Abbau %.0f s), Tropfen %.2f "
-        "(nass %.0f s, trocken %.0f s)",
-        g_gripOn ? 1 : 0, g_gripRain, g_gripSnow, g_gripStorm, g_gripAi ? 1 : 0, g_carSnowMax, g_carSnowTime, g_carSnowMelt,
-        g_carDrops, g_carWetTime, g_carDryTime);
 
     static const unsigned char kSkyBytes[] = { 0x51, 0x56, 0x8B, 0xF1, 0x8B, 0x46, 0x50 };
     PatchJump("Regen (Sky_InterpLerp18)", kSkyRain, kSkyBytes, sizeof(kSkyBytes), reinterpret_cast<void *>(&SkyRainHook));
@@ -1334,6 +1395,55 @@ extern "C" __declspec(dllexport) int LfspNightGrade(float * rgb)
         return 0;
     }
     return 1;
+}
+
+void lfsp_weather::NoteFrontend()
+{
+    g_rollFresh = true;
+}
+
+// [General] ReloadKey: Zahlenwerte neu lesen. Wahl im Menü (Mode, TimeMode), Menüpunkte und Schalter, die Hooks
+// brauchen (Storm, Drops, Grip, GripAi), bleiben bis zum Neustart.
+void lfsp_weather::Reload()
+{
+    if (!g_installed)
+    {
+        return;
+    }
+    const bool stormOn = g_stormOn, gripOn = g_gripOn, gripAi = g_gripAi;
+    const int mode = g_mode, timeMode = g_timeMode, effMode = g_effMode, menu = g_menu, drops = g_dropsOn;
+    const std::string posL = g_posLocation, posQ = g_posQuick, posTL = g_posTimeLocation, posTQ = g_posTimeQuick;
+    ReadConfig(g_ini.c_str());
+    g_stormOn = stormOn;
+    g_gripOn = gripOn;
+    g_gripAi = gripAi;
+    g_mode = mode;
+    g_timeMode = timeMode;
+    g_effMode = effMode;
+    g_menu = menu;
+    g_dropsOn = drops;
+    g_posLocation = posL;
+    g_posQuick = posQ;
+    g_posTimeLocation = posTL;
+    g_posTimeQuick = posTQ;
+    Log("Wetter: Werte neu gelesen (Modus, Tageszeit, Menue und Schalter bleiben)");
+}
+
+// Für das Verdeck der Gegner (lfsp.cpp, OpponentRoofs 1): 1 = nass, Schnee oder Nacht, 0 = trocken bei Tag,
+// -1 = Wetter dieses Rennens noch nicht abgefragt. Ohne [Weather] nur nach dem Nachtflag der Strecke.
+int lfsp_weather::RoofHint()
+{
+    const bool night = g_nightForce == 1 || *reinterpret_cast<const unsigned char *>(0x628A28) != 0;
+    if (!g_installed)
+    {
+        return night ? 1 : 0;
+    }
+    if (!g_skySampled)
+    {
+        return -1;
+    }
+    const bool wet = g_effMode == 1 || g_effMode == 2 || StormMode(g_effMode) || g_preRain >= 0.2f || g_preSnow >= 0.2f;
+    return wet || night ? 1 : 0;
 }
 
 bool lfsp_weather::NightGradeActive(float * rgb)
@@ -1555,3 +1665,11 @@ bool lfsp_weather::WeatherState(float * out)
     out[7] = (g_wetStep - g_wetStartStep) / 64.0f;
     return true;
 }
+
+// Die Exporte müssen zu den Typen in lfsp_api.h passen, die dx11z benutzt.
+static_assert(std::is_same_v<decltype(&LfspNightGrade), LfspNightGradeFn>);
+static_assert(std::is_same_v<decltype(&LfspNightSynthetic), LfspNightSyntheticFn>);
+static_assert(std::is_same_v<decltype(&LfspNightGradeEx), LfspNightGradeExFn>);
+static_assert(std::is_same_v<decltype(&LfspWeatherFx), LfspWeatherFxFn>);
+static_assert(std::is_same_v<decltype(&LfspWeatherCar), LfspWeatherCarFn>);
+static_assert(std::is_same_v<decltype(&LfspWeatherState), LfspWeatherStateFn>);

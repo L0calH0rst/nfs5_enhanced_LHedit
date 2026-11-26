@@ -1,0 +1,466 @@
+// lfsp_defaults.h – eingebaute Werte aller Schlüssel der lfsp.ini, eine Tabelle für lfsp.asi (lfsp_ini.h) und dx11z
+// (Driver::ReadLfspConfig). Fehlt ein Schlüssel in der Datei, gilt dieser Wert; liegt ein Zahlenwert außerhalb von
+// min/max, meldet das Log das (begrenzt wird an der Lesestelle). Wird mitkompiliert, ist also im Release enthalten.
+// Pflege: Wert hier ändern, dann `python lfsp/check_lfsp_defaults.py` (prüft Tabelle gegen die "Default"-Angaben und
+// Werte in config/lfsp.ini und gegen die Werte an den Lesestellen im Code; läuft auch im Release-Workflow).
+#pragma once
+
+#include <cstdlib>
+#include <cstring>
+
+enum LfspDefaultFlags : unsigned
+{
+    kLfspLegacy = 1,   // alter Schlüssel, nur noch gelesen, wenn der neue fehlt: nie als fehlend melden
+    kLfspDerived = 2,  // eingebauter Wert wird aus anderen Schlüsseln abgeleitet (Wert an der Lesestelle gilt);
+                       // doc nennt den Wert, den die INI als Default angibt
+    kLfspOptional = 4, // Test-Sektion, steht nicht in der Vorlage: nicht als fehlend melden
+};
+
+struct LfspDefault
+{
+    const char * section;
+    const char * key;
+    const char * value; // eingebauter Wert wie in der INI geschrieben
+    const char * min;   // Bereich für Zahlenwerte, "" = keiner
+    const char * max;
+    unsigned flags;
+    const char * doc;   // nur kLfspDerived: Default-Angabe der INI
+};
+
+inline constexpr LfspDefault kLfspDefaults[] = {
+    // [General]
+    { "General", "WindowKey", "F", "", "", 0, "" },
+    { "General", "WindowTime", "1200", "", "", 0, "" },
+    { "General", "RoofKey", "V", "", "", 0, "" },
+    { "General", "RoofTime", "2200", "", "", 0, "" },
+    { "General", "RoofKeyInMenu", "0", "", "", 0, "" },
+    { "General", "RoofSoundOpen", "lfsp_roof_open.wav", "", "", 0, "" },
+    { "General", "RoofSoundClose", "lfsp_roof_close.wav", "", "", 0, "" },
+    { "General", "WindowSound", "lfsp_window.wav", "", "", 0, "" },
+    { "General", "ApplyTo", "0", "", "", 0, "" },
+    { "General", "OpponentRoofs", "1", "0", "2", 0, "" },
+    { "General", "OpponentRoofsOpen", "80", "0", "100", 0, "" },
+    { "General", "RoofVolume", "40", "0", "100", 0, "" },
+    { "General", "WindowVolume", "50", "0", "100", 0, "" },
+    { "General", "SoundFollowGame", "1", "", "", 0, "" },
+    { "General", "SoundDistance", "4", "", "", 0, "" },
+    { "General", "ReloadKey", "END", "", "", 0, "" },
+    { "General", "WindowSideAxis", "0", "", "", 0, "" },
+    { "General", "WindowTilt", "1.0", "", "", 0, "" },
+    { "General", "WindowDepth", "1.05", "", "", 0, "" },
+    { "General", "WindowSink", "0.33", "", "", 0, "" },
+    { "General", "WindowForward", "0.15", "", "", 0, "" },
+    { "General", "WindowForwardSign", "-1", "", "", 0, "" },
+    { "General", "WindowAxis", "1", "", "", 0, "" },
+    { "General", "WindowDownSign", "-1", "", "", 0, "" },
+    { "General", "WindowAnimate", "1", "", "", 0, "" },
+
+    // [Lights]
+    { "Lights", "Headlights", "1", "0", "2", 0, "" },
+    { "Lights", "HeadlightsObjects", "1", "0", "1", 0, "" },
+    { "Lights", "HeadlightsMap", "drivers\\headlights_low.bmp", "", "", 0, "" },
+    { "Lights", "HeadlightsDay", "1", "0", "2", 0, "" },
+    { "Lights", "HeadlightsDayStrength", "1.0", "0.0", "4.0", 0, "" },
+    { "Lights", "HeadlightsDayColour", "808080", "", "", 0, "" },
+    { "Lights", "HeadlightsDayRange", "0.9", "0.25", "4.0", 0, "" },
+    { "Lights", "HeadlightsHighKey", "K", "", "", 0, "" },
+    { "Lights", "HeadlightsHighHeight", "1.5", "0.5", "10.0", 0, "" },
+    { "Lights", "HeadlightsHighStrength", "1.5", "0.0", "4.0", 0, "" },
+    { "Lights", "HeadlightsHighRange", "1.5", "1.0", "4.0", 0, "" },
+    { "Lights", "HeadlightsHighWidth", "1.2", "0.25", "2.0", 0, "" },
+    { "Lights", "HeadlightsHighFade", "90", "", "", 0, "" },
+    { "Lights", "HeadlightsHighGlow", "1.6", "", "", 0, "" },
+    { "Lights", "HeadlightsFlashPopUps", "1", "", "", 0, "" },
+    { "Lights", "HeadlightsColourByYear", "1", "", "", 0, "" },
+    { "Lights", "Year1", "1950, FFA54F, 0.5", "", "", 0, "" },
+    { "Lights", "Year2", "1975, FFC184, 0.8", "", "", 0, "" },
+    { "Lights", "Year3", "1995, FFCC99, 1.0", "", "", 0, "" },
+    { "Lights", "Year4", "1997, FFF0E0, 1.3", "", "", 0, "" },
+    { "Lights", "HeadlightsOpponents", "1", "0", "1", 0, "" },
+    { "Lights", "HeadlightsOpponentsStrength", "0.8", "0.0", "4.0", 0, "" },
+    { "Lights", "HeadlightsOpponentsRange", "1.5", "0.25", "4.0", 0, "" },
+    { "Lights", "TrafficHeadlightGlow", "0.35", "0.0", "4.0", 0, "" },
+    { "Lights", "TrafficHeadlightRange", "1.0", "0.1", "2.0", 0, "" },
+    { "Lights", "MaxCarLights", "16", "", "", 0, "" },
+    { "Lights", "CarLightRadius", "250", "50.0", "1000.0", 0, "" },
+    { "Lights", "TailGlow", "1", "0", "1", 0, "" },
+    { "Lights", "TailGlowColour", "FF1A0A", "", "", 0, "" },
+    { "Lights", "TailGlowStrength", "0", "0.0", "4.0", 0, "" },
+    { "Lights", "TailGlowLights", "0.2", "0.0", "4.0", 0, "" },
+    { "Lights", "TailGlowBrake", "0.3", "0.0", "4.0", 0, "" },
+    { "Lights", "TailGlowSignals", "0.3", "0.0", "4.0", 0, "" },
+    { "Lights", "TailGlowReverse", "0.35", "0.0", "4.0", 0, "" },
+    { "Lights", "TailGlowOffset", "2.3", "0.0", "10.0", 0, "" },
+    { "Lights", "TailGlowReach", "1.5", "0.1", "20.0", 0, "" },
+    { "Lights", "TailGlowWidth", "0.6", "0.0", "3.0", 0, "" },
+    { "Lights", "TailGlowSpread", "0.5", "0.05", "5.0", 0, "" },
+    { "Lights", "SignalsInSync", "1", "", "", 0, "" },
+    { "Lights", "ThirdBrakeLightBrakingOnly", "1", "", "", 0, "" },
+    { "Lights", "InstrumentsFollowLights", "1", "", "", 0, "" },
+    { "Lights", "NightGradeBlended", "1", "0", "1", 0, "" },
+    { "Lights", "LightCulling", "1", "0", "1", 0, "" },
+    { "Lights", "EarlyZ", "2", "0", "2", 0, "" },
+    { "Lights", "AlphaCoverageMid", "0.12", "0.0", "1.0", 0, "" },
+
+    // [World]
+    { "World", "TrackDetail", "1", "", "", 0, "" },
+    { "World", "TrackRange", "1.6", "", "", 0, "" },
+    { "World", "GuardBand", "0", "", "", 0, "" },
+    { "World", "CullRadiusScale", "2.0", "", "", 0, "" },
+    { "World", "ClipMargin", "1", "", "", 0, "" },
+    { "World", "SkidDepthBias", "0.003", "", "", 0, "" },
+    { "World", "TextureLodBias", "0", "", "", 0, "" },
+    { "World", "ForceMips", "0", "", "", 0, "" },
+    { "World", "DistanceKey", "INSERT", "", "", 0, "" },
+
+    // [Water]
+    { "Water", "Reflections", "1", "0", "1", 0, "" },
+    { "Water", "ReflectionStrengthNight", "", "0.0", "1.0", kLfspDerived, "0.6" },
+    { "Water", "ReflectionStrength", "0.6", "0.0", "1.0", 0, "" },
+    { "Water", "ReflectionTint", "C8D2DC", "", "", 0, "" },
+    { "Water", "ReflectionFresnel", "0.3", "0.0", "1.0", 0, "" },
+    { "Water", "ReflectionGrazing", "1", "0.0", "1.0", 0, "" },
+    { "Water", "ReflectionBlur", "3", "0.0", "20.0", 0, "" },
+    { "Water", "ReflectionSky", "1", "0", "1", 0, "" },
+    { "Water", "ReflectionTwoSided", "1", "0", "1", 0, "" },
+    { "Water", "WaterEvenColour", "2", "0", "2", 0, "" },
+    { "Water", "RemoveBakedReflections", "1", "0", "1", 0, "" },
+    { "Water", "BakedTextures", "41C66523,92CDBBAB", "", "", 0, "" },
+    { "Water", "WaterTextures", "28A6F8AA", "", "", 0, "" },
+    { "Water", "FarWaterTextures", "28884AC8", "", "", 0, "" },
+    { "Water", "ReflectionSkip", "", "", "", 0, "" },
+    { "Water", "ShoreTextures", "63B3CF44,A1C11FBF", "", "", 0, "" },
+    { "Water", "ShoreFade", "0.27", "0.0", "0.9", 0, "" },
+    { "Water", "ShoreWaterLight", "1", "0.0", "1.0", 0, "" },
+    { "Water", "FarFade", "0.3", "0.0", "0.9", 0, "" },
+    { "Water", "EdgeFade", "120", "0.0", "200.0", 0, "" },
+    { "Water", "ReflectionWaves", "1", "0.0", "20.0", 0, "" },
+    { "Water", "ReflectionWorldWaves", "1", "0", "1", 0, "" },
+    { "Water", "ReflectionWaveSize", "7.09", "0.25", "16.0", 0, "" },
+    { "Water", "ReflectionWaveDirection", "108", "", "", 0, "" },
+    { "Water", "ReflectionWaveSpread", "2.55", "0.0", "3.0", 0, "" },
+    { "Water", "ReflectionWaveHeight", "0.72", "0.0", "6.0", 0, "" },
+    { "Water", "ReflectionWaveSlope", "0.053", "0.0", "0.5", 0, "" },
+    { "Water", "ReflectionSunGlint", "3", "0.0", "20.0", 0, "" },
+    { "Water", "ReflectionLights", "1", "0", "1", 0, "" },
+    { "Water", "ReflectionLightBoost", "3", "0.0", "16.0", 0, "" },
+    { "Water", "ReflectionLightStreak", "6.5", "0.0", "40.0", 0, "" },
+    { "Water", "ReflectionScale", "0.5", "0.25", "1.0", 0, "" },
+    { "Water", "ReflectionSkyScale", "0.5", "", "", 0, "" },
+    { "Water", "ReflectionSimpleShader", "1", "0", "1", 0, "" },
+    { "Water", "ReflectionMinSize", "20", "0.0", "200.0", 0, "" },
+    { "Water", "ReflectionMirrorView", "0", "0", "1", 0, "" },
+    { "Water", "ReflectionDebug", "0", "0", "4", 0, "" },
+
+    // [CarReflections]
+    { "CarReflections", "Reflections", "1", "0", "1", 0, "" },
+    { "CarReflections", "Strength", "0.35", "0.0", "1.0", 0, "" },
+    { "CarReflections", "Reflectance", "0.06", "0.0", "1.0", 0, "" },
+    { "CarReflections", "Fresnel", "5", "1.0", "8.0", 0, "" },
+    { "CarReflections", "Blur", "2.0", "0.0", "8.0", 0, "" },
+    { "CarReflections", "Ground", "0.35", "0.0", "1.0", 0, "" },
+    { "CarReflections", "HighlightBoost", "3.4", "0.0", "16.0", 0, "" },
+    { "CarReflections", "HighlightThreshold", "0.69", "0.0", "1.0", 0, "" },
+    { "CarReflections", "ClearCoat", "1", "0", "1", 0, "" },
+    { "CarReflections", "BaseCoat", "0.15", "0.0", "1.0", 0, "" },
+    { "CarReflections", "BaseCoatBlur", "4.2", "0.0", "6.0", 0, "" },
+    { "CarReflections", "BaseCoatTint", "0.64", "0.0", "1.0", 0, "" },
+    { "CarReflections", "CreaseAngle", "55", "0.0", "180.0", 0, "" },
+    { "CarReflections", "ObjectNormals", "1", "0", "1", 0, "" },
+    { "CarReflections", "SeamFix", "1", "0", "1", 0, "" },
+    { "CarReflections", "Sky", "1", "0", "1", 0, "" },
+    { "CarReflections", "SkyHold", "-1", "-1.0", "3600.0", 0, "" },
+    { "CarReflections", "SkyByDirection", "1", "0", "1", 0, "" },
+    { "CarReflections", "UpdateInterval", "1", "1", "8", 0, "" },
+    { "CarReflections", "SourceScale", "0.5", "", "", 0, "" },
+    { "CarReflections", "BlurChain", "1", "0", "1", 0, "" },
+    { "CarReflections", "MinSize", "0", "0.0", "400.0", 0, "" },
+    { "CarReflections", "SkipTextures", "4A522215,984E4128", "", "", 0, "" },
+    { "CarReflections", "SkipAlphaMid", "0.3", "0.0", "1.0", 0, "" },
+    { "CarReflections", "MatteParts", "9,11,12,15,23,24,25,26,28,29,30,33,37,41,43,44,45,46,49,56,59", "", "", 0, "" },
+    { "CarReflections", "MatteKeep", "1", "0", "1", 0, "" },
+    { "CarReflections", "MatteGrey", "0", "0", "1", 0, "" },
+    { "CarReflections", "MatteSolid", "41", "", "", 0, "" },
+    { "CarReflections", "GlassParts", "35,47,48,50,54", "", "", 0, "" },
+    { "CarReflections", "GlassStrength", "0.5", "0.0", "1.0", 0, "" },
+    { "CarReflections", "GlassReflectance", "0.12", "0.0", "1.0", 0, "" },
+    { "CarReflections", "GlassSkyBoost", "2", "1.0", "8.0", 0, "" },
+    { "CarReflections", "SkipParts", "19,20,21,40", "", "", 0, "" },
+    { "CarReflections", "Debug", "0", "0", "3", 0, "" },
+
+    // [AmbientOcclusion]
+    { "AmbientOcclusion", "Enable", "1", "0", "1", 0, "" },
+    { "AmbientOcclusion", "Amount", "1.10", "0.0", "2.0", 0, "" },
+    { "AmbientOcclusion", "SampleRadius", "0.959", "0.5", "10.0", 0, "" },
+    { "AmbientOcclusion", "IncreaseRadiusWithDistance", "1", "0", "1", 0, "" },
+    { "AmbientOcclusion", "FadeDistance", "", "", "", kLfspDerived, "247" },
+    { "AmbientOcclusion", "FogFade", "1", "0", "1", 0, "" },
+    { "AmbientOcclusion", "Method", "1", "0", "1", 0, "" },
+    { "AmbientOcclusion", "Thickness", "0.57", "0.1", "4.0", 0, "" },
+    { "AmbientOcclusion", "Fill", "0.35", "0.0", "1.0", 0, "" },
+    { "AmbientOcclusion", "AngleBias", "10", "0.0", "30.0", 0, "" },
+    { "AmbientOcclusion", "MultiBounce", "1", "0", "1", 0, "" },
+    { "AmbientOcclusion", "Quality", "", "", "", kLfspDerived, "1" },
+    { "AmbientOcclusion", "ShadingRate", "1", "0", "1", 0, "" },
+    { "AmbientOcclusion", "HalfRes", "0", "0", "1", 0, "" },
+    { "AmbientOcclusion", "DepthMips", "1", "0", "1", 0, "" },
+    { "AmbientOcclusion", "FilterQuality", "1", "0", "2", 0, "" },
+    { "AmbientOcclusion", "Temporal", "0", "0", "1", 0, "" },
+    { "AmbientOcclusion", "TemporalBlend", "0.15", "0.0", "0.97", 0, "" },
+    { "AmbientOcclusion", "Debug", "0", "0", "1", 0, "" },
+
+    // [Weather]
+    { "Weather", "Enabled", "1", "", "", 0, "" },
+    { "Weather", "Mode", "0", "", "", 0, "" },
+    { "Weather", "TimeMode", "0", "", "", 0, "" },
+    { "Weather", "RainAmount", "0.8", "", "", 0, "" },
+    { "Weather", "SnowAmount", "0.8", "", "", 0, "" },
+    { "Weather", "SprayColour", "B4BCC4", "", "", 0, "" },
+    { "Weather", "Menu", "1", "", "", 0, "" },
+    { "Weather", "MenuPosLocation", "377,71", "", "", 0, "" },
+    { "Weather", "MenuPosQuickRace", "", "", "", 0, "" },
+    { "Weather", "MenuPosTimeLocation", "428,95", "", "", 0, "" },
+    { "Weather", "MenuPosTimeQuickRace", "", "", "", 0, "" },
+    { "Weather", "NightGrade", "1", "", "", 0, "" },
+    { "Weather", "NightLight", "38466F", "", "", 0, "" },
+    { "Weather", "SkyDarken", "0.6", "", "", 0, "" },
+    { "Weather", "NightLightBoost", "1.6", "", "", 0, "" },
+    { "Weather", "NightEdgeLight", "1", "", "", 0, "" },
+    { "Weather", "NightTracks", "monaco3", "", "", 0, "" },
+    { "Weather", "Cover", "1", "", "", 0, "" },
+    { "Weather", "CoverFade", "0.4", "", "", 0, "" },
+    { "Weather", "CoverMin", "0.3", "", "", 0, "" },
+    { "Weather", "CoverMax", "60", "", "", 0, "" },
+    { "Weather", "CoverAhead", "0.7", "", "", 0, "" },
+    { "Weather", "Drops", "1", "", "", 0, "" },
+    { "Weather", "DropWind", "0.5", "", "", 0, "" },
+    { "Weather", "DropWindStart", "30", "", "", 0, "" },
+    { "Weather", "DropWindFull", "150", "", "", 0, "" },
+    { "Weather", "DropSpread", "0.25", "", "", 0, "" },
+    { "Weather", "DropSlide", "0.04", "", "", 0, "" },
+    { "Weather", "Storm", "1", "", "", 0, "" },
+    { "Weather", "RandomStorm", "1", "", "", 0, "" },
+    { "Weather", "StormRain", "1.0", "", "", 0, "" },
+    { "Weather", "StormLight", "BDC4D1", "", "", 0, "" },
+    { "Weather", "StormSky", "9EA8BD", "", "", 0, "" },
+    { "Weather", "StormFog", "2.0", "", "", 0, "" },
+    { "Weather", "StormDropWind", "1.8", "", "", 0, "" },
+    { "Weather", "LightningMin", "6", "", "", 0, "" },
+    { "Weather", "LightningMax", "20", "", "", 0, "" },
+    { "Weather", "LightningWorld", "1.6", "", "", 0, "" },
+    { "Weather", "LightningSky", "2.5", "", "", 0, "" },
+    { "Weather", "Thunder", "1", "", "", 0, "" },
+    { "Weather", "ThunderDelayMin", "0.4", "", "", 0, "" },
+    { "Weather", "ThunderDelayMax", "2.8", "", "", 0, "" },
+    { "Weather", "SnowWhite", "0.25", "", "", 0, "" },
+    { "Weather", "SnowDesaturate", "0.3", "", "", 0, "" },
+    { "Weather", "SnowColour", "F0F5FF", "", "", 0, "" },
+    { "Weather", "SnowSlope", "0", "", "", 0, "" },
+    { "Weather", "Grip", "1", "", "", 0, "" },
+    { "Weather", "GripRain", "0.85", "", "", 0, "" },
+    { "Weather", "GripSnow", "0.7", "", "", 0, "" },
+    { "Weather", "GripStorm", "0.8", "", "", 0, "" },
+    { "Weather", "GripAi", "1", "", "", 0, "" },
+    { "Weather", "CarSnow", "0.5", "", "", 0, "" },
+    { "Weather", "CarSnowTime", "180", "", "", 0, "" },
+    { "Weather", "CarSnowMelt", "240", "", "", 0, "" },
+    { "Weather", "CarSnowSoft", "1.0", "", "", 0, "" },
+    { "Weather", "CarSnowBright", "0.5", "", "", 0, "" },
+    { "Weather", "CarDrops", "0.7", "", "", 0, "" },
+    { "Weather", "CarWetTime", "15", "", "", 0, "" },
+    { "Weather", "CarDryTime", "90", "", "", 0, "" },
+    { "Weather", "CarDropCells", "100", "", "", 0, "" },
+    { "Weather", "CarDropFlow", "0.005", "", "", 0, "" },
+    { "Weather", "CarDropShine", "1.6", "", "", 0, "" },
+    { "Weather", "Precip", "1", "", "", 0, "" },
+    { "Weather", "PrecipRain", "7000", "", "", 0, "" },
+    { "Weather", "PrecipSnow", "5000", "", "", 0, "" },
+    { "Weather", "PrecipBright", "0.9", "", "", 0, "" },
+    { "Weather", "SnowDebug", "0", "", "", 0, "" },
+    { "Weather", "Log", "0", "", "", 0, "" },
+
+    // [Wet]
+    { "Wet", "Enabled", "1", "", "", 0, "" },
+    { "Wet", "Grip", "1", "", "", 0, "" },
+    { "Wet", "WetSpeed", "0.1", "", "", 0, "" },
+    { "Wet", "DrySpeed", "0.02", "", "", 0, "" },
+    { "Wet", "StartWetness", "0.8", "", "", 0, "" },
+    { "Wet", "SnowSpeed", "0.01", "", "", 0, "" },
+    { "Wet", "MeltSpeed", "0.005", "", "", 0, "" },
+    { "Wet", "StartSnowCover", "0.6", "", "", 0, "" },
+
+    // [Camera]
+    { "Camera", "CinematicInCycle", "1", "", "", 0, "" },
+    { "Camera", "CinematicKey", "", "", "", 0, "" },
+    { "Camera", "CinematicEngineSound", "1", "", "", 0, "" },
+    { "Camera", "TvSoundDistance", "4", "", "", 0, "" },
+    { "Camera", "Action", "1", "", "", 0, "" },
+    { "Camera", "ActionKey", "J", "", "", 0, "" },
+    { "Camera", "ActionCams", "2, 3, 4", "", "", 0, "" },
+    { "Camera", "ActionSide", "1.0", "", "", 0, "" },
+    { "Camera", "ActionLook", "7.0", "", "", 0, "" },
+    { "Camera", "ActionHeight", "0.25", "", "", 0, "" },
+    { "Camera", "ActionBrake", "0.8", "", "", 0, "" },
+    { "Camera", "ActionBounce", "1.5", "", "", 0, "" },
+    { "Camera", "ActionFov", "0.25", "", "", 0, "" },
+    { "Camera", "ActionShake", "1.0", "", "", 0, "" },
+    { "Camera", "ActionRoll", "2.5", "", "", 0, "" },
+    { "Camera", "ActionOvershoot", "0.5", "", "", 0, "" },
+    { "Camera", "ActionImpact", "1.0", "", "", 0, "" },
+    { "Camera", "ActionBuildUp", "1.2", "", "", 0, "" },
+    { "Camera", "ActionSpeedBoost", "0.35", "", "", 0, "" },
+    { "Camera", "ActionWallCheck", "1", "", "", 0, "" },
+    { "Camera", "CockpitFov", "88", "", "", 0, "" },
+    { "Camera", "ReplayMinFov", "30", "", "", 0, "" },
+    { "Camera", "FreeCamKey", "F9", "", "", 0, "" },
+    { "Camera", "FreeCamSpeed", "15", "", "", 0, "" },
+    { "Camera", "FreeCamFast", "10", "", "", 0, "" },
+    { "Camera", "FreeCamFov", "75", "", "", 0, "" },
+    { "Camera", "FreeCamMouse", "0.15", "", "", 0, "" },
+    { "Camera", "MenuCam", "1", "", "", 0, "" },
+    { "Camera", "MenuCamSpeed", "2", "", "", 0, "" },
+    { "Camera", "MenuCamMouse", "0.2", "", "", 0, "" },
+    { "Camera", "MenuCamStopSpin", "1", "", "", 0, "" },
+    { "Camera", "MenuCamKeep", "0", "", "", 0, "" },
+    { "Camera", "EngineRoofBoost", "0.6", "", "", 0, "" },
+    { "Camera", "EngineWindowBoost", "0.25", "", "", 0, "" },
+
+    // [Cars]
+    { "Cars", "MaxCars", "15", "", "", 0, "" },
+
+    // [Traffic]
+    { "Traffic", "RandomModels", "1", "", "", 0, "" },
+    { "Traffic", "Models", "", "", "", 0, "" },
+    { "Traffic", "TrackOnly", "EAS4", "", "", 0, "" },
+    { "Traffic", "Porsches", "2", "", "", 0, "" },
+    { "Traffic", "Colours", "F2F2F0:18, 151515:17, B8BCC0:17, 75787C:12, 45484C:6, 9E1B1B:9, 2B4A80:7, 162444:5, "
+                            "1E4D2B:4, C9B58C:2, 5A3E2B:1, D8B620:1", "", "", 0, "" },
+    { "Traffic", "ColourRandom", "10", "", "", 0, "" },
+    { "Traffic", "Light", "2", "", "", 0, "" },
+    { "Traffic", "Medium", "5", "", "", 0, "" },
+    { "Traffic", "Heavy", "12", "", "", 0, "" },
+    { "Traffic", "Active", "6", "", "", 0, "" },
+    { "Traffic", "Overtake", "0", "", "", 0, "" },
+    { "Traffic", "FollowGap", "6", "", "", 0, "" },
+    { "Traffic", "FollowTime", "10", "", "", 0, "" },
+
+    // [Damage]
+    { "Damage", "ExhaustSmoke", "1", "", "", 0, "" },
+    { "Damage", "ExhaustSmokeStart", "45", "", "", 0, "" },
+    { "Damage", "ExhaustSmokeFull", "200", "", "", 0, "" },
+    { "Damage", "ExhaustSmokeMin", "0.25", "", "", 0, "" },
+    { "Damage", "ExhaustSmokeMax", "1.8", "", "", 0, "" },
+    { "Damage", "ExhaustBack", "0.9", "", "", 0, "" },
+    { "Damage", "ExhaustSide", "0.35", "", "", 0, "" },
+    { "Damage", "ExhaustHeight", "-0.05", "", "", 0, "" },
+    // [TyreSmoke]
+    { "TyreSmoke", "Enabled", "1", "", "", 0, "" },
+    { "TyreSmoke", "Rate", "20", "1", "120", 0, "" },
+    { "TyreSmoke", "MaxParticles", "120", "8", "600", 0, "" },
+    { "TyreSmoke", "Lifetime", "4", "0.5", "20", 0, "" },
+    { "TyreSmoke", "FullPower", "30", "1", "500", 0, "" },
+    { "TyreSmoke", "HeatTime", "1.3", "0.1", "30", 0, "" },
+    { "TyreSmoke", "CoolTime", "6", "0.2", "60", 0, "" },
+    { "TyreSmoke", "SmokeTemp", "165", "30", "400", 0, "" },
+    { "TyreSmoke", "FullTemp", "240", "35", "450", 0, "" },
+    { "TyreSmoke", "StartSize", "0.3", "0.05", "10", 0, "" },
+    { "TyreSmoke", "EndSize", "3", "0.05", "20", 0, "" },
+    { "TyreSmoke", "Opacity", "0.22", "0", "1", 0, "" },
+    { "TyreSmoke", "Colour", "C8C8C8", "", "", 0, "" },
+    { "TyreSmoke", "NearDistance", "4", "0", "20", 0, "" },
+    { "TyreSmoke", "NearLife", "0.5", "0.05", "10", 0, "" },
+    { "TyreSmoke", "Height", "0.15", "-0.5", "1.5", 0, "" },
+    { "TyreSmoke", "TyreWidth", "0.25", "0", "1", 0, "" },
+    { "TyreSmoke", "Wake", "0.2", "0", "1", 0, "" },
+    { "TyreSmoke", "DragTime", "0.6", "0.05", "10", 0, "" },
+    { "TyreSmoke", "Rise", "0.6", "-2", "5", 0, "" },
+    { "TyreSmoke", "RiseTime", "2", "0.1", "30", 0, "" },
+    { "TyreSmoke", "Turbulence", "0.4", "0", "5", 0, "" },
+    { "TyreSmoke", "WindSpeed", "1", "0", "30", 0, "" },
+    { "TyreSmoke", "WindDirection", "35", "-360", "360", 0, "" },
+    { "TyreSmoke", "Log", "0", "", "", 0, "" },
+
+    // [Debug]
+    { "Debug", "Measure", "0", "", "", 0, "" },
+    { "Debug", "TrafficMeasure", "0", "", "", 0, "" },
+    { "Debug", "StateLog", "0", "", "", 0, "" },
+    { "Debug", "RebuildMode", "1", "", "", 0, "" },
+    { "Debug", "RebuildMethod", "1", "", "", 0, "" },
+    { "Debug", "TrackDiag", "0", "", "", 0, "" },
+    { "Debug", "TrackDiagKey", "G", "", "", 0, "" },
+    { "Debug", "ClipDiag", "0", "", "", 0, "" },
+    { "Debug", "ForceCops", "0", "", "", 0, "" },
+
+    // [AmbientOcclusion]
+    { "AmbientOcclusion", "FadeDepth", "", "", "", kLfspLegacy, "" },
+    { "AmbientOcclusion", "FadeFarPlane", "1000", "10.0", "100000.0", kLfspLegacy, "" },
+    { "AmbientOcclusion", "SampleQuality", "2", "0", "6", kLfspLegacy, "" },
+
+    // [Coverage]
+    { "Coverage", "Delay", "15", "", "", kLfspOptional, "" },
+    { "Coverage", "Enabled", "0", "", "", kLfspOptional, "" },
+    { "Coverage", "List", "lfsp_coverage.txt", "", "", kLfspOptional, "" },
+    { "Coverage", "Output", "lfsp_coverage.log", "", "", kLfspOptional, "" },
+
+    // [SimTrace]
+    { "SimTrace", "Car", "0", "", "", kLfspOptional, "" },
+    { "SimTrace", "DumpSeconds", "10", "", "", kLfspOptional, "" },
+    { "SimTrace", "Enabled", "0", "", "", kLfspOptional, "" },
+    { "SimTrace", "Fields", "0x134,0x138,0x13C,0x144", "", "", kLfspOptional, "" },
+};
+
+inline const LfspDefault * LfspFindDefault(const char * section, const char * key)
+{
+    if (!section || !key)
+    {
+        return nullptr;
+    }
+    for (const LfspDefault & d : kLfspDefaults)
+    {
+        if (_stricmp(d.section, section) == 0 && _stricmp(d.key, key) == 0)
+        {
+            return &d;
+        }
+    }
+    return nullptr;
+}
+
+// Eingebauter Wert eines Schlüssels; fallback nur, wenn er (noch) nicht in der Tabelle steht.
+// Abgeleitete Werte (kLfspDerived) behalten den Wert der Lesestelle.
+inline const char * LfspDefaultText(const char * section, const char * key, const char * fallback)
+{
+    const LfspDefault * d = LfspFindDefault(section, key);
+    return d && !(d->flags & kLfspDerived) ? d->value : fallback;
+}
+
+inline int LfspDefaultInt(const char * section, const char * key, int fallback)
+{
+    const LfspDefault * d = LfspFindDefault(section, key);
+    return d && !(d->flags & kLfspDerived) ? std::atoi(d->value) : fallback;
+}
+
+inline float LfspDefaultFloat(const char * section, const char * key, float fallback)
+{
+    const LfspDefault * d = LfspFindDefault(section, key);
+    return d && !(d->flags & kLfspDerived) ? static_cast<float>(std::atof(d->value)) : fallback;
+}
+
+// Text eines Zahlenwerts außerhalb von min/max? (Nicht-Zahlen und Schlüssel ohne Bereich: nein)
+inline bool LfspOutOfRange(const LfspDefault * d, const char * text)
+{
+    if (!d || !text || !d->min[0] || !d->max[0])
+    {
+        return false;
+    }
+    char * end = nullptr;
+    const double v = std::strtod(text, &end);
+    if (end == text)
+    {
+        return false;
+    }
+    while (*end == ' ' || *end == '\t')
+    {
+        ++end;
+    }
+    return *end == 0 && (v < std::atof(d->min) - 1e-6 || v > std::atof(d->max) + 1e-6);
+}
