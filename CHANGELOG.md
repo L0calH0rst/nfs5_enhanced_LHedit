@@ -1,5 +1,25 @@
 # Changelog
 
+## 1.4.0-LH.2 (2026-12-06)
+
+LHedit build on top of upstream 1.4.0.
+
+- Package: LFSP (`lfsp.asi`, `lfsp.ini`) is part of every LHedit release, `nfsp_texpool` stays an optional extra
+  download. The README says so in its overview, and its installation steps now match the folders of the package.
+- Tyre smoke (LFSP, new `[TyreSmoke]` in `lfsp.ini`): smoke from tyre heat instead of the game's on/off smoke. Only a
+  hot, sliding tyre smokes; the smoke trails behind the car, rises while warm, drifts with the wind, and a spinning
+  wheel throws it back along the ground. `[Debug] SmokeInfoKey` shows its values in a panel.
+- Body panels of damaged cars no longer vanish depending on the camera angle (`[CarFixes] DamageCullFix`, B37).
+- The steering wheel no longer shows through roof and glass of cars far away (`[Dx11] CarDepthBias`, B39).
+- Car reflections: on white, ivory and beige cars the parts with the paint colour shine again (B38).
+- Mirrored menu pictures no longer show a thin line or gaps at high resolutions (`[Dx11] MenuFlipFix`, B40).
+- LFSP settings: every key of `lfsp.ini` has a built-in default, missing keys and values outside their range are
+  reported in `lfsp.log`, and out-of-range values are limited to the range. The reload key is now `END`
+  (`F5` hides the HUD in the game); dx11z reads `lfsp.ini` again on reload as well.
+- LFSP fixes: the exhaust smoke no longer jumps from one side of the car to the other (`ExhaustSide`: + = right);
+  roof and window sounds are played on a thread of their own; replays with up to 9 cars no longer write a side file;
+  a crash when reloading with an empty traffic paint list; opponent headlights could take the model year of an old car.
+
 ## 1.4.0-LH.1 (2026-11-23)
 
 LHedit build on top of upstream 1.4.0.

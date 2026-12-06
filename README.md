@@ -9,8 +9,13 @@
 For general errors, base setup explanations, or core troubleshooting, please refer to the original [nfs5_enhanced repository](https://github.com/iArtorias/nfs5_enhanced) first.
 
 ### LHedit Enhancements (`nfs5_enhanced_LHedit`)
-Unlike the original mod which intentionally kept vanilla visuals unchanged, **LHedit** actively expands the visual and features of the game. Built on top of NFS5 Enhanced v1.3.0, LHedit enhances `dx11z.dll` with real-time player and opponent headlight illumination (including high beams), tail/brake/signal light glows, real-time water reflections, special alpha edge (`B4`) and back-face geometry (`B8`) passes, as well as extended Hor+ widescreen sky and world culling hooks.
-For new features, the additional "Love for Speed Porsche" lfsp.asi is used. This one is exclusive for the nfs5_enhanced_LHedit version.
+Unlike the original mod which intentionally kept vanilla visuals unchanged, **LHedit** actively expands the visual and features of the game. Built on top of NFS5 Enhanced v1.4.0, LHedit enhances `dx11z.dll` with real-time player and opponent headlight illumination (including high beams), tail/brake/signal light glows, real-time water reflections, special alpha edge (`B4`) and back-face geometry (`B8`) passes, as well as extended Hor+ widescreen sky and world culling hooks.
+For new features, the additional plugin **LFSP** ("Love for Speed Porsche", `lfsp.asi` with its settings file `lfsp.ini`) is used. It exists only in nfs5_enhanced_LHedit.
+
+### What you get
+Each LHedit release comes as one package with everything needed: `nfs5_enhanced.asi` with `nfs5_enhanced.ini`, the DX11 driver `dx11z.dll` with its low beam light map `headlights_low.bmp`, `SDL3.dll` and **LFSP** (`lfsp.asi`, `lfsp.ini`). LFSP is part of the package, there is nothing extra to download for it.
+
+**nfsp_texpool** (`nfsp_texpool.asi`, `nfsp_texpool.ini`) is offered as an extra download on the same release page (`nfsp_texpool_<version>.zip`). It is optional: recommended for HD textures and on PCs with 4 GB RAM or more, see [Requirements](#requirements).
 
 > [!NOTE]
 > **Pipeline Architecture Note:** LHedit does not use the v1.2.0 state cache for pipeline execution (`ApplyPipeline` / `Flush`). Because LHedit's extra rendering passes (headlights, light glows, water reflections, car reflections, B4 alpha edge, B8 back-face) bind state outside of the v1.2.0 state cache assumptions, LHedit rebinds the full render state. Since 1.3.0-LH.2 the batches go into its own vertex and index ring, and the draw constants are only uploaded when they change.
@@ -39,6 +44,8 @@ For new features, the additional "Love for Speed Porsche" lfsp.asi is used. This
 | Signals & third brake light | Rear turn signals blink in sync with the front ones, the third brake light only lights when braking, damaged lamps cast no glow (`SignalsInSync`, `ThirdBrakeLightBrakingOnly`). |
 | Skid marks (B22) | Skid marks are drawn slightly towards the camera so they no longer vanish under the road surface (`SkidDepthBias`). |
 | Car reflections (experimental) | A reflection pass over the car body with Fresnel, blur and matte parts (cloth tops, tyres), on by default (`[CarReflections]` in `lfsp.ini`). |
+| Steering wheel through the body (B39) | The game's fixed depth bias of some car parts grows with distance, so far away the steering wheel showed through roof and glass; beyond `CarDepthBias` metres the shift stays the same (`nfs5_enhanced.ini`). |
+| Light paint reflections (B38) | On white, ivory or beige cars the parts with the paint colour shine again instead of staying matte (`[CarReflections] MatteSolid`). |
 | Damage gauge lines (B18) | Lines are widened to the game's 640x480 pixel size, so the colour gradient of the HUD damage gauge is a solid bar at high resolutions. |
 
 ### Widescreen & Culling Enhancements
@@ -58,6 +65,8 @@ For new features, the additional "Love for Speed Porsche" lfsp.asi is used. This
 | Engine sound with open roof | In the cockpit view the engine is louder with the roof or windows open (`EngineRoofBoost`, `EngineWindowBoost`). |
 | Instruments follow the light switch | Speedometer and rev counter switch between day and night style with the light switch instead of the time of day (`InstrumentsFollowLights`). |
 | Exhaust smoke on engine damage | A damaged engine smokes from the exhaust, more with more damage, using the game's own particle system (`[Damage] ExhaustSmoke*`). |
+| Tyre smoke | Smoke from tyre heat instead of the game's on/off smoke: only a hot, sliding tyre smokes; the smoke trails behind the car, rises while warm, drifts with the wind, and a spinning wheel throws it back along the ground (`[TyreSmoke]`). |
+| Damaged body panels (B37) | Parts of dented cars no longer vanish depending on the camera angle (`[CarFixes] DamageCullFix` in `nfs5_enhanced.ini`). |
 
 ### Camera Features (LFSP)
 
@@ -110,6 +119,7 @@ The HD textures themselves and the tools to make them are not part of this repos
 |---|---|
 | Menu list scrolling | Lists in the menus (cars, paints, tracks) scroll with the mouse wheel over the list and with the arrow, page and home/end keys. The wheel over a closed drop down list picks the next or previous entry. Settings in `[Menu]`. |
 | Roof key in the showroom | The roof key can also open and close the roof in the menu (`RoofKeyInMenu`). |
+| Mirrored menu pictures (B40) | Mirrored pictures in the menus no longer show a thin line or gaps at high resolutions (`MenuFlipFix` in `nfs5_enhanced.ini`). |
 | Menu camera | Hold the right mouse button in the 3D rooms of the menu (garage, dealer, track selection) to move the camera freely with the mouse and `W`/`A`/`S`/`D`/`Q`/`E`; the turntable stops meanwhile (`[Camera] MenuCam*`). |
 
 ---
@@ -131,10 +141,10 @@ The HD textures themselves and the tools to make them are not part of this repos
 Unzip the release package into a folder. Optionally also download and unzip `nfsp_texpool_<version>.zip`.
 
 ### 2. Copy into game folder
-Copy `nfs5_enhanced.asi`, `nfs5_enhanced.ini`, `lfsp.asi` (from `lfsp/`), `lfsp.ini` (from `config/`), optionally `nfsp_texpool.asi` and `nfsp_texpool.ini` (from the separate download), and `SDL3.dll` next to `Porsche.exe`, and `dx11z.dll` with `headlights_low.bmp` (from `config/`, light map of the low beam) into the `Drivers` directory of the game.
+Copy `nfs5_enhanced.asi`, `nfs5_enhanced.ini`, `lfsp.asi`, `lfsp.ini` and `SDL3.dll` from the package next to `Porsche.exe`, and the contents of its `Drivers` folder (`dx11z.dll` and `headlights_low.bmp`, the light map of the low beam) into the `Drivers` directory of the game. With the optional extra download, also copy `nfsp_texpool.asi` and `nfsp_texpool.ini` next to `Porsche.exe`.
 
 ### 3. Play
-Run `Porsche.exe`. Options are configured in `nfs5_enhanced.ini`.
+Run `Porsche.exe`. Options are configured in `nfs5_enhanced.ini` and, for the LHedit features, in `lfsp.ini`.
 
 ---
 
@@ -172,6 +182,7 @@ The LHedit settings are in `lfsp.ini` of LFSP, every setting is explained in the
 | `[Traffic]` | Amount, models, Porsches, paint and overtaking of traffic. |
 | `[Cars]` | Car limit of a race. |
 | `[Damage]` | Exhaust smoke on engine damage. |
+| `[TyreSmoke]` | Tyre smoke from tyre heat, its amount, look and motion. |
 | `[CarReflections]` | Experimental reflection pass over the car body (on by default). |
 | `[Weather]` | Weather menu, rain and snow strength, cover under bridges, windshield drops. |
 | `[Debug]` | Measuring tools (forced police, weather and state logs); all off by default. |

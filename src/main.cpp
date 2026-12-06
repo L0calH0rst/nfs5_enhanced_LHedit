@@ -37,7 +37,7 @@ namespace nfs5
 {
     namespace
     {
-        constexpr std::string_view VERSION = "1.4.0-LH.1";
+        constexpr std::string_view VERSION = "1.4.0-LH.2";
 
         HMODULE s_SelfModule = nullptr;
         hook::IatPatch s_CommandLinePatch;
