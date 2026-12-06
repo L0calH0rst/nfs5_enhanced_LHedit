@@ -62,7 +62,8 @@ own.
 
 The game talks to its graphics driver through a fixed interface (THRASH). `dx11z.dll` implements
 that interface on Direct3D 11 and replaces the DirectX 7 `dx7z.dll`, so no DirectDraw wrapper is
-needed any more. It emulates exactly what the stock driver did, the game itself is not changed.
+needed any more. It emulates exactly what the stock driver did. The game itself is only touched to
+mark its car part and lamp glow draws for `CarDepthBias`, undone when the driver unloads.
 
 | Feature | What it does |
 |---|---|
@@ -72,6 +73,7 @@ needed any more. It emulates exactly what the stock driver did, the game itself 
 | VSync | `On` or `Off`. `Off` presents frames at once, with tearing where the display allows it. |
 | Alt+Tab | The game minimizes when another program is activated and comes back on return. The game no longer pulls itself back in front. |
 | Movies | The intro and menu movies are enlarged once on the GPU with a bicubic filter, from the original frame, instead of being doubled in software by the game. This removes the scan lines of the original, and a movie as wide as the screen fills the window with its black bars cut and its aspect ratio kept. `[Movie]` and `MovieFilter`, `MovieSharpness`, `MovieFill` under `[Dx11]` switch each part off. |
+| Car depth bias | Some car parts carry a fixed depth bias (steering wheel, lamps, decals). It grows with the square of the distance, so far away the steering wheel showed through roof and glass. Beyond `CarDepthBias` metres (default `2`, `0` off) under `[Dx11]` the bias is scaled down and stays as small as up close. |
 | High DPI | The window is DPI aware, so the picture is not stretched by Windows scaling. |
 | Clean exit | The device is released before the game unloads the driver, so the process always ends. |
 | Fast draw path | Repeated render states no longer split batches, geometry is streamed through ring buffers and pipeline objects are only rebound when they change. The sun glare test copies only the pixels it needs instead of scaling the whole frame down first. |
@@ -219,7 +221,7 @@ Everything is set in `nfs5_enhanced.ini`, and every setting is explained in the 
 |---|---|
 | `[General]` | Log level, coexistence with `SilentPatchNFS90s`. |
 | `[Compat]` | The SilentPatch fixes, the crash fixes, graphics driver selection and fallback. |
-| `[Dx11]` | Internal resolution, antialiasing, anisotropic filtering, window mode and size, VSync, Alt+Tab behaviour, movie filter and fill. |
+| `[Dx11]` | Internal resolution, antialiasing, anisotropic filtering, window mode and size, VSync, Alt+Tab behaviour, movie filter and fill, car depth bias. |
 | `[Affinity]` | Which threads are pinned and to which core. |
 | `[Timing]` | Precise game clock. |
 | `[Widescreen]` | Hor+, field of view, flares, resolution list, race resolution and color depth, car detail distance. |

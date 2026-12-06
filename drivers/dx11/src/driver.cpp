@@ -365,6 +365,170 @@ namespace dx11z
         }
     }
 
+    namespace
+    {
+        // Entries of the game changed by the driver, 4 bytes each. The game frees the driver at exit; RestoreGamePatches
+        // puts them back, so nothing calls into the freed module.
+        struct GamePatch
+        {
+            std::uintptr_t m_Address;
+            std::uint32_t m_Original;
+        };
+
+        std::vector<GamePatch> g_GamePatches;
+
+        void RememberPatch(
+            std::uintptr_t address
+        )
+        {
+            std::uint32_t original = 0;
+            std::memcpy( &original, reinterpret_cast<const void *>(address), sizeof( original ) );
+            g_GamePatches.push_back( { address, original } );
+        }
+
+        // Redirects 'call rel32' at 'site' from 'expected' to 'hook'.
+        bool PatchCall(
+            std::uintptr_t site,
+            std::uintptr_t expected,
+            const void * hook
+        )
+        {
+            auto * call = reinterpret_cast<std::uint8_t *>(site);
+            std::int32_t relative = 0;
+            std::memcpy( &relative, call + 1, sizeof( relative ) );
+
+            if (call[0] != 0xE8 || site + 5 + static_cast<std::uintptr_t>(relative) != expected)
+                return false;
+
+            DWORD old = 0;
+            if (!::VirtualProtect( call, 5, PAGE_EXECUTE_READWRITE, &old ))
+                return false;
+
+            RememberPatch( site + 1 );
+            relative = static_cast<std::int32_t>(reinterpret_cast<std::uintptr_t>(hook) - (site + 5));
+            std::memcpy( call + 1, &relative, sizeof( relative ) );
+            ::VirtualProtect( call, 5, old, &old );
+            ::FlushInstructionCache( ::GetCurrentProcess(), call, 5 );
+            return true;
+        }
+
+        // Replaces the table entry at 'slot' if it still holds 'expected'.
+        bool PatchSlot(
+            std::uintptr_t slot,
+            std::uintptr_t expected,
+            const void * hook
+        )
+        {
+            auto * entry = reinterpret_cast<std::uintptr_t *>(slot);
+            if (*entry != expected)
+                return false;
+
+            DWORD old = 0;
+            if (!::VirtualProtect( entry, sizeof( *entry ), PAGE_READWRITE, &old ))
+                return false;
+
+            RememberPatch( slot );
+            *entry = reinterpret_cast<std::uintptr_t>(hook);
+            ::VirtualProtect( entry, sizeof( *entry ), old, &old );
+            return true;
+        }
+
+        // Car part draw 0x43C830 (thiscall: part list, pass mask, in-car flag), entry of the table at 0x5B36B4.
+        constexpr std::uintptr_t CAR_LOD_DRAW = 0x0043C830;
+        constexpr std::uintptr_t CAR_LOD_DRAW_SLOT = 0x005B36B4;
+
+        // Set while the menus run.
+        constexpr std::uintptr_t FRONT_END_PTR = 0x0065B928;
+
+        // Lamp glow 0x43CDD0 (cdecl: lamp, x, matrix, strength), called at 0x43DA77 and 0x43DD62.
+        constexpr std::uintptr_t LAMP_GLOW_DRAW = 0x0043CDD0;
+        constexpr std::uintptr_t LAMP_GLOW_CALLS[] = { 0x0043DA77, 0x0043DD62 };
+
+        // The 3D rooms of the menus (garage, dealers) are drawn like a car, every entry of their part list is part 0
+        // variant 0. They keep the bias of the game.
+        bool IsMenuRoom(
+            const void * self
+        )
+        {
+            if (*reinterpret_cast<const std::uint32_t *>(FRONT_END_PTR) == 0 || self == nullptr)
+                return false;
+            const auto * layer = static_cast<const std::uint8_t *>(self);
+            const auto * entries = *reinterpret_cast<const std::uint8_t * const *>(layer + 0xC);
+            const auto count = *reinterpret_cast<const std::uint32_t *>(layer + 0x10);
+            if (entries == nullptr || count == 0 || count > 1024)
+                return false;
+            for (std::uint32_t i = 0; i < count; ++i)
+            {
+                const auto * head = *reinterpret_cast<const std::uint8_t * const *>(entries + i * 0x54 + 0x44);
+                if (head == nullptr || head[0] != 0 || head[1] != 0)
+                    return false;
+            }
+            return true;
+        }
+
+        void __fastcall CarLodDrawHook(
+            void * self,
+            void *,
+            std::uint32_t a,
+            std::uint32_t mask,
+            std::uint32_t inside
+        )
+        {
+            Driver & driver = Driver::GetInstance();
+            const bool previous = driver.SetCarDepthDraw( !IsMenuRoom( self ) );
+            reinterpret_cast<void( __thiscall * )(void *, std::uint32_t, std::uint32_t, std::uint32_t)>(CAR_LOD_DRAW)(self, a, mask, inside);
+            driver.SetCarDepthDraw( previous );
+        }
+
+        void __cdecl LampGlowHook(
+            float * lamp,
+            float x,
+            void * matrix,
+            float strength
+        )
+        {
+            Driver & driver = Driver::GetInstance();
+            driver.SetLampGlowDraw( true );
+            reinterpret_cast<void( __cdecl * )(float *, float, void *, float)>(LAMP_GLOW_DRAW)(lamp, x, matrix, strength);
+            driver.SetLampGlowDraw( false );
+        }
+    }
+
+    void RestoreGamePatches()
+    {
+        // Backwards, so an entry changed twice gets the game's own value.
+        for (auto patch = g_GamePatches.rbegin(); patch != g_GamePatches.rend(); ++patch)
+        {
+            void * address = reinterpret_cast<void *>(patch->m_Address);
+            DWORD old = 0;
+            if (!::VirtualProtect( address, sizeof( patch->m_Original ), PAGE_EXECUTE_READWRITE, &old ))
+                continue;
+            std::memcpy( address, &patch->m_Original, sizeof( patch->m_Original ) );
+            ::VirtualProtect( address, sizeof( patch->m_Original ), old, &old );
+        }
+        g_GamePatches.clear();
+        ::FlushInstructionCache( ::GetCurrentProcess(), nullptr, 0 );
+    }
+
+    void Driver::InstallCarDepthHooks()
+    {
+        if (m_ConfigCarDepthBias <= 0.0f)
+            return;
+
+        if (::GetModuleHandleA( nullptr ) != reinterpret_cast<HMODULE>(0x00400000) ||
+            !PatchSlot( CAR_LOD_DRAW_SLOT, CAR_LOD_DRAW, reinterpret_cast<const void *>(&CarLodDrawHook) ))
+        {
+            Log( "CarDepthBias: car part draw not found, off" );
+            m_ConfigCarDepthBias = 0.0f;
+            return;
+        }
+
+        int marked = 0;
+        for (const std::uintptr_t site : LAMP_GLOW_CALLS)
+            marked += PatchCall( site, LAMP_GLOW_DRAW, reinterpret_cast<const void *>(&LampGlowHook) ) ? 1 : 0;
+        Log( "CarDepthBias %.2f m, lamp glow marked at %d of 2 calls", m_ConfigCarDepthBias, marked );
+    }
+
     Driver & Driver::GetInstance()
     {
         static Driver * instance = new Driver();
@@ -1384,10 +1548,17 @@ namespace dx11z
         m_ConfigMovieFill = ::GetPrivateProfileIntA( "Dx11", "MovieFill", 1, ini.c_str() ) != 0;
         m_MovieSharpness = static_cast<float>(std::clamp( static_cast<int>(::GetPrivateProfileIntA( "Dx11", "MovieSharpness", 33, ini.c_str() )), 0, 100 )) / 100.0f;
         m_TraceLines = static_cast<int>(::GetPrivateProfileIntA( "Dx11", "Trace", 0, ini.c_str() ));
+        {
+            char value[32] = {};
+            ::GetPrivateProfileStringA( "Dx11", "CarDepthBias", "2", value, sizeof( value ), ini.c_str() );
+            m_ConfigCarDepthBias = std::clamp( static_cast<float>(std::atof( value )), 0.0f, 100.0f );
+        }
 
         Log( "Config ResolutionScale %d Antialiasing %d Anisotropy %d WindowMode %d Window %dx%d", m_ConfigScale, m_ConfigSamples, m_ConfigAnisotropy,
             m_ConfigWindowMode, m_ConfigWindowWidth, m_ConfigWindowHeight );
         Log( "Config VSync %d MinimizeOnFocusLoss %d FogEnabled %d", m_ConfigVsync ? 1 : 0, m_ConfigMinimize ? 1 : 0, m_ConfigFogEnabled ? 1 : 0 );
+
+        InstallCarDepthHooks();
     }
 
     void Driver::MakeDpiAware()
@@ -3341,7 +3512,22 @@ namespace dx11z
     {
         TlVertex vertex = {};
         std::memcpy( &vertex, source, VertexStride() );
-        vertex.m_Z += m_DepthBias;
+        float bias = m_DepthBias;
+
+        // Fixed depth bias of car parts: z = 1 - near / w, so a bias in z moves a part by bias * w * w / near metres, a few
+        // mm up close, metres far away. Beyond 'CarDepthBias' metres it is scaled with (CarDepthBias / w)², the shift in
+        // metres stays the same. A small rest keeps parts in front of the surface they lie on.
+        if (bias != 0.0f && m_CarDepthDraw && !m_LampGlowDraw && m_ConfigCarDepthBias > 0.0f && vertex.m_Rhw > 0.0f && vertex.m_Rhw < 1e30f)
+        {
+            const float share = vertex.m_Rhw * m_ConfigCarDepthBias;
+            if (share < 1.0f)
+            {
+                const float least = std::min( std::fabs( bias ), DEPTH_BIAS_UNIT * 0.25f );
+                const float scaled = bias * share * share;
+                bias = std::fabs( scaled ) < least ? std::copysign( least, bias ) : scaled;
+            }
+        }
+        vertex.m_Z += bias;
 
         if (m_WhiteDiffuse)
         {

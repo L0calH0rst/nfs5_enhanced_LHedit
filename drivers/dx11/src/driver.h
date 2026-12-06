@@ -382,6 +382,12 @@ namespace dx11z
         std::uint32_t m_BackgroundColor = 0;
         float m_ClearDepthValue = 1.0f;
         float m_DepthBias = 0.0f;
+        // '[Dx11] CarDepthBias' in metres: some car parts carry a fixed depth bias (steering wheel, lamps, decals). Added to
+        // z = 1 - near / w it moves a part by bias * w * w / near metres, so far away the steering wheel comes through roof
+        // and glass. Beyond this distance the bias shrinks with 1 / w * w and the shift stays as it is here. '0' off.
+        float m_ConfigCarDepthBias = 2.0f;
+        bool m_CarDepthDraw = false;
+        bool m_LampGlowDraw = false;
         bool m_WhiteDiffuse = false;
         bool m_TwoUvSets = false;
         bool m_FogTableActive = false;
@@ -439,6 +445,9 @@ namespace dx11z
         void LoadConfig();
 
         void MakeDpiAware();
+
+        // Marks the car part draws and the lamp glow draws of the game for 'CarDepthBias'.
+        void InstallCarDepthHooks();
 
         void ReleaseFrame();
 
@@ -601,6 +610,24 @@ namespace dx11z
         Driver & operator=( const Driver & ) = delete;
 
         static Driver & GetInstance();
+
+        // A car part draw begins / ends; returns the previous state.
+        bool SetCarDepthDraw(
+            bool on
+        )
+        {
+            const bool previous = m_CarDepthDraw;
+            m_CarDepthDraw = on;
+            return previous;
+        }
+
+        // The game scales the depth bias of the lamp glow with the distance itself, it stays as it is.
+        void SetLampGlowDraw(
+            bool on
+        )
+        {
+            m_LampGlowDraw = on;
+        }
 
         void Log(
             const char * format,
@@ -768,4 +795,7 @@ namespace dx11z
             return m_TwoUvSets ? 40u : 32u;
         }
     };
+
+    // Puts back the game entries changed by the driver (DllMain, unload).
+    void RestoreGamePatches();
 }
