@@ -1696,6 +1696,22 @@ namespace dx11z
         m_ConfigTestNoZBias = ::GetPrivateProfileIntA( "Dx11", "TestNoZBias", 0, ini.c_str() ) != 0;
         m_ConfigTestDraw = static_cast<int>(::GetPrivateProfileIntA( "Dx11", "TestDraw", 0, ini.c_str() ));
         Log( "Config TestNoZBias %d TestDraw %d", m_ConfigTestNoZBias ? 1 : 0, m_ConfigTestDraw );
+        m_ConfigMenuSpriteMeasure = ::GetPrivateProfileIntA( "Dx11", "MenuSpriteMeasure", 0, ini.c_str() ) != 0;
+        if (m_ConfigMenuSpriteMeasure)
+            Log( "Config MenuSpriteMeasure 1" );
+        m_ConfigMenuFlipFix = ::GetPrivateProfileIntA( "Dx11", "MenuFlipFix", 1, ini.c_str() ) != 0;
+        Log( "Config MenuFlipFix %d", m_ConfigMenuFlipFix ? 1 : 0 );
+        {
+            char value[32] = {};
+            ::GetPrivateProfileStringA( "Dx11", "CarDepthBias", "2", value, sizeof( value ), ini.c_str() );
+            m_ConfigCarDepthBias = std::clamp( static_cast<float>(std::atof( value )), 0.0f, 100.0f );
+            ::GetPrivateProfileStringA( "Dx11", "DepthBiasCap", "0", value, sizeof( value ), ini.c_str() );
+            m_ConfigDepthBiasCap = std::clamp( static_cast<float>(std::atof( value )), 0.0f, 0.1f );
+            Log( "Config CarDepthBias %.2f m, DepthBiasCap %.4f", m_ConfigCarDepthBias, m_ConfigDepthBiasCap );
+            m_ConfigDepthBiasMeasure = ::GetPrivateProfileIntA( "Dx11", "DepthBiasMeasure", 0, ini.c_str() ) != 0;
+            if (m_ConfigDepthBiasMeasure)
+                Log( "Config DepthBiasMeasure 1" );
+        }
         m_ConfigSkyEdgeFill = std::clamp( static_cast<int>(::GetPrivateProfileIntA( "Dx11", "SkyEdgeFill", 1, ini.c_str() )), 0, 1 );
         m_ConfigSkyEdgeBlend = static_cast<float>(std::clamp( static_cast<int>(::GetPrivateProfileIntA( "Dx11", "SkyEdgeBlend", 12, ini.c_str() )), 0, 64 ));
         Log( "Config SkyEdgeFill %d SkyEdgeBlend %.0f", m_ConfigSkyEdgeFill, m_ConfigSkyEdgeBlend );
@@ -2197,11 +2213,15 @@ namespace dx11z
                 "matte '%s'", m_ConfigCarRefl, m_ConfigCarReflStrength, m_ConfigCarReflF0, m_ConfigCarReflFresnel, m_ConfigCarReflBlur, m_ConfigCarReflGround,
                 m_ConfigCarReflDebug, skip.c_str(), matte.c_str() );
             Log( "Config car reflections: SourceScale %.1f, BlurChain %d", m_ConfigCarReflSourceScale, m_ConfigCarReflBlurChain );
-            if (m_ConfigCarRefl > 0 && !reload)
+            // The part draw hook also serves 'CarDepthBias' (B39), with or without reflections.
+            if ((m_ConfigCarRefl > 0 || m_ConfigCarDepthBias > 0.0f) && !reload)
                 InstallCarReflHook();
         }
         if (!reload)
+        {
             InstallPrecipHooks();
+            InstallLampGlowHooks();
+        }
 
         // Distance probe key, names as for all LFSP keys (lfsp/lfsp_keys.h: a letter, F1..F24, INSERT, HOME, PAGEUP,
         // NUMPAD4, 0x2D ...); empty = off.
@@ -3065,6 +3085,183 @@ namespace dx11z
         context->Release();
     }
 
+    // Tyre smoke panel ('[Debug] SmokeInfoKey' in lfsp.ini, values from LfspSmokeInfo): per wheel of the player's car a
+    // row per value with the number, the range and a bar from minimum to maximum; red marks at the thresholds. Drawn
+    // with ClearView rectangles into the back buffer like the distance probe, letters from a 5x7 pixel font.
+    void Driver::DrawSmokeInfo()
+    {
+        static LfspExport<LfspSmokeInfoFn> info_export( "LfspSmokeInfo" );
+        LfspSmokeInfoFn info_fn = nullptr;
+        info_export.Get( info_fn );
+        LfspSmokeInfoData info = {};
+        if (info_fn == nullptr || info_fn( &info ) == 0 || info.version != 1)
+            return;
+
+        ID3D11DeviceContext1 * context = nullptr;
+        if (FAILED( m_Context->QueryInterface( __uuidof(ID3D11DeviceContext1), reinterpret_cast<void **>(&context) ) ) || !context)
+            return;
+
+        enum Colour { BACK, TRACK, TEXT, DIM, MARK, HEAT, CORE, POWER, AMOUNT, PARTS, SLIDE, COOL, COUNT };
+        static const float colours[COUNT][4] = {
+            { 0.06f, 0.06f, 0.07f, 1.0f }, { 0.22f, 0.22f, 0.24f, 1.0f }, { 0.95f, 0.95f, 0.95f, 1.0f },
+            { 0.55f, 0.55f, 0.58f, 1.0f }, { 1.0f, 0.15f, 0.12f, 1.0f },  { 1.0f, 0.55f, 0.15f, 1.0f },
+            { 0.75f, 0.35f, 0.15f, 1.0f }, { 0.35f, 0.85f, 0.3f, 1.0f },  { 0.9f, 0.9f, 0.9f, 1.0f },
+            { 1.0f, 0.85f, 0.2f, 1.0f },   { 0.3f, 0.8f, 1.0f, 1.0f },    { 0.55f, 0.6f, 0.95f, 1.0f } };
+        std::vector<D3D11_RECT> rects[COUNT];
+        const auto add = [&]( Colour c, int l, int t, int r, int b )
+        {
+            l = std::max( l, 0 );
+            t = std::max( t, 0 );
+            r = std::min( r, static_cast<int>(m_BackBufferWidth) );
+            b = std::min( b, static_cast<int>(m_BackBufferHeight) );
+            if (r > l && b > t)
+                rects[c].push_back( { l, t, r, b } );
+        };
+
+        // 5x7 glyphs, bit 4 = left column.
+        struct Glyph { char c; std::uint8_t rows[7]; };
+        static const Glyph font[] = {
+            { '0', { 0x0E, 0x11, 0x13, 0x15, 0x19, 0x11, 0x0E } }, { '1', { 0x04, 0x0C, 0x04, 0x04, 0x04, 0x04, 0x0E } },
+            { '2', { 0x0E, 0x11, 0x01, 0x02, 0x04, 0x08, 0x1F } }, { '3', { 0x1F, 0x02, 0x04, 0x02, 0x01, 0x11, 0x0E } },
+            { '4', { 0x02, 0x06, 0x0A, 0x12, 0x1F, 0x02, 0x02 } }, { '5', { 0x1F, 0x10, 0x1E, 0x01, 0x01, 0x11, 0x0E } },
+            { '6', { 0x06, 0x08, 0x10, 0x1E, 0x11, 0x11, 0x0E } }, { '7', { 0x1F, 0x01, 0x02, 0x04, 0x08, 0x08, 0x08 } },
+            { '8', { 0x0E, 0x11, 0x11, 0x0E, 0x11, 0x11, 0x0E } }, { '9', { 0x0E, 0x11, 0x11, 0x0F, 0x01, 0x02, 0x0C } },
+            { 'A', { 0x0E, 0x11, 0x11, 0x1F, 0x11, 0x11, 0x11 } }, { 'B', { 0x1E, 0x11, 0x11, 0x1E, 0x11, 0x11, 0x1E } },
+            { 'C', { 0x0E, 0x11, 0x10, 0x10, 0x10, 0x11, 0x0E } }, { 'D', { 0x1C, 0x12, 0x11, 0x11, 0x11, 0x12, 0x1C } },
+            { 'E', { 0x1F, 0x10, 0x10, 0x1E, 0x10, 0x10, 0x1F } }, { 'F', { 0x1F, 0x10, 0x10, 0x1E, 0x10, 0x10, 0x10 } },
+            { 'G', { 0x0E, 0x11, 0x10, 0x17, 0x11, 0x11, 0x0F } }, { 'H', { 0x11, 0x11, 0x11, 0x1F, 0x11, 0x11, 0x11 } },
+            { 'I', { 0x0E, 0x04, 0x04, 0x04, 0x04, 0x04, 0x0E } }, { 'J', { 0x07, 0x02, 0x02, 0x02, 0x02, 0x12, 0x0C } },
+            { 'K', { 0x11, 0x12, 0x14, 0x18, 0x14, 0x12, 0x11 } }, { 'L', { 0x10, 0x10, 0x10, 0x10, 0x10, 0x10, 0x1F } },
+            { 'M', { 0x11, 0x1B, 0x15, 0x15, 0x11, 0x11, 0x11 } }, { 'N', { 0x11, 0x11, 0x19, 0x15, 0x13, 0x11, 0x11 } },
+            { 'O', { 0x0E, 0x11, 0x11, 0x11, 0x11, 0x11, 0x0E } }, { 'P', { 0x1E, 0x11, 0x11, 0x1E, 0x10, 0x10, 0x10 } },
+            { 'Q', { 0x0E, 0x11, 0x11, 0x11, 0x15, 0x12, 0x0D } }, { 'R', { 0x1E, 0x11, 0x11, 0x1E, 0x14, 0x12, 0x11 } },
+            { 'S', { 0x0F, 0x10, 0x10, 0x0E, 0x01, 0x01, 0x1E } }, { 'T', { 0x1F, 0x04, 0x04, 0x04, 0x04, 0x04, 0x04 } },
+            { 'U', { 0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x0E } }, { 'V', { 0x11, 0x11, 0x11, 0x11, 0x11, 0x0A, 0x04 } },
+            { 'W', { 0x11, 0x11, 0x11, 0x15, 0x15, 0x15, 0x0A } }, { 'X', { 0x11, 0x11, 0x0A, 0x04, 0x0A, 0x11, 0x11 } },
+            { 'Y', { 0x11, 0x11, 0x11, 0x0A, 0x04, 0x04, 0x04 } }, { 'Z', { 0x1F, 0x01, 0x02, 0x04, 0x08, 0x10, 0x1F } },
+            { '.', { 0x00, 0x00, 0x00, 0x00, 0x00, 0x0C, 0x0C } }, { '-', { 0x00, 0x00, 0x00, 0x1F, 0x00, 0x00, 0x00 } },
+            { '/', { 0x00, 0x01, 0x02, 0x04, 0x08, 0x10, 0x00 } }, { ':', { 0x00, 0x0C, 0x0C, 0x00, 0x0C, 0x0C, 0x00 } },
+            { '%', { 0x18, 0x19, 0x02, 0x04, 0x08, 0x13, 0x03 } } };
+
+        const int u = std::max( 1, static_cast<int>(m_BackBufferHeight) / 720 ); // font pixel
+        const int advance = 6 * u;
+        const int line = 10 * u;
+        // Text, one rectangle per run of set pixels in a glyph row.
+        const auto text = [&]( Colour c, int x, int y, const char * s )
+        {
+            for (; *s; ++s, x += advance)
+            {
+                const char ch = static_cast<char>(std::toupper( static_cast<unsigned char>(*s) ));
+                const Glyph * g = nullptr;
+                for (const Glyph & f : font)
+                    if (f.c == ch)
+                        g = &f;
+                if (g == nullptr)
+                    continue;
+                for (int row = 0; row < 7; ++row)
+                {
+                    int col = 0;
+                    while (col < 5)
+                    {
+                        if (!(g->rows[row] & (0x10 >> col)))
+                        {
+                            ++col;
+                            continue;
+                        }
+                        const int start = col;
+                        while (col < 5 && (g->rows[row] & (0x10 >> col)))
+                            ++col;
+                        add( c, x + start * u, y + row * u, x + col * u, y + (row + 1) * u );
+                    }
+                }
+            }
+        };
+
+        // Column layout of a wheel block: label, value, minimum, bar, maximum.
+        const int label_w = 10 * advance;
+        const int value_w = 9 * advance;
+        const int min_w = 5 * advance;
+        const int bar_w = 90 * u;
+        const int max_w = 5 * advance;
+        const int block_w = label_w + value_w + min_w + bar_w + max_w;
+        const int rows_per_block = 9;
+        const int block_h = rows_per_block * line;
+        const int x0 = 8 * u;
+        const int y0 = 8 * u;
+        const int gap = 8 * u;
+
+        add( BACK, x0 - 4 * u, y0 - 4 * u, x0 + 2 * block_w + gap + 4 * u, y0 + line + 2 * block_h + gap + 2 * u );
+        char buffer[64];
+        std::snprintf( buffer, sizeof( buffer ), "REIFENRAUCH  TROCKEN %.2f  ANLAUF %.1f S", info.dry, info.rampTime );
+        text( TEXT, x0, y0, buffer );
+
+        const auto format_range = []( char * out, std::size_t size, float v )
+        {
+            std::snprintf( out, size, std::fabs( v ) < 10.0f && v != std::floor( v ) ? "%.1f" : "%.0f", v );
+        };
+        static const char * names[4] = { "VORN LINKS", "VORN RECHTS", "HINTEN LINKS", "HINTEN RECHTS" };
+        for (int i = 0; i < 4; ++i)
+        {
+            const LfspSmokeWheel & w = info.wheel[i];
+            const int bx = x0 + (i & 1) * (block_w + gap);
+            int y = y0 + line + (i >> 1) * (block_h + gap);
+            text( TEXT, bx, y, names[i] );
+            y += line;
+
+            // value row: label, number, range, bar with fill and marks
+            const auto row = [&]( const char * label, const char * value, float lo, float hi, float v, Colour c,
+                                  float mark1, float mark2, float mark3 )
+            {
+                text( DIM, bx, y, label );
+                text( TEXT, bx + label_w, y, value );
+                char range[16];
+                format_range( range, sizeof( range ), lo );
+                text( DIM, bx + label_w + value_w, y, range );
+                format_range( range, sizeof( range ), hi );
+                const int bar_x = bx + label_w + value_w + min_w;
+                text( DIM, bar_x + bar_w + 2 * u, y, range );
+                add( TRACK, bar_x, y + u, bar_x + bar_w, y + 6 * u );
+                const float f = hi > lo ? std::clamp( (v - lo) / (hi - lo), 0.0f, 1.0f ) : 0.0f;
+                add( c, bar_x, y + u, bar_x + static_cast<int>(std::round( f * static_cast<float>(bar_w) )), y + 6 * u );
+                for (const float m : { mark1, mark2, mark3 })
+                {
+                    if (m > lo && m < hi)
+                    {
+                        const int mx = bar_x + static_cast<int>(std::round( (m - lo) / (hi - lo) * static_cast<float>(bar_w) ));
+                        add( MARK, mx - std::max( 1, u / 2 ), y, mx + std::max( 1, u / 2 ), y + 7 * u );
+                    }
+                }
+                y += line;
+            };
+            const float none = -1.0e9f;
+            std::snprintf( buffer, sizeof( buffer ), "%.0f C", w.heat );
+            row( "OBERFL", buffer, 20.0f, 330.0f, w.heat, HEAT, info.smokeTemp, info.fullTemp, none );
+            std::snprintf( buffer, sizeof( buffer ), "%.0f C", w.core );
+            row( "KERN", buffer, 20.0f, 330.0f, w.core, CORE, info.smokeTemp, info.fullTemp, none );
+            const float power_max = std::max( 50.0f, 5.0f * info.fullPower );
+            std::snprintf( buffer, sizeof( buffer ), "%.0f W/KG", w.power );
+            row( "LEISTUNG", buffer, 0.0f, power_max, w.power, POWER, info.fullPower, none, none );
+            std::snprintf( buffer, sizeof( buffer ), "%.2f/%.2f", w.amount, w.target );
+            row( "MENGE/ZIEL", buffer, 0.0f, 1.0f, w.amount, AMOUNT, w.target, none, none );
+            std::snprintf( buffer, sizeof( buffer ), "%d", w.particles );
+            row( "TEILCHEN", buffer, 0.0f, static_cast<float>(std::max( 1, w.maxParticles )), static_cast<float>(w.particles), PARTS,
+                 none, none, none );
+            std::snprintf( buffer, sizeof( buffer ), "%.1f M/S", w.slideQ );
+            row( "SCHLUPF Q", buffer, 0.0f, 30.0f, w.slideQ, SLIDE, none, none, none );
+            std::snprintf( buffer, sizeof( buffer ), "%.1f M/S", w.slideL );
+            row( "SCHLUPF L", buffer, 0.0f, 30.0f, w.slideL, SLIDE, none, none, none );
+            std::snprintf( buffer, sizeof( buffer ), "%.1f S", w.coolTau );
+            row( "KUEHLT", buffer, 0.0f, 10.0f, w.coolTau, COOL, none, none, none );
+        }
+
+        for (int c = 0; c < COUNT; ++c)
+        {
+            if (!rects[c].empty())
+                context->ClearView( m_BackBufferView.Get(), colours[c], rects[c].data(), static_cast<UINT>(rects[c].size()) );
+        }
+        context->Release();
+    }
+
 
     void Driver::PresentFront()
     {
@@ -3099,6 +3296,7 @@ namespace dx11z
         {
             DrawProbe();
         }
+        DrawSmokeInfo();
 
         // Nothing to show while minimized, a short wait keeps the paused game from spinning.
         if (::IsIconic( m_Window ))
@@ -4727,7 +4925,41 @@ namespace dx11z
     {
         TlVertex vertex = {};
         std::memcpy( &vertex, source, VertexStride() );
-        vertex.m_Z += m_DepthBias;
+        float bias = m_DepthBias;
+
+        // B39: z = 1 - n / w, so a fixed bias in z moves a part by bias * w² / n metres: a few mm up close, half a metre and more
+        // at 30 m, and the steering wheel comes through roof and glass. Beyond 'CarDepthBias' metres the shift stays the same
+        // in metres; at least a quarter unit is kept against flicker of decals far away (as the lamp glow, B23).
+        if (bias != 0.0f)
+        {
+            const int kind = m_LampGlowDraw ? 3 : m_CarDepthDraw ? 1 : m_SkidDraw ? 2 : 0;
+            if (kind == 1)
+            {
+                if (m_ConfigDepthBiasMeasure)
+                    NoteCarDepthBias( false );
+                if (m_ConfigCarDepthBias > 0.0f && vertex.m_Rhw > 0.0f && vertex.m_Rhw < 1e30f)
+                {
+                    const float share = vertex.m_Rhw * m_ConfigCarDepthBias;
+                    if (share < 1.0f)
+                    {
+                        const float least = std::min( std::fabs( bias ), DEPTH_BIAS_UNIT * 0.25f );
+                        const float scaled = bias * share * share;
+                        bias = std::fabs( scaled ) < least ? std::copysign( least, bias ) : scaled;
+                    }
+                }
+            }
+            // A shift of bias * w / (1 - z) metres, at most 'DepthBiasCap' * w: |bias| <= cap * (1 - z). Up close (1 - z large)
+            // nothing changes, far away enough is left against flicker (24 bit depth steps are far smaller).
+            if (kind != 3 && m_ConfigDepthBiasCap > 0.0f)
+            {
+                const float room = m_ConfigDepthBiasCap * std::max( 0.0f, 1.0f - vertex.m_Z );
+                if (std::fabs( bias ) > room)
+                    bias = std::copysign( room, bias );
+            }
+            if (m_ConfigDepthBiasMeasure)
+                NoteDepthBias( kind, m_DepthBias, bias, vertex );
+        }
+        vertex.m_Z += bias;
 
         // Skid marks lie flat at the height of the car body and run straight for several metres, the curved
         // road cuts through them (BUGS.md 19.1). Moving them by a share of the distance keeps the bias small up close.
@@ -4977,6 +5209,8 @@ namespace dx11z
         if (description == nullptr || !m_FrameView)
             return;
 
+        if (m_ConfigDepthBiasMeasure && m_CarDepthDraw && m_DepthBias != 0.0f)
+            NoteCarDepthBias( true );
         PrepareDayPending();
         NoteQueueList();
         Flush();
@@ -6068,6 +6302,240 @@ namespace dx11z
     }
 
 
+    // B40: menu pictures drawn mirrored get texture coordinates half a texel off along the mirrored axis (measured: plain
+    // u 187.0 … 251.0, mirrored 250.5 … 186.5). Point sampled at three times the menu size the last render pixel then hits
+    // the texel next to the picture in the game's atlas (transparent there: a line of the background shows). A quad whose
+    // coordinate falls along an axis and sits on .5 texels there is shifted by +0.5 texel, as the plain one (251 … 187).
+    void Driver::MenuFlipFix()
+    {
+        constexpr std::uintptr_t FRONT_END = 0x0065B928; // src/game/addresses.h
+        if (m_BatchPrimitive != Primitive::TRIANGLES || *reinterpret_cast<const std::uint32_t *>(FRONT_END) == 0)
+            return;
+        const Texture * texture = m_Bound[0] != nullptr ? m_Bound[0] : m_Bound[1];
+        if (texture == nullptr || texture->m_Width <= 0 || texture->m_Height <= 0)
+            return;
+        const auto & stage = m_D3D.m_Stage[static_cast<std::size_t>(texture->m_Stage)];
+        if (stage[tss::MAGFILTER] != 1 || stage[tss::MINFILTER] != 1)
+            return;
+
+        // The menu sends each picture as two triangles (six corners, measured). Each triangle is checked alone: right angled and
+        // axis aligned, every corner on the low or high edge of the axis, the same coordinate along an edge. Corners shared by
+        // two triangles are shifted once.
+        const std::size_t count = m_BatchVertices.size();
+        if (m_BatchIndices.size() % 3 != 0)
+            return;
+        const float size[2] = { static_cast<float>(texture->m_Width), static_cast<float>(texture->m_Height) };
+        m_MenuFlipMarks.assign( count, 0 );
+        unsigned fixed = 0;
+        for (std::size_t t = 0; t + 2 < m_BatchIndices.size(); t += 3)
+        {
+            const std::size_t index[3] = { m_BatchIndices[t], m_BatchIndices[t + 1], m_BatchIndices[t + 2] };
+            if (index[0] >= count || index[1] >= count || index[2] >= count)
+                return;
+            for (int axis = 0; axis < 2; ++axis)
+            {
+                const auto position = [axis]( const TlVertex & p ) { return axis == 0 ? p.m_X : p.m_Y; };
+                const auto coord = [axis]( const TlVertex & p ) { return axis == 0 ? p.m_U0 : p.m_V0; };
+                float low = 1e30f, high = -1e30f;
+                for (const std::size_t i : index)
+                {
+                    low = std::min( low, position( m_BatchVertices[i] ) );
+                    high = std::max( high, position( m_BatchVertices[i] ) );
+                }
+                if (high - low < 1.0f)
+                    continue;
+                float at_low = 0.0f, at_high = 0.0f;
+                bool seen_low = false, seen_high = false, aligned = true, half = true;
+                for (const std::size_t i : index)
+                {
+                    const float p = position( m_BatchVertices[i] );
+                    const float c = coord( m_BatchVertices[i] );
+                    const float texels = c * size[axis];
+                    half = half && std::fabs( texels - std::floor( texels ) - 0.5f ) < 0.01f;
+                    const bool on_low = std::fabs( p - low ) < 0.05f;
+                    if (!on_low && std::fabs( p - high ) >= 0.05f)
+                    {
+                        aligned = false;
+                        break;
+                    }
+                    float & edge = on_low ? at_low : at_high;
+                    bool & seen = on_low ? seen_low : seen_high;
+                    if (seen && std::fabs( edge - c ) * size[axis] > 0.01f)
+                    {
+                        aligned = false;
+                        break;
+                    }
+                    edge = c;
+                    seen = true;
+                }
+                // Pictures drawn as polygons (lower main menu oval: three triangles cut to the oval, corners inside the picture) are
+                // checked by their linear mapping instead: mirrored at the original size the coordinate falls one texel per game
+                // pixel along the axis, stays the same across it, and coordinate + position sits on half a texel (measured
+                // 250.5 + 320.01; plain 187 - 256.01). Also for triangles with a single corner on the far edge, which pass the edge
+                // test but have no half texel there.
+                const bool by_edges = aligned && half && seen_low && seen_high && at_low > at_high;
+                bool clipped = false;
+                if (!by_edges)
+                {
+                    const TlVertex & a = m_BatchVertices[index[0]];
+                    const TlVertex & b = m_BatchVertices[index[1]];
+                    const TlVertex & c = m_BatchVertices[index[2]];
+                    const float along[3] = { position( a ), position( b ), position( c ) };
+                    const float across[3] = { axis == 0 ? a.m_Y : a.m_X, axis == 0 ? b.m_Y : b.m_X, axis == 0 ? c.m_Y : c.m_X };
+                    const float texels[3] = { coord( a ) * size[axis], coord( b ) * size[axis], coord( c ) * size[axis] };
+                    const float p1 = along[1] - along[0], q1 = across[1] - across[0], t1 = texels[1] - texels[0];
+                    const float p2 = along[2] - along[0], q2 = across[2] - across[0], t2 = texels[2] - texels[0];
+                    const float det = p1 * q2 - p2 * q1;
+                    if (std::fabs( det ) > 1.0f)
+                    {
+                        const float per_along = (t1 * q2 - t2 * q1) / det;
+                        const float per_across = (p1 * t2 - p2 * t1) / det;
+                        const float sum = texels[0] + along[0];
+                        clipped = std::fabs( per_along + 1.0f ) < 0.01f && std::fabs( per_across ) < 0.01f &&
+                            std::fabs( sum - std::floor( sum ) - 0.5f ) < 0.1f;
+                    }
+                }
+                if (clipped)
+                {
+                    for (const std::size_t i : index)
+                        m_MenuFlipMarks[i] |= static_cast<std::uint8_t>(1u << axis);
+                    ++fixed;
+                    continue;
+                }
+                if (half && !aligned && m_MenuFlipSkips < 40)
+                {
+                    ++m_MenuFlipSkips;
+                    const TlVertex & a = m_BatchVertices[index[0]];
+                    const TlVertex & b = m_BatchVertices[index[1]];
+                    const TlVertex & c = m_BatchVertices[index[2]];
+                    Log( "MenuFlipFix: triangle left out (not axis aligned), texture %08X axis %d: (%.3f %.3f %.3f) (%.3f %.3f %.3f) "
+                        "(%.3f %.3f %.3f)", texture->m_Hash, axis, a.m_X, a.m_Y, coord( a ) * size[axis], b.m_X, b.m_Y, coord( b ) * size[axis], c.m_X,
+                        c.m_Y, coord( c ) * size[axis] );
+                }
+                if (!aligned || !half || !seen_low || !seen_high || at_low <= at_high)
+                    continue;
+                for (const std::size_t i : index)
+                    m_MenuFlipMarks[i] |= static_cast<std::uint8_t>(1u << axis);
+                ++fixed;
+            }
+        }
+        if (fixed == 0)
+            return;
+        for (std::size_t i = 0; i < count; ++i)
+        {
+            if (m_MenuFlipMarks[i] & 1u)
+                m_BatchVertices[i].m_U0 += 0.5f / size[0];
+            if (m_MenuFlipMarks[i] & 2u)
+                m_BatchVertices[i].m_V0 += 0.5f / size[1];
+        }
+        const unsigned before = m_MenuFlipFixed;
+        m_MenuFlipFixed += fixed;
+        for (unsigned mark = 1; mark <= m_MenuFlipFixed && mark <= 100000u; mark *= 10)
+            if (before < mark)
+            {
+                Log( "MenuFlipFix: %u mirrored menu triangles shifted by half a texel (texture %08X %dx%d)", m_MenuFlipFixed, texture->m_Hash,
+                    texture->m_Width, texture->m_Height );
+                break;
+            }
+    }
+
+
+    // B40 measurement: seams of tiled menu pictures. Each textured 2D quad of the menus once per texture and rectangle.
+    void Driver::MenuSpriteMeasure()
+    {
+        constexpr std::uintptr_t FRONT_END = 0x0065B928; // src/game/addresses.h
+        if (*reinterpret_cast<const std::uint32_t *>(FRONT_END) == 0 || m_BatchPrimitive != Primitive::TRIANGLES)
+            return;
+        const Texture * texture = m_Bound[0] != nullptr ? m_Bound[0] : m_Bound[1];
+        if (texture == nullptr || m_MenuSpriteLines >= 6000)
+            return;
+
+        if (m_MenuSpriteLines == 0)
+            Log( "MenuSprite: game %dx%d render %dx%d scale %.4f %.4f", m_Width, m_Height, m_RenderWidth, m_RenderHeight, m_ScaleX, m_ScaleY );
+
+        const auto & stage = m_D3D.m_Stage[static_cast<std::size_t>(texture->m_Stage)];
+        const auto & render = m_D3D.m_Render;
+        const std::size_t count = m_BatchVertices.size();
+        // The menu sends a picture as two triangles of three corners each (six per picture).
+        const std::size_t group = count % 6 == 0 ? 6 : count % 4 == 0 ? 4 : 3;
+        for (std::size_t first = 0; first + group <= count; first += group)
+        {
+            float x0 = 1e30f, x1 = -1e30f, y0 = 1e30f, y1 = -1e30f, u0 = 1e30f, u1 = -1e30f, v0 = 1e30f, v1 = -1e30f;
+            float u_left = 0.0f, v_top = 0.0f;
+            for (std::size_t i = first; i < first + group; ++i)
+            {
+                const TlVertex & p = m_BatchVertices[i];
+                if (p.m_X < x0) { x0 = p.m_X; u_left = p.m_U0; }
+                if (p.m_Y < y0) { y0 = p.m_Y; v_top = p.m_V0; }
+                x1 = std::max( x1, p.m_X );
+                y1 = std::max( y1, p.m_Y );
+                u0 = std::min( u0, p.m_U0 );
+                u1 = std::max( u1, p.m_U0 );
+                v0 = std::min( v0, p.m_V0 );
+                v1 = std::max( v1, p.m_V0 );
+            }
+            const auto q = []( float f ) { return static_cast<std::uint64_t>(static_cast<std::int64_t>(std::lround( f * 8.0f )) & 0xFFFF); };
+            const std::uint64_t key = static_cast<std::uint64_t>(texture->m_Hash) << 32 ^ q( x0 ) << 48 ^ q( y0 ) << 32 ^ q( x1 ) << 16 ^ q( y1 ) ^
+                q( u0 * 256.0f ) << 8 ^ q( v1 * 256.0f ) << 24;
+            if (!m_MenuSpriteSeen.insert( key ).second)
+                continue;
+            const float w = static_cast<float>(texture->m_Width), h = static_cast<float>(texture->m_Height);
+            Log( "MenuSprite tex %08X %dx%d fmt %d st %d | addr %u/%u filt %u/%u/%u | blend %u %u/%u test %u | x %.3f..%.3f y %.3f..%.3f | "
+                "texel u %.3f..%.3f v %.3f..%.3f | u@left %.3f v@top %.3f | clip %ld %ld %ld %ld | n %u",
+                texture->m_Hash, texture->m_Width, texture->m_Height, texture->m_Format, texture->m_Stage, stage[tss::ADDRESSU], stage[tss::ADDRESSV],
+                stage[tss::MAGFILTER], stage[tss::MINFILTER], stage[tss::MIPFILTER], render[rs::ALPHABLENDENABLE], render[rs::SRCBLEND],
+                render[rs::DESTBLEND], render[rs::ALPHATESTENABLE], x0, x1, y0, y1, u0 * w, u1 * w, v0 * h, v1 * h, u_left * w, v_top * h,
+                m_Clip.left, m_Clip.top, m_Clip.right, m_Clip.bottom, static_cast<unsigned>(group) );
+            ++m_MenuSpriteLines;
+        }
+        MenuSpriteDump( texture );
+    }
+
+
+    void Driver::MenuSpriteDump(
+        const Texture * texture
+    )
+    {
+        if (texture == nullptr || !texture->m_Texture || !m_MenuSpriteDumped.insert( texture->m_Hash ).second)
+            return;
+        D3D11_TEXTURE2D_DESC desc = {};
+        texture->m_Texture->GetDesc( &desc );
+        if (desc.Format != DXGI_FORMAT_B8G8R8A8_UNORM)
+        {
+            Log( "MenuSprite dump %08X: format %d not dumped", texture->m_Hash, static_cast<int>(desc.Format) );
+            return;
+        }
+        desc.MipLevels = 1;
+        desc.ArraySize = 1;
+        desc.Usage = D3D11_USAGE_STAGING;
+        desc.BindFlags = 0;
+        desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+        desc.MiscFlags = 0;
+        ComPtr<ID3D11Texture2D> staging;
+        if (FAILED( m_Device->CreateTexture2D( &desc, nullptr, staging.Put() ) ))
+            return;
+        m_Context->CopySubresourceRegion( staging.Get(), 0, 0, 0, 0, texture->m_Texture.Get(), 0, nullptr );
+        D3D11_MAPPED_SUBRESOURCE mapped = {};
+        if (FAILED( m_Context->Map( staging.Get(), 0, D3D11_MAP_READ, 0, &mapped ) ))
+            return;
+        char name[96] = {};
+        std::snprintf( name, sizeof( name ), "drivers\\menu_%08X_%ux%u.tga", texture->m_Hash, desc.Width, desc.Height );
+        if (FILE * file = std::fopen( name, "wb" ))
+        {
+            // Uncompressed 32 bit TGA, top-down (descriptor bit 5), 8 alpha bits.
+            const std::uint8_t header[18] = { 0, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, static_cast<std::uint8_t>(desc.Width & 0xFF),
+                static_cast<std::uint8_t>(desc.Width >> 8), static_cast<std::uint8_t>(desc.Height & 0xFF), static_cast<std::uint8_t>(desc.Height >> 8),
+                32, 0x28 };
+            std::fwrite( header, 1, sizeof( header ), file );
+            for (UINT y = 0; y < desc.Height; ++y)
+                std::fwrite( static_cast<const std::uint8_t *>(mapped.pData) + static_cast<std::size_t>(y) * mapped.RowPitch, 4, desc.Width, file );
+            std::fclose( file );
+            Log( "MenuSprite dump %s", name );
+        }
+        m_Context->Unmap( staging.Get(), 0 );
+    }
+
+
     void Driver::Flush()
     {
 
@@ -6080,6 +6548,12 @@ namespace dx11z
 
         if (m_BatchPrimitive == Primitive::LINES)
             WidenLines();
+
+        if (m_ConfigMenuFlipFix)
+            MenuFlipFix();
+
+        if (m_ConfigMenuSpriteMeasure)
+            MenuSpriteMeasure();
 
 
         const std::size_t probe_first = m_ProbeHits.size();
@@ -6584,6 +7058,24 @@ namespace dx11z
             driver.EndCarLodDraw( previous );
         }
 
+        // Car_DrawLampGlow 0x43CDD0, cdecl (lamp, x, matrix, strength), called by R3DCarLOD::DrawLamps at 0x43DA77 and
+        // 0x43DD62. It sets its own depth bias, scaled with 1/d² (LICHT.md 9.7), and draws at once.
+        constexpr std::uintptr_t LAMP_GLOW_DRAW = 0x0043CDD0;
+        constexpr std::uintptr_t LAMP_GLOW_CALLS[] = { 0x0043DA77, 0x0043DD62 };
+
+        void __cdecl LampGlowHook(
+            float * lamp,
+            float x,
+            void * matrix,
+            float strength
+        )
+        {
+            Driver & driver = Driver::GetInstance();
+            driver.SetLampGlowDraw( true );
+            reinterpret_cast<void( __cdecl * )(float *, float, void *, float)>(LAMP_GLOW_DRAW)(lamp, x, matrix, strength);
+            driver.SetLampGlowDraw( false );
+        }
+
         // File_CrpGetEntry 0x59F220, thiscall (list entry of the part, id), called by R3DCarLOD::Draw at 0x43C8F8 once
         // for each part it draws, right before its meshes. List entry +0 is the part's .crp entry 'Atri'; its child 'Base'
         // holds part and variant at +0x44 / +0x45 (as LFSP ReadPartBase, doc/FENSTER-VERDECK.md 8.3c).
@@ -6814,6 +7306,16 @@ namespace dx11z
             Log( "Car reflections: part entry hooked at %08X", static_cast<unsigned>(CAR_PART_ENTRY_CALL) );
         else
             Log( "Car reflections: part entry not hooked, call at %08X does not match", static_cast<unsigned>(CAR_PART_ENTRY_CALL) );
+    }
+
+    void Driver::InstallLampGlowHooks()
+    {
+        if (::GetModuleHandleA( nullptr ) != reinterpret_cast<HMODULE>(0x00400000))
+            return;
+        int marked = 0;
+        for (const std::uintptr_t site : LAMP_GLOW_CALLS)
+            marked += PatchCall( site, LAMP_GLOW_DRAW, reinterpret_cast<const void *>(&LampGlowHook) ) ? 1 : 0;
+        Log( "Lamp glow draws marked at %d of 2 calls (B39, left out of DepthBiasCap)", marked );
     }
 
     void Driver::InstallPrecipHooks()
@@ -7453,6 +7955,10 @@ namespace dx11z
     {
         const std::uint32_t previous = m_CarLodMask;
         m_CarLodObject = object;
+        // B39: car parts for 'CarDepthBias', menu rooms left out.
+        m_CarDepthDraw = !room;
+        m_CarDepthPass = mask;
+        m_CarDepthPart = -1;
 
         if (m_ConfigCarRefl <= 0)
             return previous;
@@ -7524,6 +8030,8 @@ namespace dx11z
         std::uint32_t previous
     )
     {
+        m_CarDepthDraw = false;
+        m_CarDepthPart = -1;
         if (m_ConfigCarRefl <= 0)
             return;
 
@@ -7542,6 +8050,7 @@ namespace dx11z
         int variant
     )
     {
+        m_CarDepthPart = part >= 0 ? part << 8 | (variant & 0xFF) : -1;
         if (m_ConfigCarRefl <= 0 || m_CarLodMask == 0)
             return;
 
@@ -7569,6 +8078,64 @@ namespace dx11z
         m_CarPartBody = body;
         m_CarPartOwn = own;
         m_CarPart = id;
+    }
+
+
+    void Driver::NoteCarDepthBias(
+        bool raw
+    )
+    {
+        const auto units = static_cast<std::int32_t>(std::lround( m_DepthBias / DEPTH_BIAS_UNIT ));
+        const std::uint64_t key = static_cast<std::uint64_t>(m_CarDepthPass & 0xFF) << 48 |
+            static_cast<std::uint64_t>(static_cast<std::uint32_t>(m_CarDepthPart) & 0xFFFF) << 32 |
+            static_cast<std::uint64_t>(static_cast<std::uint32_t>(units) & 0x7FFFFFFF) << 1 | (raw ? 1u : 0u);
+        if (key == m_CarDepthLastKey)
+            return;
+        m_CarDepthLastKey = key;
+        if (m_CarDepthLogged.size() >= 300 || !m_CarDepthLogged.insert( key ).second)
+            return;
+        Log( "Car depth bias: pass %02X part %d/%d bias %d%s (B39, CarDepthBias %.2f m)", m_CarDepthPass, m_CarDepthPart >= 0 ? m_CarDepthPart >> 8 : -1,
+            m_CarDepthPart >= 0 ? m_CarDepthPart & 0xFF : -1, units, raw ? " raw draw, not applied" : "", m_ConfigCarDepthBias );
+    }
+
+
+    void Driver::NoteDepthBias(
+        int kind,
+        float game,
+        float applied,
+        const TlVertex & vertex
+    )
+    {
+        if (m_DepthBiasLines >= 800 || !(vertex.m_Rhw > 0.0f && vertex.m_Rhw < 1e30f) || !(vertex.m_Z > 0.0f && vertex.m_Z < 1.0f))
+            return;
+
+        // The glow changes its bias every frame (1/d²): one entry per texture.
+        const auto units = static_cast<std::int32_t>(std::lround( game / DEPTH_BIAS_UNIT ));
+        const std::uint32_t hash = m_Bound[0] != nullptr ? m_Bound[0]->m_Hash : 0;
+        const std::uint64_t key = static_cast<std::uint64_t>(kind & 0xFF) << 56 |
+            static_cast<std::uint64_t>(static_cast<std::uint32_t>(kind == 3 ? 0 : units) & 0xFFFFFF) << 32 | hash;
+        if (key != m_DepthBiasLastKey || m_DepthBiasLast == nullptr)
+        {
+            m_DepthBiasLastKey = key;
+            m_DepthBiasLast = &m_DepthBiasStats[key];
+        }
+
+        // z = 1 - n / w: a change dz moves the point by dz * w / (1 - z) metres.
+        const float w = 1.0f / vertex.m_Rhw;
+        const float room = 1.0f - vertex.m_Z;
+        const float shift = std::fabs( game ) * w / room;
+        if (shift <= m_DepthBiasLast->m_Logged * 2.0f || shift < 0.001f)
+            return;
+        m_DepthBiasLast->m_Logged = shift;
+        ++m_DepthBiasLines;
+
+        static const char * const kinds[] = { "world", "car part", "skid", "lamp glow" };
+        char part[24] = {};
+        if (kind == 1 && m_CarDepthPart >= 0)
+            std::snprintf( part, sizeof( part ), " part %d/%d", m_CarDepthPart >> 8, m_CarDepthPart & 0xFF );
+        Log( "Depth bias shift (B39): %s%s texture %08X bias %d: %.3f m at %.1f m (near %.2f m), applied %.3f m (CarDepthBias %.2f, "
+            "DepthBiasCap %.4f; cap 0.003 would allow %.3f m)", kinds[kind & 3], part, hash, units, shift, w, room * w,
+            std::fabs( applied ) * w / room, m_ConfigCarDepthBias, m_ConfigDepthBiasCap, kind == 3 ? shift : std::min( shift, 0.003f * w ) );
     }
 
 
@@ -8068,19 +8635,79 @@ namespace dx11z
         };
         // B28 (rear deck of 41): in a MatteSolid part the triangles of clearly coloured texels stay paint (red rear lid of a
         // 356 hardtop), the grey, black or scratched cloth stays matte. Needs readable colours (not BC compressed).
+        // B38: a light paint (white, ivory, beige 356 A) is no clear colour, its whole rear deck stayed matte. Texels close to
+        // the light main colour of the paint (largest colour group of the cells glossy parts cover) count as paint as well;
+        // black and grey cloth is far from it. Dark cars keep the old rule (their paint is too close to the cloth).
         bool solid_split = false;
+        const char * solid_outcome = nullptr;
         if (matte_solid && texture != nullptr)
         {
             const std::vector<std::uint32_t> & colours = CarReflCellColours( texture );
-            if (!colours.empty())
+            if (colours.empty())
+                solid_outcome = "matte solid part, colours not readable";
+            else
             {
-                const auto coloured = [&]( float u, float v )
+                // The main colour of this page, kept while the covered cells stay the same.
+                std::uint32_t main_colour = 0xFFFFFFFFu;
+                const auto covered_cells = m_CarReflPaintCells.find( hash );
+                if (covered_cells != m_CarReflPaintCells.end())
+                {
+                    std::uint64_t signature = 14695981039346656037ull ^ colours.size();
+                    for (const std::uint64_t row : covered_cells->second)
+                    {
+                        signature ^= row;
+                        signature *= 1099511628211ull;
+                    }
+                    if (m_CarReflMainColours.size() > 1024)
+                        m_CarReflMainColours.clear();
+                    CarReflMainColour & kept_main = m_CarReflMainColours[hash];
+                    if (!kept_main.m_Valid || kept_main.m_Signature != signature)
+                    {
+                        kept_main.m_Valid = true;
+                        kept_main.m_Signature = signature;
+                        kept_main.m_Colour = 0xFFFFFFFFu;
+                        std::map<std::uint32_t, std::array<std::uint32_t, 4>> bins; // count, sums of r, g, b
+                        std::uint32_t covered = 0;
+                        for (std::size_t y = 0; y < 64; ++y)
+                            for (std::size_t x = 0; x < 64; ++x)
+                                if ((covered_cells->second[y] >> x & 1) != 0 && colours[y * 64 + x] != 0xFFFFFFFFu)
+                                {
+                                    const std::uint32_t c = colours[y * 64 + x];
+                                    const std::uint32_t r = c >> 16 & 0xFF, g = c >> 8 & 0xFF, b = c & 0xFF;
+                                    auto & bin = bins[(r >> 4) << 8 | (g >> 4) << 4 | (b >> 4)];
+                                    ++bin[0];
+                                    bin[1] += r;
+                                    bin[2] += g;
+                                    bin[3] += b;
+                                    ++covered;
+                                }
+                        const std::array<std::uint32_t, 4> * largest = nullptr;
+                        for (const auto & entry : bins)
+                            if (largest == nullptr || entry.second[0] > (*largest)[0])
+                                largest = &entry.second;
+                        // At least 32 covered cells, and the main group at least a tenth of them.
+                        if (largest != nullptr && covered >= 32 && (*largest)[0] * 10 >= covered)
+                            kept_main.m_Colour = ((*largest)[1] / (*largest)[0]) << 16 | ((*largest)[2] / (*largest)[0]) << 8 |
+                                (*largest)[3] / (*largest)[0];
+                    }
+                    main_colour = kept_main.m_Colour;
+                }
+                const int main_r = static_cast<int>(main_colour >> 16 & 0xFF), main_g = static_cast<int>(main_colour >> 8 & 0xFF),
+                    main_b = static_cast<int>(main_colour & 0xFF);
+                const bool main_light = main_colour != 0xFFFFFFFFu && main_r * 2126 + main_g * 7152 + main_b * 722 >= 96 * 10000;
+                std::size_t by_colour = 0, by_light = 0;
+                // 0 = cloth, 1 = clearly coloured, 2 = close to the light main colour.
+                const auto paint_kind = [&]( float u, float v )
                 {
                     const std::uint32_t c = colours[static_cast<std::size_t>(cell( v )) * 64 + static_cast<std::size_t>(cell( u ))];
                     if (c == 0xFFFFFFFFu)
-                        return false;
+                        return 0;
                     const int r = static_cast<int>(c >> 16 & 0xFF), g = static_cast<int>(c >> 8 & 0xFF), b = static_cast<int>(c & 0xFF);
-                    return std::max( { r, g, b } ) - std::min( { r, g, b } ) >= 48;
+                    if (std::max( { r, g, b } ) - std::min( { r, g, b } ) >= 48)
+                        return 1;
+                    if (main_light && (r - main_r) * (r - main_r) + (g - main_g) * (g - main_g) + (b - main_b) * (b - main_b) < 48 * 48)
+                        return 2;
+                    return 0;
                 };
                 m_CarReflIndices.clear();
                 for (std::size_t i = 0; i + 2 < m_BatchIndices.size(); i += 3)
@@ -8093,28 +8720,47 @@ namespace dx11z
                     const TlVertex & d = m_BatchVertices[c[2]];
                     const float u = (a.m_U0 + b.m_U0 + d.m_U0) / 3.0f;
                     const float v = (a.m_V0 + b.m_V0 + d.m_V0) / 3.0f;
-                    int votes = coloured( u, v ) ? 1 : 0;
+                    int votes = 0, light_votes = 0;
+                    const auto vote = [&]( int kind )
+                    {
+                        votes += kind != 0 ? 1 : 0;
+                        light_votes += kind == 2 ? 1 : 0;
+                    };
+                    vote( paint_kind( u, v ) );
                     for (const TlVertex * corner : { &a, &b, &d })
-                        votes += coloured( (u + corner->m_U0) * 0.5f, (v + corner->m_V0) * 0.5f ) ? 1 : 0;
+                        vote( paint_kind( (u + corner->m_U0) * 0.5f, (v + corner->m_V0) * 0.5f ) );
                     if (votes >= 3)
+                    {
                         m_CarReflIndices.insert( m_CarReflIndices.end(), { c[0], c[1], c[2] } );
+                        if (light_votes * 2 > votes)
+                            ++by_light;
+                        else
+                            ++by_colour;
+                    }
                 }
                 const std::size_t kept = m_CarReflIndices.size() / 3;
                 const std::uint64_t key = 1ull << 63 | static_cast<std::uint64_t>(m_CarPart & 0xFFFFFF) << 32 | hash;
-                if (m_CarReflMatteSeen.insert( key ).second && m_CarReflLines < 300)
+                if (m_CarReflMatteSeen.insert( key ).second && m_CarReflSolidLines < 200)
                 {
-                    ++m_CarReflLines;
-                    Log( "Car reflections: matte solid part %d/%d texture %08X: %zu of %zu coloured triangles reflected as paint (B28)",
-                        m_CarPart >> 8, m_CarPart & 0xFF, hash, kept, m_BatchIndices.size() / 3 );
+                    ++m_CarReflSolidLines;
+                    char main_text[40] = "none";
+                    if (main_colour != 0xFFFFFFFFu)
+                        std::snprintf( main_text, sizeof( main_text ), "%06X %s", main_colour, main_light ? "light" : "dark" );
+                    Log( "Car reflections: matte solid part %d/%d texture %08X: %zu of %zu triangles reflected as paint "
+                        "(%zu coloured, %zu like the light paint; main colour %s) (B28/B38)",
+                        m_CarPart >> 8, m_CarPart & 0xFF, hash, kept, m_BatchIndices.size() / 3, by_colour, by_light, main_text );
                 }
                 solid_split = kept != 0;
+                if (!solid_split)
+                    solid_outcome = main_light ? "matte solid part, no coloured or light paint triangles"
+                        : "matte solid part, no coloured triangles (main colour dark or unknown)";
             }
         }
         if (m_CarPartMatte && !matte_paint && !solid_split)
         {
             log_matte( 0 );
             ++stats.m_Matte;
-            m_CarReflOutcome = "matte part (MatteParts)";
+            m_CarReflOutcome = solid_outcome != nullptr ? solid_outcome : "matte part (MatteParts)";
             return;
         }
 

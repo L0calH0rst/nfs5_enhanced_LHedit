@@ -24,6 +24,7 @@
 #include <vector>
 
 #include "lfsp_api.h"
+#include "lfsp_hook.h"
 #include "lfsp_ini.h"
 #include "lfsp_keys.h"
 #include "windows_table.h"
@@ -49,6 +50,7 @@ namespace lfsp_smoke // tyresmoke.cpp, [TyreSmoke]
     void AfterSetUpdate(void * set, int enable);
     void AfterTick();
     void Forget(void * set);
+    void ToggleInfo();
 }
 
 namespace
@@ -164,6 +166,8 @@ namespace
     int g_oppRoofsOpen = 80;       // OpponentRoofs 1: Anteil offener Verdecke im Trockenen bei Tag (%)
     int g_reloadKey = VK_END;      // lfsp.ini neu laden, 0 = keine Taste (F5 blendet im Spiel das HUD aus)
     bool g_reloadKeyDown = false;
+    int g_smokeInfoKey = 0;        // [Debug] SmokeInfoKey: Reifenrauch-Anzeige in dx11z, 0 = keine Taste
+    bool g_smokeInfoKeyDown = false;
     int g_configGeneration = 0;    // Zähler der Neuladungen (Export LfspConfigGeneration für dx11z)
     std::string g_iniPath;
     // Scheiben-Animation (8.3e): beim Öffnen absenken, dann Variante "offen"; beim Schließen umgekehrt
@@ -257,11 +261,16 @@ namespace
         std::vector< int > * feTable = nullptr; // Eintrag in g_feTables (Zeiger in std::map bleiben gültig)
         int year = -1;            // Baujahr aus carSpecs (0 = nicht lesbar), -1 = noch nicht gelesen (9.8)
         void * yearCar = nullptr; // Fahrzeug-Objekt, zu dem year gehört
-        unsigned yearSerial = 0;  // Stand von g_yearSerial beim letzten UpdateYear (0 = nie)
     };
 
+    // Einträge werden nicht gelöscht: einen Hook auf den Abbau eines Modells gibt es nicht (Adresse nicht bekannt), und
+    // "lange nicht aktualisiert" hieße nicht "abgebaut" (Menü-Modelle könnten ein Rennen überdauern, nicht geprüft).
+    // HookLoad setzt einen Eintrag zurück, wenn an derselben Adresse ein neues Modell entsteht.
     std::map< void *, ModelState > g_models;
-    unsigned g_yearSerial = 0; // zählt jedes UpdateYear (neuester Eintrag je Fahrzeug-Objekt, LfspHeadlightTintForCar)
+    // Baujahr je Fahrzeug-Objekt aus dem zuletzt aktualisierten Modell (LfspHeadlightTintForCar, je Bild und Gegner).
+    // Einträge alter Modelle (früheres Rennen) können dasselbe Fahrzeug-Objekt nennen, wenn es an derselben Adresse
+    // neu entstanden ist; das jeweils letzte UpdateYear gilt.
+    std::map< const void *, int > g_yearByCar;
     std::map< std::string, std::vector< PartInfo > > g_catalog;   // je Fahrzeugname: alle Teil/Variante-Paare
     std::map< std::string, std::vector< PartInfo > > g_animParts; // je Fahrzeugname: gebaute Teile mit Mesh-Animation
     std::map< std::string, std::vector< int > > g_feTables;          // "Auto.N": Varianten-Tabelle aus dem Menü
@@ -713,6 +722,7 @@ namespace
                                    ? "Debug" : "World";
             g_trackDiagKey = ReadKey(ini, "TrackDiagKey", "G", sec);
         }
+        g_smokeInfoKey = ReadKey(ini, "SmokeInfoKey", "", "Debug");
         g_clipDiag = lfsp_ini::IntMoved("Debug", "ClipDiag", "World", "ClipDiag", 0, ini);
         g_guardBand = IniInt("World", "GuardBand", 0, ini) != 0;
         {
@@ -1052,6 +1062,7 @@ namespace
             { "[Camera] CinematicKey", g_cineKey },        { "[Camera] ActionKey", g_actionKey },
             { "[Camera] FreeCamKey", g_freeKey },          { "[World] DistanceKey (dx11z)", distanceKey },
             { "[Debug] TrackDiagKey", g_trackDiag ? g_trackDiagKey : 0 },
+            { "[Debug] SmokeInfoKey", g_smokeInfoKey },
         };
         // Standardbelegung des Spiels (SaveData/*.sav, doc/LICHT.md §9.10)
         const KeyUse game[] = {
@@ -1353,9 +1364,6 @@ namespace
             return;
         }
         const bool player = (*reinterpret_cast<unsigned *>(car + kCarFlags) & kCarFlagPlayer) != 0;
-        // Einträge alter Modelle (früheres Rennen) können dasselbe Fahrzeug-Objekt nennen, wenn es an derselben Adresse
-        // neu entstanden ist. LfspHeadlightTintForCar nimmt deshalb den zuletzt aktualisierten Eintrag.
-        st.yearSerial = ++g_yearSerial;
         if (st.yearCar != car)
         {
             char name[32] = {};
@@ -1369,6 +1377,7 @@ namespace
                 Log("Licht: Spielerauto %d -> Farbton %.2f %.2f %.2f", st.year, tint[0], tint[1], tint[2]);
             }
         }
+        g_yearByCar[car] = st.year;
         if (player)
         {
             g_playerYear = st.year;
@@ -1376,7 +1385,6 @@ namespace
     }
 
     void LogLayerParts(void * model, void * layer, const char * why);
-    void PlayCarSound(const char * alias);
     void LogPoses(void * model, struct ModelState & st, const char * why);
     float SlotMax(void * model, int slot);
     float SlotValue(void * model, int slot);
@@ -1754,6 +1762,99 @@ namespace
         return At<float>(model, kModelAnimSlots + slot * kAnimSlotSize + 0xC);
     }
 
+    // ---- Geräusche über MCI in einem eigenen Faden ----
+    // mciSendString kann mit mpegvideo (DirectShow) beim Öffnen und Abspielen blockieren; bis v9v lief das im Spiel-Faden
+    // (Tastendruck, erstes Bild). Jetzt stellt der Spiel-Faden Befehle in eine Schlange, ein eigener Faden führt sie der
+    // Reihe nach aus. mpegvideo braucht in dem Faden, der das Gerät öffnet, eine Nachrichtenschleife: der Faden wartet
+    // deshalb mit MsgWaitForMultipleObjects und verteilt Nachrichten. Mit Measure kommen langsame Befehle (> 5 ms) ins Log.
+    struct SoundCommand
+    {
+        std::string text;
+        std::string what; // Text für eine Fehlermeldung ("" = Fehler nur mit Measure melden)
+    };
+
+    SRWLOCK g_soundLock = SRWLOCK_INIT;
+    std::vector< SoundCommand > g_soundQueue;
+    HANDLE g_soundWake = nullptr;
+    bool g_soundThreadFailed = false;
+
+    void RunSoundCommand(const SoundCommand & c)
+    {
+        LARGE_INTEGER t0, t1, freq;
+        QueryPerformanceCounter(&t0);
+        const MCIERROR err = mciSendStringA(c.text.c_str(), nullptr, 0, nullptr);
+        QueryPerformanceCounter(&t1);
+        QueryPerformanceFrequency(&freq);
+        const double ms = static_cast<double>(t1.QuadPart - t0.QuadPart) * 1000.0 / static_cast<double>(freq.QuadPart);
+        if (err != 0 && (!c.what.empty() || g_measure))
+        {
+            char text[256] = {};
+            mciGetErrorStringA(err, text, sizeof(text));
+            Log("Geraeusch: '%s' fehlgeschlagen (%s)%s%s", c.text.c_str(), text, c.what.empty() ? "" : ": ",
+                c.what.c_str());
+        }
+        if (g_measure && ms > 5.0)
+        {
+            Log("Geraeusch: '%s' dauerte %.1f ms", c.text.c_str(), ms);
+        }
+    }
+
+    DWORD WINAPI SoundThread(void *)
+    {
+        for (;;)
+        {
+            MsgWaitForMultipleObjects(1, &g_soundWake, FALSE, INFINITE, QS_ALLINPUT);
+            MSG msg;
+            while (PeekMessageA(&msg, nullptr, 0, 0, PM_REMOVE))
+            {
+                TranslateMessage(&msg);
+                DispatchMessageA(&msg);
+            }
+            std::vector< SoundCommand > todo;
+            AcquireSRWLockExclusive(&g_soundLock);
+            todo.swap(g_soundQueue);
+            ReleaseSRWLockExclusive(&g_soundLock);
+            for (const SoundCommand & c : todo)
+            {
+                RunSoundCommand(c);
+            }
+        }
+    }
+
+    // Befehl einreihen; der Faden entsteht beim ersten Befehl (nicht in DllMain). Ohne Faden wie bis v9v direkt.
+    void QueueSound(std::string text, std::string what = std::string())
+    {
+        if (!g_soundWake && !g_soundThreadFailed)
+        {
+            g_soundWake = CreateEventA(nullptr, FALSE, FALSE, nullptr);
+            HANDLE t = g_soundWake ? CreateThread(nullptr, 0, &SoundThread, nullptr, 0, nullptr) : nullptr;
+            if (t)
+            {
+                CloseHandle(t);
+            }
+            else
+            {
+                if (g_soundWake)
+                {
+                    CloseHandle(g_soundWake);
+                    g_soundWake = nullptr;
+                }
+                g_soundThreadFailed = true;
+            }
+            Log("Geraeusch: eigener Faden %s", t ? "gestartet" : "fehlgeschlagen, Befehle im Spiel-Faden");
+        }
+        SoundCommand c{ std::move(text), std::move(what) };
+        if (!g_soundWake)
+        {
+            RunSoundCommand(c);
+            return;
+        }
+        AcquireSRWLockExclusive(&g_soundLock);
+        g_soundQueue.push_back(std::move(c));
+        ReleaseSRWLockExclusive(&g_soundLock);
+        SetEvent(g_soundWake);
+    }
+
     // Geräusch unter einem MCI-Alias öffnen (Typ mpegvideo spielt WAV und MP3 und kann die Lautstärke setzen).
     void OpenSound(const char * alias, const std::string & file, int volume)
     {
@@ -1775,17 +1876,8 @@ namespace
                 return;
             }
         }
-        const std::string open = "open \"" + use + "\" type mpegvideo alias " + alias;
-        const MCIERROR err = mciSendStringA(open.c_str(), nullptr, 0, nullptr);
-        if (err != 0)
-        {
-            char text[256] = {};
-            mciGetErrorStringA(err, text, sizeof(text));
-            Log("Geraeusch %s: %s nicht geoeffnet (%s)", alias, use.c_str(), text);
-            return;
-        }
-        const std::string vol = std::string("setaudio ") + alias + " volume to " + std::to_string(volume * 10);
-        mciSendStringA(vol.c_str(), nullptr, 0, nullptr);
+        QueueSound("open \"" + use + "\" type mpegvideo alias " + alias, std::string(alias) + " nicht geoeffnet");
+        QueueSound(std::string("setaudio ") + alias + " volume to " + std::to_string(volume * 10));
         Log("Geraeusch %s: %s (Lautstaerke %d %%)", alias, use.c_str(), volume);
     }
 
@@ -1797,8 +1889,7 @@ namespace
         const int base = std::strcmp(alias, "window") == 0 ? g_windowVolume : g_roofVolume;
         const float gain = g_soundFollowGame ? CarSoundGain(model) : 1.0f;
         const int volume = std::clamp(static_cast<int>(static_cast<float>(base) * 10.0f * gain + 0.5f), 0, 1000);
-        const std::string vol = std::string("setaudio ") + alias + " volume to " + std::to_string(volume);
-        mciSendStringA(vol.c_str(), nullptr, 0, nullptr);
+        QueueSound(std::string("setaudio ") + alias + " volume to " + std::to_string(volume));
         if (g_measure)
         {
             Log("Geraeusch %s: Lautstaerke %d von 1000 (Grundwert %d %%, Faktor %.2f)", alias, volume, base, gain);
@@ -1807,38 +1898,44 @@ namespace
         {
             return;
         }
-        const std::string play = std::string("play ") + alias + " from 0";
-        const MCIERROR err = mciSendStringA(play.c_str(), nullptr, 0, nullptr);
-        if (err != 0 && g_measure)
-        {
-            Log("Geraeusch %s: Abspielen fehlgeschlagen (%lu)", alias, static_cast<unsigned long>(err));
-        }
+        QueueSound(std::string("play ") + alias + " from 0");
     }
 
     // Im Rennen fehlt das animierte Verdeck-Teil in der Geometrie (andere Variante als im Menü).
     // Varianten mit Mesh-Animation Slot 1 aus dem Katalog einschalten und neu aufbauen.
     // Wert von geometry <part> in [styleN] der .tpg, -1 wenn nicht genannt.
+    // Je Auto und Style wird [styleN] einmal gelesen (GetPrivateProfileInt öffnet die Datei bei jedem Aufruf, bis v9v
+    // je Abfrage 2 x count Zugriffe beim Rennstart und bei jedem V). ReloadConfig leert den Speicher.
+    std::map< std::string, std::map< int, int > > g_tpgStyles; // "964.1" -> Teil -> Wert (bei mehreren der letzte)
+
     int TpgStyleValue(const std::string & name, int style, int part)
     {
-        char exe[MAX_PATH] = {};
-        GetModuleFileNameA(nullptr, exe, MAX_PATH);
-        std::string tpg = exe;
-        tpg.erase(tpg.find_last_of("\\/") + 1);
-        tpg += "GameData\\CarModel\\" + name + ".tpg";
         const std::string sec = "style" + std::to_string(style);
-        const int count = IniInt(sec.c_str(), "count", 0, tpg.c_str());
-        int value = -1;
-        for (int i = 1; i <= count; ++i)
+        auto found = g_tpgStyles.find(name + "." + std::to_string(style));
+        if (found == g_tpgStyles.end())
         {
-            char key[32];
-            std::snprintf(key, sizeof(key), "geometry%d", i);
-            if (static_cast<int>(IniInt(sec.c_str(), key, -1, tpg.c_str())) == part)
+            char exe[MAX_PATH] = {};
+            GetModuleFileNameA(nullptr, exe, MAX_PATH);
+            std::string tpg = exe;
+            tpg.erase(tpg.find_last_of("\\/") + 1);
+            tpg += "GameData\\CarModel\\" + name + ".tpg";
+            std::map< int, int > values;
+            const int count = IniInt(sec.c_str(), "count", 0, tpg.c_str());
+            for (int i = 1; i <= count; ++i)
             {
-                std::snprintf(key, sizeof(key), "type%d", i);
-                value = IniInt(sec.c_str(), key, 0, tpg.c_str());
+                char key[32];
+                std::snprintf(key, sizeof(key), "geometry%d", i);
+                const int geometry = static_cast<int>(IniInt(sec.c_str(), key, -1, tpg.c_str()));
+                if (geometry >= 0)
+                {
+                    std::snprintf(key, sizeof(key), "type%d", i);
+                    values[geometry] = static_cast<int>(IniInt(sec.c_str(), key, 0, tpg.c_str()));
+                }
             }
+            found = g_tpgStyles.emplace(name + "." + std::to_string(style), std::move(values)).first;
         }
-        return value;
+        const auto value = found->second.find(part);
+        return value == found->second.end() ? -1 : value->second;
     }
 
     // Das Menü zeigt das animierte Verdeck (Teil 37) ohne starres Verdeck (Teil 41). Nicht animierte
@@ -2174,6 +2271,10 @@ namespace
         if (KeyPressed(g_reloadKey, g_reloadKeyDown) && !(fe && IsCharKey(g_reloadKey) && TypedNear(g_reloadKey, now)))
         {
             ReloadConfig();
+        }
+        if (KeyPressed(g_smokeInfoKey, g_smokeInfoKeyDown) && !(fe && IsCharKey(g_smokeInfoKey) && TypedNear(g_smokeInfoKey, now)))
+        {
+            lfsp_smoke::ToggleInfo();
         }
     }
 
@@ -3043,22 +3144,11 @@ namespace
         g_origSetRoof(feCar, roof);
     }
 
-    // ---- Byte-Patch: nur wenn die Originalbytes passen ----
+    // ---- Byte-Patch: nur wenn die Originalbytes passen (lfsp_hook.h) ----
     bool PatchBytes(const char * name, std::uintptr_t target, const unsigned char * expected,
                     const unsigned char * replacement, std::size_t size)
     {
-        if (std::memcmp(reinterpret_cast<void *>(target), expected, size) != 0)
-        {
-            Log("Patch %s @%08X: Bytes passen nicht, uebersprungen", name, static_cast<unsigned>(target));
-            return false;
-        }
-        DWORD old = 0;
-        VirtualProtect(reinterpret_cast<void *>(target), size, PAGE_EXECUTE_READWRITE, &old);
-        std::memcpy(reinterpret_cast<void *>(target), replacement, size);
-        VirtualProtect(reinterpret_cast<void *>(target), size, old, &old);
-        FlushInstructionCache(GetCurrentProcess(), reinterpret_cast<void *>(target), size);
-        Log("Patch %s @%08X installiert", name, static_cast<unsigned>(target));
-        return true;
+        return lfsp_hook::PatchBytes(&Log, "", name, target, expected, replacement, size);
     }
 
     // B19: Entfernung² des Abschnitts vor dem Vergleich mit den Reichweiten skalieren (ersetzt 0x450E48..0x450E50:
@@ -3433,65 +3523,16 @@ namespace
         ClipCheck(Which, ia, ib, ic, codes, guard, v, nearz, farz, outV, outN);
     }
 
-    // ---- Sprung in eigenen Code: nur wenn die Originalbytes passen, Rest mit NOP ----
+    // ---- Sprung in eigenen Code und Inline-Hook: nur wenn die Originalbytes passen (lfsp_hook.h) ----
     bool PatchJump(const char * name, std::uintptr_t target, const unsigned char * expected, std::size_t size, void * dest)
     {
-        if (size < 5 || std::memcmp(reinterpret_cast<void *>(target), expected, size) != 0)
-        {
-            Log("Patch %s @%08X: Bytes passen nicht, uebersprungen", name, static_cast<unsigned>(target));
-            return false;
-        }
-        DWORD old = 0;
-        VirtualProtect(reinterpret_cast<void *>(target), size, PAGE_EXECUTE_READWRITE, &old);
-        auto * p = reinterpret_cast<unsigned char *>(target);
-        p[0] = 0xE9;
-        *reinterpret_cast<std::int32_t *>(p + 1) =
-            static_cast<std::int32_t>(reinterpret_cast<std::uintptr_t>(dest) - (target + 5));
-        for (std::size_t i = 5; i < size; ++i)
-        {
-            p[i] = 0x90;
-        }
-        VirtualProtect(reinterpret_cast<void *>(target), size, old, &old);
-        FlushInstructionCache(GetCurrentProcess(), p, size);
-        Log("Patch %s @%08X installiert", name, static_cast<unsigned>(target));
-        return true;
+        return lfsp_hook::PatchJump(&Log, "", name, target, expected, size, dest);
     }
 
-    // ---- Inline-Hook ----
     bool InstallHook(const char * name, std::uintptr_t target, const unsigned char * expected, std::size_t size,
                      void * detour, void ** original)
     {
-        if (std::memcmp(reinterpret_cast<void *>(target), expected, size) != 0)
-        {
-            Log("Hook %s @%08X: Bytes passen nicht, uebersprungen", name, static_cast<unsigned>(target));
-            return false;
-        }
-        auto * tramp = static_cast<unsigned char *>(
-            VirtualAlloc(nullptr, size + 5, MEM_COMMIT | MEM_RESERVE, PAGE_EXECUTE_READWRITE));
-        if (!tramp)
-        {
-            return false;
-        }
-        std::memcpy(tramp, expected, size);
-        tramp[size] = 0xE9;
-        *reinterpret_cast<std::int32_t *>(tramp + size + 1) =
-            static_cast<std::int32_t>(target + size - (reinterpret_cast<std::uintptr_t>(tramp) + size + 5));
-
-        DWORD old = 0;
-        VirtualProtect(reinterpret_cast<void *>(target), size, PAGE_EXECUTE_READWRITE, &old);
-        auto * p = reinterpret_cast<unsigned char *>(target);
-        p[0] = 0xE9;
-        *reinterpret_cast<std::int32_t *>(p + 1) =
-            static_cast<std::int32_t>(reinterpret_cast<std::uintptr_t>(detour) - (target + 5));
-        for (std::size_t i = 5; i < size; ++i)
-        {
-            p[i] = 0x90;
-        }
-        VirtualProtect(reinterpret_cast<void *>(target), size, old, &old);
-        FlushInstructionCache(GetCurrentProcess(), p, size);
-        *original = tramp;
-        Log("Hook %s @%08X installiert", name, static_cast<unsigned>(target));
-        return true;
+        return lfsp_hook::InstallHook(&Log, "", name, target, expected, size, detour, original);
     }
 
     // ---- Leuchten am Modell (11.5d, doc/LICHT.md §9.6) ----
@@ -3729,6 +3770,7 @@ namespace
         int created = 0;                 // Fassung, die das Spiel angelegt hat (0 Tag, 1 Nacht)
         int shown = 0;
         void * images[2][3] = {};
+        bool complete = true; // false: andere Fassung unvollständig, nicht umschalten (Bilder bleiben bis zum Abbau)
     };
     std::vector< GaugeVariants > g_gauges;
     DeleteFn g_origGaugeDtorDelete = nullptr;
@@ -3809,14 +3851,11 @@ namespace
         }
         if (!g.images[other][0] || !g.images[other][1] || !g.images[other][2])
         {
-            for (void * image : g.images[other])
-            {
-                if (image)
-                {
-                    reinterpret_cast<DeleteFn>(**reinterpret_cast<void ***>(image))(image, 1);
-                }
-            }
-            Log("Instrumente: Instrument %p: andere Fassung nicht angelegt", gauge);
+            // Nicht gleich freigeben: der Destruktor eines Bildes leert den Grafik-Cache aller HUD-Bilder (siehe oben),
+            // und das Rennen wird gerade aufgebaut. Die angelegten Bilder gehen erst mit dem Instrument (ReleaseGauge).
+            g.complete = false;
+            g_gauges.push_back(g);
+            Log("Instrumente: Instrument %p: andere Fassung nicht vollstaendig angelegt, nicht umschaltbar", gauge);
             return result;
         }
         g_gauges.push_back(g);
@@ -3877,7 +3916,7 @@ namespace
         for (auto & g : g_gauges)
         {
             // InstrumentsFollowLights per ReloadKey ausgeschaltet: wieder die Fassung, die das Spiel angelegt hat
-            const int want = g_gaugesFollowLights ? lights : g.created;
+            const int want = g_gaugesFollowLights && g.complete ? lights : g.created;
             if (g.shown == want)
             {
                 continue;
@@ -3983,8 +4022,7 @@ namespace
         paused = pause;
         for (const char * alias : { "roofopen", "roofclose", "window" })
         {
-            const std::string cmd = std::string(pause ? "pause " : "resume ") + alias;
-            mciSendStringA(cmd.c_str(), nullptr, 0, nullptr);
+            QueueSound(std::string(pause ? "pause " : "resume ") + alias);
         }
     }
 
@@ -4056,9 +4094,10 @@ namespace
         lfsp_weather::Reload();
         for (const char * alias : { "roofopen", "roofclose", "window" })
         {
-            mciSendStringA((std::string("close ") + alias).c_str(), nullptr, 0, nullptr);
+            QueueSound(std::string("close ") + alias);
         }
         g_soundsOpen = false; // beim nächsten Bild mit den neuen Dateien öffnen
+        g_tpgStyles.clear();  // geänderte .tpg neu lesen
         ++g_configGeneration;
         Log("INI: neu geladen (Nr. %d). Schalter, die Hooks oder Speicher brauchen, gelten erst nach einem Neustart",
             g_configGeneration);
@@ -5683,7 +5722,8 @@ namespace
 
     // ---- Verkehr (12.2): Anzahl je Menüstufe ----
     // FUN_004FC0B0 (cdecl, ECX wird durchgereicht) liefert in *traffic die Anzahl; im Einzelrennen 0/2/5/7 je Stufe.
-    // Nur der Aufruf im Rennaufbau (0x4ED2B5) wird umgerechnet, danach kürzt das Spiel auf 9 Autos gesamt.
+    // Nur der Aufruf im Rennaufbau (0x4ED2B5) wird umgerechnet, danach kürzt das Spiel auf 9 Autos gesamt bzw. mit
+    // [Cars] MaxCars auf MaxCars (InstallCarLimit setzt die Grenze in FUN_004ECF00).
     constexpr std::uintptr_t kTrackRecord = 0x4FC0B0;
     constexpr std::uintptr_t kTrafficCountReturn = 0x4ED2BA;
     using TrackRecordFn = char *(__cdecl *)(int, int *, char *, char *, int *);
@@ -6015,6 +6055,13 @@ namespace
         g_origFileWrite(name, data, size);
         if (reinterpret_cast<std::uintptr_t>(data) != kReplayBuf || !g_descShadow)
         {
+            return;
+        }
+        // Mit höchstens 9 Autos steht alles in der Wiederholung selbst; HookReplayLoad liest dann keine Begleitdatei
+        const int numCars = *reinterpret_cast<const int *>(kReplayBuf + kReplayNumCars);
+        if (numCars <= kGameCars)
+        {
+            CleanReplaySidecars();
             return;
         }
         const std::string path = ReplaySidecar();
@@ -6675,12 +6722,20 @@ namespace
                 b = i;
             }
         }
-        float side[3] = { wheel[b][0] - wheel[a][0], 0.0f, wheel[b][2] - wheel[a][2] };
+        // Seite aus dem Rechts-Vektor des Autos (car + 0x364), waagrecht: + = rechts. Bis v9v kam sie aus der Differenz
+        // der beiden Hinterräder; welches davon minimal weiter hinten liegt, wechselt beim Lenken und Einfedern, und
+        // der Rauch sprang dann um 2 x ExhaustSide auf die andere Seite.
+        const float * right = reinterpret_cast<const float *>(car + kCarRight);
+        float side[3] = { right[0], 0.0f, right[2] };
         const float len = std::sqrt(side[0] * side[0] + side[2] * side[2]);
         if (len > 0.01f)
         {
             side[0] /= len;
             side[2] /= len;
+        }
+        else
+        {
+            side[0] = side[2] = 0.0f;
         }
         for (int c = 0; c < 3; ++c)
         {
@@ -7343,7 +7398,7 @@ namespace
         std::string base = path;
         base.erase(base.find_last_of('.'));
         g_log = std::fopen((base + ".log").c_str(), "w");
-        Log("LFSP v9v gestartet");
+        Log("LFSP v9w gestartet");
 
         auto * exe = reinterpret_cast<unsigned char *>(GetModuleHandleA(nullptr));
         const auto * dos = reinterpret_cast<IMAGE_DOS_HEADER *>(exe);
@@ -7728,24 +7783,17 @@ extern "C" __declspec(dllexport) int LfspHeadlightTintForCar(const void * car, f
     {
         return 0;
     }
-    // Zuletzt aktualisierter Eintrag zu diesem Fahrzeug-Objekt (ältere können von einem früheren Rennen stammen)
-    const ModelState * best = nullptr;
-    for (const auto & entry : g_models)
-    {
-        if (entry.second.yearCar == car && (!best || entry.second.yearSerial > best->yearSerial))
-        {
-            best = &entry.second;
-        }
-    }
+    // Baujahr aus dem zuletzt aktualisierten Modell dieses Fahrzeug-Objekts (UpdateYear)
+    const auto it = g_yearByCar.find(car);
     float tint[3] = {};
-    if (!best || !YearTint(best->year, tint))
+    if (it == g_yearByCar.end() || !YearTint(it->second, tint))
     {
         return 0;
     }
     rgb[0] = tint[0];
     rgb[1] = tint[1];
     rgb[2] = tint[2];
-    return best->year;
+    return it->second;
 }
 
 // Fernlicht des Spielerautos (9.10): 0 = Abblendlicht, 1 = Fernlicht, dazwischen beim Überblenden.

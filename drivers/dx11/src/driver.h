@@ -521,6 +521,16 @@ namespace dx11z
             std::vector<std::array<int, 3>> m_Colours;
         };
         std::unordered_map<std::uint32_t, CarReflPalette> m_CarReflPalettes;
+        // B38: main paint colour of a texture (largest colour group of the cells glossy parts cover), kept per texture until
+        // those cells change. 0xFFFFFFFF = none (no covered cells or no readable colours).
+        struct CarReflMainColour
+        {
+            std::uint64_t m_Signature = 0;
+            bool m_Valid = false;
+            std::uint32_t m_Colour = 0xFFFFFFFFu;
+        };
+        std::unordered_map<std::uint32_t, CarReflMainColour> m_CarReflMainColours;
+        unsigned m_CarReflSolidLines = 0; // B38: own line limit for 'matte solid' lines (the shared 300 were used up)
         const void * m_CarLodObject = nullptr; // R3DCarLOD of the call being drawn
         int m_CarPart = -1; // part << 8 | variant being drawn
         std::vector<std::uint16_t> m_CarReflIndices;
@@ -690,6 +700,8 @@ namespace dx11z
         // Precipitation of the game (PLAN.md 16.0a measure build p1): a mark around the two calls of R_DrawPrecipitation in
         // R_WeatherUpdateDraw (rain, snow); draws arriving inside are logged every 10 s.
         void InstallPrecipHooks();
+        // B39: marks the lamp glow draws (calls of Car_DrawLampGlow) so 'DepthBiasCap' leaves them alone.
+        void InstallLampGlowHooks();
     public:
         // true: drawn by dx11z (16.4 / 16.5), the game's draw is left out.
         bool OnPrecipDraw( int kind, const void * precipitation, bool begin );
@@ -826,9 +838,43 @@ namespace dx11z
         bool m_ConfigTestVertexAlpha = false; // '[Dx11] TestVertexAlpha' (BUGS.md B21): vertex alpha forced to 1
         bool m_ConfigTestNoZBias = false; // '[Dx11] TestNoZBias' (BUGS.md B21): the game's depth bias ignored
         std::set< std::int32_t > m_LoggedDepthBias; // depth bias values seen, logged once each
+        // '[Dx11] CarDepthBias' (BUGS.md B39): distance in metres up to which the game's depth bias of car parts stays as
+        // set; beyond it the shift stays the same in metres (falls with 1/d²). 0 = constant in z as before.
+        float m_ConfigCarDepthBias = 2.0f;
+        bool m_CarDepthDraw = false; // inside R3DCarLOD::Draw (also without car reflections)
+        std::uint32_t m_CarDepthPass = 0; // its pass mask
+        int m_CarDepthPart = -1; // part << 8 | variant of the part being drawn, -1 unknown
+        std::uint64_t m_CarDepthLastKey = ~0ull;
+        std::set< std::uint64_t > m_CarDepthLogged; // pass, part and bias logged once each
+        // '[Dx11] DepthBiasCap' (B39): the game's depth bias may move a draw at most this share of its distance (0.003 =
+        // 0.3 %, like 'SkidDepthBias'); the lamp glow is left out (the game scales it itself). 0 = off.
+        float m_ConfigDepthBiasCap = 0.0f;
+        // '[Dx11] DepthBiasMeasure' (B39 measurement): logs pass, part and depth bias of car draws and the shift in metres
+        // of each depth bias per texture to dx11z.log. 0 = off.
+        bool m_ConfigDepthBiasMeasure = false;
+        bool m_LampGlowDraw = false; // inside Car_DrawLampGlow 0x43CDD0
+        // B39 measurement: per kind, texture and bias the largest shift in metres, a line each time it doubles.
+        struct DepthBiasStat { float m_Logged = 0.0f; };
+        std::unordered_map< std::uint64_t, DepthBiasStat > m_DepthBiasStats;
+        std::uint64_t m_DepthBiasLastKey = ~0ull;
+        DepthBiasStat * m_DepthBiasLast = nullptr;
+        unsigned m_DepthBiasLines = 0;
         // '[Dx11] TestDraw' (BUGS.md B21): 1 = opaque triangles always depth tested and written,
         // 2 = everything as wireframe. Both log the opaque draws without full depth once per texture.
         int m_ConfigTestDraw = 0;
+        // '[Dx11] MenuSpriteMeasure' (BUGS.md B40 measurement): in the menus each textured 2D quad once (texture, address
+        // mode, filter, screen and texture rectangle, clip) to dx11z.log, each of their textures once as drivers\menu_*.tga.
+        bool m_ConfigMenuSpriteMeasure = false;
+        // '[Dx11] MenuFlipFix' (BUGS.md B40): the game puts the texture coordinates of mirrored menu pictures half a texel
+        // off; point sampled at the render resolution the last pixel row hits the next atlas texel (seam, gap). 1 = shift them
+        // back by half a texel (menus only, point filtered quads). 0 = as the game.
+        bool m_ConfigMenuFlipFix = true;
+        unsigned m_MenuFlipFixed = 0; // quads shifted, logged at 1, 10, 100 …
+        unsigned m_MenuFlipSkips = 0; // triangles with a half texel coordinate that are not axis aligned, the first 40 logged
+        std::vector<std::uint8_t> m_MenuFlipMarks; // per batch corner: bit 0 shift u, bit 1 shift v
+        std::set< std::uint64_t > m_MenuSpriteSeen;
+        std::set< std::uint32_t > m_MenuSpriteDumped;
+        unsigned m_MenuSpriteLines = 0;
         std::set< std::uint64_t > m_LoggedNoDepth;
 
         // '[Dx11] SkyEdgeFill' (BUGS.md B32): the sky dome is a band, above and below it the flat clear colour shows. While the
@@ -1113,6 +1159,10 @@ namespace dx11z
         void ProbeBatch();
         void ProbeFlip();
         void DrawProbe();
+        void DrawSmokeInfo(); // [Debug] SmokeInfoKey, values from LfspSmokeInfo
+        void MenuSpriteMeasure(); // '[Dx11] MenuSpriteMeasure', from Flush
+        void MenuFlipFix(); // '[Dx11] MenuFlipFix', from Flush
+        void MenuSpriteDump( const Texture * texture );
         // Shows what is in the back buffer.
         void PresentBackBuffer();
 
@@ -1588,6 +1638,24 @@ namespace dx11z
         void OnCarPart(
             int part,
             int variant
+        );
+        // B39: logs pass, part and depth bias of a car draw once ('raw': draw without the bias of dx11z).
+        void NoteCarDepthBias(
+            bool raw
+        );
+        // B39: Car_DrawLampGlow 0x43CDD0 begins / ends (glow keeps the bias of the game).
+        void SetLampGlowDraw(
+            bool on
+        )
+        {
+            m_LampGlowDraw = on;
+        }
+        // B39: logs the shift in metres the depth bias causes, per kind (0 world, 1 car part, 2 skid, 3 lamp glow).
+        void NoteDepthBias(
+            int kind,
+            float game,
+            float applied,
+            const TlVertex & vertex
         );
 
         // First driver draw inside a day world draw: the game has updated the camera matrices by now.

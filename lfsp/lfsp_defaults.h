@@ -1,6 +1,7 @@
 // lfsp_defaults.h – eingebaute Werte aller Schlüssel der lfsp.ini, eine Tabelle für lfsp.asi (lfsp_ini.h) und dx11z
 // (Driver::ReadLfspConfig). Fehlt ein Schlüssel in der Datei, gilt dieser Wert; liegt ein Zahlenwert außerhalb von
-// min/max, meldet das Log das (begrenzt wird an der Lesestelle). Wird mitkompiliert, ist also im Release enthalten.
+// min/max, meldet das Log das und lfsp_ini.h begrenzt ihn (dx11z an seiner Lesestelle). Wird mitkompiliert, ist
+// also im Release enthalten.
 // Pflege: Wert hier ändern, dann `python lfsp/check_lfsp_defaults.py` (prüft Tabelle gegen die "Default"-Angaben und
 // Werte in config/lfsp.ini und gegen die Werte an den Lesestellen im Code; läuft auch im Release-Workflow).
 #pragma once
@@ -356,7 +357,7 @@ inline constexpr LfspDefault kLfspDefaults[] = {
     // [TyreSmoke]
     { "TyreSmoke", "Enabled", "1", "", "", 0, "" },
     { "TyreSmoke", "Rate", "20", "1", "120", 0, "" },
-    { "TyreSmoke", "MaxParticles", "120", "8", "600", 0, "" },
+    { "TyreSmoke", "MaxParticles", "250", "8", "600", 0, "" },
     { "TyreSmoke", "Lifetime", "4", "0.5", "20", 0, "" },
     { "TyreSmoke", "FullPower", "30", "1", "500", 0, "" },
     { "TyreSmoke", "HeatTime", "1.3", "0.1", "30", 0, "" },
@@ -372,11 +373,15 @@ inline constexpr LfspDefault kLfspDefaults[] = {
     { "TyreSmoke", "Height", "0.15", "-0.5", "1.5", 0, "" },
     { "TyreSmoke", "TyreWidth", "0.25", "0", "1", 0, "" },
     { "TyreSmoke", "Wake", "0.2", "0", "1", 0, "" },
-    { "TyreSmoke", "DragTime", "0.6", "0.05", "10", 0, "" },
+    { "TyreSmoke", "DragTime", "0.35", "0.05", "10", 0, "" },
     { "TyreSmoke", "Rise", "0.6", "-2", "5", 0, "" },
     { "TyreSmoke", "RiseTime", "2", "0.1", "30", 0, "" },
     { "TyreSmoke", "Turbulence", "0.4", "0", "5", 0, "" },
-    { "TyreSmoke", "WindSpeed", "1", "0", "30", 0, "" },
+    { "TyreSmoke", "RiseDelay", "0.8", "0", "10", 0, "" },
+    { "TyreSmoke", "RampTime", "0.8", "0", "10", 0, "" },
+    { "TyreSmoke", "Throw", "0.25", "0", "1", 0, "" },
+    { "TyreSmoke", "Wrap", "0.35", "0", "1", 0, "" },
+    { "TyreSmoke", "WindSpeed", "0", "0", "30", 0, "" },
     { "TyreSmoke", "WindDirection", "35", "-360", "360", 0, "" },
     { "TyreSmoke", "Log", "0", "", "", 0, "" },
 
@@ -388,6 +393,7 @@ inline constexpr LfspDefault kLfspDefaults[] = {
     { "Debug", "RebuildMethod", "1", "", "", 0, "" },
     { "Debug", "TrackDiag", "0", "", "", 0, "" },
     { "Debug", "TrackDiagKey", "G", "", "", 0, "" },
+    { "Debug", "SmokeInfoKey", "", "", "", 0, "" },
     { "Debug", "ClipDiag", "0", "", "", 0, "" },
     { "Debug", "ForceCops", "0", "", "", 0, "" },
 

@@ -26,6 +26,7 @@
 #include <type_traits>
 
 #include "lfsp_api.h"
+#include "lfsp_hook.h"
 #include "lfsp_ini.h"
 
 namespace lfsp_weather
@@ -212,39 +213,16 @@ namespace
         return *reinterpret_cast<T *>(static_cast<unsigned char *>(base) + offset);
     }
 
-    // ---- Patch-Helfer (wie in lfsp.cpp: nur wenn die Originalbytes passen) ----
+    // ---- Patch-Helfer (lfsp_hook.h, gemeinsam mit lfsp.cpp: nur wenn die Originalbytes passen) ----
     bool Write(std::uintptr_t target, const void * data, std::size_t size)
     {
-        DWORD old = 0;
-        if (!VirtualProtect(reinterpret_cast<void *>(target), size, PAGE_EXECUTE_READWRITE, &old))
-        {
-            return false;
-        }
-        std::memcpy(reinterpret_cast<void *>(target), data, size);
-        VirtualProtect(reinterpret_cast<void *>(target), size, old, &old);
-        FlushInstructionCache(GetCurrentProcess(), reinterpret_cast<void *>(target), size);
-        return true;
+        return lfsp_hook::Write(target, data, size);
     }
 
     bool PatchJump(const char * name, std::uintptr_t target, const unsigned char * expected, std::size_t size,
                    void * dest)
     {
-        if (size < 5 || std::memcmp(reinterpret_cast<void *>(target), expected, size) != 0)
-        {
-            Log("Wetter: Patch %s @%08X: Bytes passen nicht, uebersprungen", name, static_cast<unsigned>(target));
-            return false;
-        }
-        unsigned char code[16] = {};
-        code[0] = 0xE9;
-        *reinterpret_cast<std::int32_t *>(code + 1) =
-            static_cast<std::int32_t>(reinterpret_cast<std::uintptr_t>(dest) - (target + 5));
-        for (std::size_t i = 5; i < size; ++i)
-        {
-            code[i] = 0x90;
-        }
-        Write(target, code, size);
-        Log("Wetter: Patch %s @%08X installiert", name, static_cast<unsigned>(target));
-        return true;
+        return lfsp_hook::PatchJump(Log, "Wetter: ", name, target, expected, size, dest);
     }
 
     bool PatchCall(const char * name, std::uintptr_t site, std::uintptr_t oldDest, void * dest)
@@ -264,33 +242,7 @@ namespace
     bool InstallHook(const char * name, std::uintptr_t target, const unsigned char * expected, std::size_t size,
                      void * detour, void ** original)
     {
-        if (std::memcmp(reinterpret_cast<void *>(target), expected, size) != 0)
-        {
-            Log("Wetter: Hook %s @%08X: Bytes passen nicht, uebersprungen", name, static_cast<unsigned>(target));
-            return false;
-        }
-        auto * tramp = static_cast<unsigned char *>(
-            VirtualAlloc(nullptr, size + 5, MEM_COMMIT | MEM_RESERVE, PAGE_EXECUTE_READWRITE));
-        if (!tramp)
-        {
-            return false;
-        }
-        std::memcpy(tramp, expected, size);
-        tramp[size] = 0xE9;
-        *reinterpret_cast<std::int32_t *>(tramp + size + 1) =
-            static_cast<std::int32_t>(target + size - (reinterpret_cast<std::uintptr_t>(tramp) + size + 5));
-        *original = tramp;
-        unsigned char code[16] = {};
-        code[0] = 0xE9;
-        *reinterpret_cast<std::int32_t *>(code + 1) =
-            static_cast<std::int32_t>(reinterpret_cast<std::uintptr_t>(detour) - (target + 5));
-        for (std::size_t i = 5; i < size; ++i)
-        {
-            code[i] = 0x90;
-        }
-        Write(target, code, size);
-        Log("Wetter: Hook %s @%08X installiert", name, static_cast<unsigned>(target));
-        return true;
+        return lfsp_hook::InstallHook(Log, "Wetter: ", name, target, expected, size, detour, original);
     }
 
     bool PatchSlot(const char * name, std::uintptr_t slot, std::uintptr_t expected, void * dest)

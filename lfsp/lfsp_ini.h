@@ -1,12 +1,14 @@
 // lfsp_ini.h – Lesen der lfsp.ini in lfsp.asi (lfsp.cpp, weather.cpp, coverage.cpp). Der eingebaute Wert kommt aus
 // der Tabelle lfsp_defaults.h (der Wert an der Lesestelle gilt nur für Schlüssel, die dort fehlen). Startbericht: Jeder
 // fehlende Schlüssel kommt einmal mit dem eingebauten Wert ins Log, jeder Zahlenwert außerhalb des Bereichs der
-// Tabelle ebenso. Andere Dateien (.tpg) gehen unverändert durch. dx11z macht dasselbe in Driver::ReadLfspConfig.
+// Tabelle ebenso; er wird hier auf den Bereich begrenzt. Andere Dateien (.tpg) gehen unverändert durch. dx11z liest
+// seine Schlüssel selbst (Driver::ReadLfspConfig).
 #pragma once
 
 #include <windows.h>
 
 #include <cstdio>
+#include <cstdlib>
 #include <set>
 #include <string>
 
@@ -54,20 +56,34 @@ namespace lfsp_ini
         }
     }
 
-    // Steht der Schlüssel in der Datei: Zahlenwert gegen den Bereich der Tabelle prüfen (einmal melden)
-    inline void CheckRange(const char * section, const char * key, const char * file)
+    // Steht der Schlüssel in der Datei: Zahlenwert gegen den Bereich der Tabelle prüfen (einmal melden). Rückgabe: der
+    // Tabelleneintrag, wenn der Wert außerhalb liegt (Int und String begrenzen ihn dann), sonst nullptr.
+    inline const LfspDefault * CheckRange(const char * section, const char * key, const char * file)
     {
         const LfspDefault * d = LfspFindDefault(section, key);
         if (!d || !d->min[0])
         {
-            return;
+            return nullptr;
         }
         char text[64] = {};
         GetPrivateProfileStringA(section, key, "", text, sizeof(text), file);
-        if (LfspOutOfRange(d, text) && g_reported.insert(std::string("range:") + section + "]" + key).second && g_log)
+        if (!LfspOutOfRange(d, text))
+        {
+            return nullptr;
+        }
+        if (g_reported.insert(std::string("range:") + section + "]" + key).second && g_log)
         {
             g_log("INI: [%s] %s = %s liegt ausserhalb %s bis %s, wird begrenzt", section, key, text, d->min, d->max);
         }
+        return d;
+    }
+
+    // Zahlenwert auf den Bereich des Tabelleneintrags begrenzen
+    inline double Clamp(const LfspDefault * d, double v)
+    {
+        const double lo = std::atof(d->min);
+        const double hi = std::atof(d->max);
+        return v < lo ? lo : (v > hi ? hi : v);
     }
 
     inline UINT Int(const char * section, const char * key, int fallback, const char * file)
@@ -81,9 +97,10 @@ namespace lfsp_ini
                 std::snprintf(text, sizeof(text), "%d", fallback);
                 Missing(section, key, text);
             }
-            else
+            else if (const LfspDefault * d = CheckRange(section, key, file))
             {
-                CheckRange(section, key, file);
+                const int v = static_cast<int>(GetPrivateProfileIntA(section, key, fallback, file));
+                return static_cast<UINT>(static_cast<int>(Clamp(d, v)));
             }
         }
         return GetPrivateProfileIntA(section, key, fallback, file);
@@ -99,9 +116,11 @@ namespace lfsp_ini
             {
                 Missing(section, key, fallback);
             }
-            else
+            else if (const LfspDefault * d = CheckRange(section, key, file))
             {
-                CheckRange(section, key, file);
+                GetPrivateProfileStringA(section, key, fallback, out, size, file);
+                const int n = std::snprintf(out, size, "%g", Clamp(d, std::strtod(out, nullptr)));
+                return n > 0 ? static_cast<DWORD>(n) : 0;
             }
         }
         return GetPrivateProfileStringA(section, key, fallback, out, size, file);
@@ -115,8 +134,9 @@ namespace lfsp_ini
         fallback = LfspDefaultInt(section, key, fallback);
         if (Has(section, key, file))
         {
-            CheckRange(section, key, file);
-            return static_cast<int>(GetPrivateProfileIntA(section, key, fallback, file));
+            const int v = static_cast<int>(GetPrivateProfileIntA(section, key, fallback, file));
+            const LfspDefault * d = CheckRange(section, key, file);
+            return d ? static_cast<int>(Clamp(d, v)) : v;
         }
         if (Has(oldSection, oldKey, file))
         {
