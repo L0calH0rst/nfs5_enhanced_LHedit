@@ -399,7 +399,7 @@ namespace nfs5
         }
 
         // With enhanced scrolling disabled, only the vanilla drag fix runs.
-        if (!self.m_Settings.m_Scroll)
+        if (!self.m_Settings.m_Scroll || event == nullptr)
             return result;
 
         const int x = At<int>( event, 8 );

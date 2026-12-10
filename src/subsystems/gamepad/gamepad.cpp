@@ -293,6 +293,12 @@ namespace nfs5
                 self.InsertDevice( *count );
             }
 
+            // The original callback writes the next entry without a bounds check: stop once the table is full.
+            if (*count >= gi::MAX_DEVICES)
+            {
+                return DIENUM_STOP;
+            }
+
             if (self.m_Settings.m_HideHandledDevices && self.IsHandledBySdl( instance ))
             {
                 LOG_INFO( "DirectInput controller '{}' is read through SDL, not listed", instance->tszProductName );

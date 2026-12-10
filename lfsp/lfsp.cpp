@@ -329,7 +329,7 @@ namespace
 
     // [Lights] Fernlicht (9.10, doc/LICHT.md §8.4): Taste gedrückt halten; L ist im Spiel der Lichtschalter.
     int g_highKey = 'K';
-    int g_highFadeMs = 120;
+    int g_highFadeMs = 90;
     float g_highBeam = 0.0f;   // 0 = Abblendlicht, 1 = Fernlicht, weich überblendet
     double g_highTick = -1.0;  // AnimNowMs beim letzten Bild, < 0 = noch keins
     bool g_highLogged = false;
@@ -347,7 +347,7 @@ namespace
     int g_cineInCycle = 1;     // Cinematic als fünfte Ansicht der Kamerataste des Spiels (C)
     int g_cineKey = 0;         // eigene Taste zum Umschalten, 0 = keine
     int g_cineEngine = 1;      // Motor in Cinematic laut wie in der Wiederholung
-    float g_tvSoundDist = 6.0f; // TV-Kamera: Hörer höchstens so weit vom Auto (m), Pegel wie Verfolger; 0 = Original
+    float g_tvSoundDist = 4.0f; // TV-Kamera: Hörer höchstens so weit vom Auto (m), Pegel wie Verfolger; 0 = Original
     int g_sprayColour = -1;    // B29: RGB der Wasser-Gischt (WTSP), -1 = Original
     int g_action = 1;          // Verfolgerkameras reagieren auf die Fahrt
     int g_actionKey = 0;       // Taste: Action an/aus, 0 = keine
@@ -356,14 +356,14 @@ namespace
     float g_actLook = 7.0f;    // Blick in die Kurve, Grad bei voller Querbeschleunigung
     float g_actHeight = 0.25f; // Kamera höher als im Spiel, Meter
     float g_actBrake = 0.8f;   // Heranrücken beim Bremsen, Meter bei voller Verzögerung
-    float g_actBounce = 1.0f;  // Mitschwingen bei Sprüngen, Anteil (0 = aus)
-    float g_actFov = 0.20f;    // FOV-Zuwachs bei hoher Geschwindigkeit (Anteil)
+    float g_actBounce = 1.5f;  // Mitschwingen bei Sprüngen, Anteil (0 = aus)
+    float g_actFov = 0.25f;    // FOV-Zuwachs bei hoher Geschwindigkeit (Anteil)
     float g_actShake = 1.0f;   // Wackeln auf unebenem Grund, Anteil (0 = aus)
     float g_actRoll = 2.5f;    // Rollen zur Kurveninnenseite, Grad bei voller Querbeschleunigung
     float g_actOvershoot = 0.5f; // Schwung beim Einlenken und Nachschwingen (0 = ohne, 2 = stark)
     float g_actBuildUp = 1.2f; // Sekunden, bis der Kurven-Effekt beim Lenken aufgebaut ist
     float g_actSpeedBoost = 0.35f; // Kurven-Effekte bei hohem Tempo stärker (Anteil)
-    float g_cockpitFov = 85.0f; // Innenansichten: FOV in Grad (Spiel: 75), 0 = unverändert
+    float g_cockpitFov = 88.0f; // Innenansichten: FOV in Grad (Spiel: 75), 0 = unverändert
     float g_replayMinFov = 30.0f; // Außenansichten/Wiederholung: Mindest-FOV in Grad, 0 = aus
     DWORD g_fovLogTick = 0;
     float g_engineRoofBoost = 0.6f;    // Innenansicht: Motor lauter bei offenem Verdeck (Anteil)
@@ -396,14 +396,14 @@ namespace
     std::vector<std::string> g_trafficPoolNames; // leer = alle Verkehrsmodelle des Spiels
     std::vector<std::string> g_trafficTrackOnly;  // nur auf Strecken, die das Modell selbst eintragen (Schneepflug EAS4)
     int g_trafficCount[4] = { 0, 2, 5, 8 };       // Verkehrsautos je Menüstufe Kein/Leicht/Mittel/Schwer (Spiel: 0/2/5/7)
-    int g_trafficPorsches = 0;                    // Anteil Porsches im Verkehr in Prozent (0 = nur Verkehrsmodelle)
+    int g_trafficPorsches = 2;                    // Anteil Porsches im Verkehr in Prozent (0 = nur Verkehrsmodelle)
     int g_trafficOvertake = 0;                    // 1 = Verkehr überholt über die Gegenfahrbahn (Spiel), 0 = nie
     int g_trafficFollowGap = 6;                   // Mindestlücke zum Vordermann in m, Stoßstange zu Stoßstange (0 = Spiel)
     int g_trafficFollowTime = 10;                 // zusätzliche Zeitlücke in 1/10 s (10 = 1 s × eigenes Tempo)
     // Lacke des Verkehrs (12.8): Farbe 0xRRGGBB mit Gewicht; leer = Zufallsfarbe des Spiels
     std::vector<std::pair<std::uint32_t, int>> g_trafficColours;
     int g_trafficColourRandom = 10;               // Anteil in Prozent, der die Zufallsfarbe des Spiels behält
-    int g_trafficActive = 5;                      // höchstens gleichzeitig fahrende Verkehrsautos (Spiel: 5)
+    int g_trafficActive = 6;                      // höchstens gleichzeitig fahrende Verkehrsautos (Spiel: 5)
 
     // Mehr als 9 Autos (12.4, VERKEHR.md §6.6): Tabellen pro Auto liegen dann in eigenem Speicher.
     constexpr int kGameCars = 9;
@@ -632,7 +632,7 @@ namespace
     int g_forceCops = 0;
     // [Debug] StateLog: Menü- und Modusvariablen bei jeder Änderung ins Log (StartStateLog)
     int g_stateLog = 0;
-    float g_exhaustStart = 45.0f, g_exhaustFull = 200.0f, g_exhaustMin = 0.25f, g_exhaustMax = 1.0f;
+    float g_exhaustStart = 45.0f, g_exhaustFull = 200.0f, g_exhaustMin = 0.25f, g_exhaustMax = 1.8f;
     float g_exhaustBack = 0.9f, g_exhaustSide = 0.35f, g_exhaustHeight = -0.05f;
 
     void CheckConfig(const char * ini);
@@ -7511,6 +7511,8 @@ namespace
             }
             // Snd_UpdateCarEngine teilt den Motorpegel bei Typ 12 durch den Doppler-Faktor (bei 60 m/s rund ±1,5 dB,
             // kippt beim Vorbeifahren). Die Tonhöhe behält den Doppler, nur dieser Pegelzweig entfällt.
+            // Code: "jnz Teilung" (Argument [ebp+20], Typ 12), sonst "cmp word [0x627F3C], 0Bh; jnz weiter" (Kameratyp
+            // 11). Der Sprung nach 0x4AA415 überspringt die Teilung in beiden Fällen, also auch bei Kameratyp 11.
             static const unsigned char kDopOld[] = { 0x75, 0x0A };
             static const unsigned char kDopNew[] = { 0xEB, 0x15 };
             PatchBytes("Ton Doppler-Pegel", 0x4AA3FE, kDopOld, kDopNew, sizeof(kDopOld));

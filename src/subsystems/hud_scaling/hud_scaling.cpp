@@ -364,7 +364,7 @@ namespace nfs5
         if (m_ModeWriteHook == nullptr || m_ModeWriteAltHook == nullptr)
         {
             LOG_ERROR( "HUD scaling mode hooks failed, HUD scaling stays off" );
-            Uninstall();
+            RemoveScaling();
             return false;
         }
 
@@ -378,7 +378,8 @@ namespace nfs5
             if (!patch->Apply( "HudSize", read.m_Address, read.m_Signature, read.m_OperandOffset,
                 static_cast<std::uint32_t>(reinterpret_cast<std::uintptr_t>(target)) ))
             {
-                Uninstall();
+                LOG_ERROR( "HUD size read at {:08X} could not be patched, HUD scaling stays off", read.m_Address.Get() );
+                RemoveScaling();
                 return false;
             }
 
@@ -414,6 +415,11 @@ namespace nfs5
         m_DigitalSpeedPatch.Restore();
         m_DigitalRpmPatch.Restore();
         LoadingScreen::GetInstance().Uninstall();
+        RemoveScaling();
+    }
+
+    void HudScaling::RemoveScaling()
+    {
         m_TextBeginHook.reset();
         m_TextEndHook.reset();
 

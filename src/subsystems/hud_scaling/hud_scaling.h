@@ -107,6 +107,9 @@ namespace nfs5
             float y
         ) const;
 
+        // Takes back the HUD redirects only. Loading screen and gauge style are independent and stay.
+        void RemoveScaling();
+
     public:
 
         HudScaling( const HudScaling & ) = delete;

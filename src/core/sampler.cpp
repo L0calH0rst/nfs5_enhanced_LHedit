@@ -87,7 +87,7 @@ namespace nfs5
         for ( std::size_t i = 0; i < count; ++i )
         {
             const std::uint32_t value = stack[i];
-            if ( value < m_ExeBegin + 5 || value >= m_ExeEnd )
+            if ( value < m_ExeBegin + 6 || value >= m_ExeEnd )
             {
                 continue;
             }

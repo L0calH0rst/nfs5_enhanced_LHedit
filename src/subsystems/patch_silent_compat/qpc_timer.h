@@ -26,6 +26,9 @@ namespace nfs5
         TimingSettings m_Settings;
         std::atomic<bool> m_Running = false;
         std::atomic<DWORD> m_ThreadId = 0;
+        // Raised for every new timer thread. A thread that missed the exit wait of 'Stop' ends on its own
+        // and leaves the state of its successor alone.
+        std::atomic<std::uint32_t> m_Generation = 0;
         std::int64_t m_QpcFrequency = 1;
         int m_TickFrequency = 0;
         bool m_HighResolutionTimer = false;

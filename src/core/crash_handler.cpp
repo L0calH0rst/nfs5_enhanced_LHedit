@@ -124,7 +124,7 @@ namespace nfs5
 
         if (write_dump( ::GetCurrentProcess(), ::GetCurrentProcessId(), file.Get(), type, &exception, nullptr, nullptr ) != FALSE)
         {
-            LOG_ERROR( "Minidump written to 'nfs5_enhanced_crashdump.dmp'" );
+            LOG_ERROR( "Minidump written to '{}'", m_DumpPathUtf8 );
         }
     }
 
@@ -168,6 +168,12 @@ namespace nfs5
             return;
 
         m_DumpPath = dump_path;
+        const int size = ::WideCharToMultiByte( CP_UTF8, 0, dump_path.c_str(), static_cast<int>(dump_path.size()), nullptr, 0, nullptr, nullptr );
+        m_DumpPathUtf8.resize( size > 0 ? static_cast<std::size_t>(size) : 0 );
+        if (size > 0)
+        {
+            ::WideCharToMultiByte( CP_UTF8, 0, dump_path.c_str(), static_cast<int>(dump_path.size()), m_DumpPathUtf8.data(), size, nullptr, nullptr );
+        }
         m_GameFilter = ::SetUnhandledExceptionFilter( &Filter );
         m_FilterPatch.Apply( ::GetModuleHandleW( nullptr ), "KERNEL32.dll", "SetUnhandledExceptionFilter", reinterpret_cast<void *>(&SetFilterHook) );
         m_Installed = true;

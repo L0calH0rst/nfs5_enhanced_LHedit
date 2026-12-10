@@ -7,6 +7,24 @@ set_target_properties( lfsp PROPERTIES
     OUTPUT_NAME "lfsp"
 )
 
+# Built-in values: lfsp_defaults.h against config/lfsp.ini, the reads in the code and the start values of the
+# variables they set. Runs on every build of lfsp.asi and dx11z, a mismatch stops the build.
+find_package( Python3 COMPONENTS Interpreter )
+if ( Python3_Interpreter_FOUND )
+    add_custom_target( lfsp_check_defaults
+        COMMAND Python3::Interpreter "${CMAKE_CURRENT_SOURCE_DIR}/check_lfsp_defaults.py"
+        WORKING_DIRECTORY "${PROJECT_SOURCE_DIR}"
+        COMMENT "Checking lfsp.ini defaults"
+        VERBATIM
+    )
+    add_dependencies( lfsp lfsp_check_defaults )
+    if ( TARGET dx11z )
+        add_dependencies( dx11z lfsp_check_defaults )
+    endif()
+else()
+    message( WARNING "Python 3 not found: lfsp/check_lfsp_defaults.py does not run with the build" )
+endif()
+
 target_compile_definitions( lfsp PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX _CRT_SECURE_NO_WARNINGS )
 target_link_libraries( lfsp PRIVATE user32 winmm )
 

@@ -554,7 +554,7 @@ namespace nfs5
         if (!settings.m_Enabled)
         {
             LOG_INFO( "CarFixes disabled" );
-            return false;
+            return true;
         }
 
         if (m_Installed)

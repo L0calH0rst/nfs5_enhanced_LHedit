@@ -2,8 +2,9 @@
 // (Driver::ReadLfspConfig). Fehlt ein Schlüssel in der Datei, gilt dieser Wert; liegt ein Zahlenwert außerhalb von
 // min/max, meldet das Log das und lfsp_ini.h begrenzt ihn (dx11z an seiner Lesestelle). Wird mitkompiliert, ist
 // also im Release enthalten.
-// Pflege: Wert hier ändern, dann `python lfsp/check_lfsp_defaults.py` (prüft Tabelle gegen die "Default"-Angaben und
-// Werte in config/lfsp.ini und gegen die Werte an den Lesestellen im Code; läuft auch im Release-Workflow).
+// Pflege: Wert hier, in config/lfsp.ini ("Default"-Angabe und Wert), an der Lesestelle und beim Startwert der Variablen
+// gleich setzen. `python lfsp/check_lfsp_defaults.py` prüft das alles; läuft bei jedem Build von lfsp.asi und dx11z
+// (CMake-Ziel lfsp_check_defaults, bricht bei Abweichung ab) und im Release-Workflow.
 #pragma once
 
 #include <cstdlib>

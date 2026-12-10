@@ -155,7 +155,7 @@ namespace
     float g_carSnowMax = 0.5f;     // 0 = aus
     float g_carSnowTime = 180.0f;  // Sekunden bis zum Höchstwert
     float g_carSnowMelt = 240.0f;  // Sekunden vom Höchstwert bis 0 (bei Regen doppelt so schnell)
-    float g_carDrops = 0.6f;       // Dichte 0…1, 0 = aus
+    float g_carDrops = 0.7f;       // Dichte 0…1, 0 = aus
     float g_carWetTime = 15.0f;    // Sekunden bis ganz nass
     float g_carDryTime = 90.0f;    // Sekunden bis trocken
     float g_carSnow = 0.0f;
@@ -195,10 +195,10 @@ namespace
     float g_rainAmount = 0.8f;
     float g_snowAmount = 0.8f;
     int g_coverOn = 1;
-    float g_coverFade = 0.7f;    // Sekunden für ganz an/aus
+    float g_coverFade = 0.4f;    // Sekunden für ganz an/aus
     float g_coverMin = 0.3f;     // Fläche mindestens so hoch über der Kamera (m)
     float g_coverMax = 60.0f;    // … und höchstens so hoch
-    float g_coverAhead = 0.8f;   // Sekunden voraus (Einfahrt)
+    float g_coverAhead = 0.7f;   // Sekunden voraus (Einfahrt)
     int g_dropsOn = 1;
     float g_dropWind = 0.5f;     // Scheibenhöhen je Sekunde bei vollem Fahrtwind
     float g_dropSlide = 0.04f;   // Scheibenhöhen je Sekunde, große Tropfen im Stand (nur Regen)

@@ -14,6 +14,7 @@ namespace nfs5
 
         hook::IatPatch m_FilterPatch;
         std::wstring m_DumpPath;
+        std::string m_DumpPathUtf8; // for the log, converted at install (no allocation while crashing)
         LPTOP_LEVEL_EXCEPTION_FILTER m_GameFilter = nullptr;
         bool m_Installed = false;
 

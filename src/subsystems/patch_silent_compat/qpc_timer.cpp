@@ -151,6 +151,12 @@ namespace nfs5
 
     void QpcTimer::Run()
     {
+        const std::uint32_t generation = m_Generation.load( std::memory_order_acquire );
+        const auto current = [this, generation]
+        {
+            return m_Running.load( std::memory_order_acquire ) && m_Generation.load( std::memory_order_acquire ) == generation;
+        };
+
         m_ThreadId.store( ::GetCurrentThreadId(), std::memory_order_release );
 
         const std::int64_t frequency = m_QpcFrequency;
@@ -170,11 +176,11 @@ namespace nfs5
         std::int64_t resync_count = 0;
         bool first_tick = true;
 
-        while (m_Running.load( std::memory_order_acquire ))
+        while (current())
         {
             WaitUntil( schedule_start + MulDiv64( processed + 1, frequency, hz ) );
 
-            if (!m_Running.load( std::memory_order_acquire ))
+            if (!current())
                 break;
 
             const std::int64_t now = QpcNow();
@@ -237,8 +243,12 @@ namespace nfs5
             }
         }
 
-        m_ThreadId.store( 0, std::memory_order_release );
-        ::SetEvent( m_ExitedEvent.Get() );
+        // A newer thread already runs: its id and exit event are not ours.
+        if (m_Generation.load( std::memory_order_acquire ) == generation)
+        {
+            m_ThreadId.store( 0, std::memory_order_release );
+            ::SetEvent( m_ExitedEvent.Get() );
+        }
     }
 
 
@@ -316,6 +326,7 @@ namespace nfs5
         ::ResetEvent( self.m_ExitedEvent.Get() );
         ::ResetEvent( self.m_FirstTickEvent.Get() );
 
+        self.m_Generation.fetch_add( 1, std::memory_order_acq_rel );
         self.m_Running.store( true, std::memory_order_release );
 
         hook::Ref<std::int32_t>( game::var::TIMER_FREQUENCY ) = frequency;

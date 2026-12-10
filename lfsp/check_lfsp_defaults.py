@@ -6,9 +6,11 @@ Fehler (Rückgabe 1):
   - "Default"-Angabe der INI weicht vom Tabellenwert ab (soweit sie einem Schlüssel eindeutig zuzuordnen ist),
   - Wert in config/lfsp.ini liegt außerhalb min/max der Tabelle,
   - Wert an einer Lesestelle im Code weicht vom Tabellenwert ab (der Code nimmt zur Laufzeit den Tabellenwert,
-    die Lesestelle soll nicht etwas anderes behaupten).
+    die Lesestelle soll nicht etwas anderes behaupten),
+  - Startwert einer Variablen, die eine Lesestelle direkt belegt (`float g_x = 1.5f;` zu `g_x = readDamage("X", ...)`),
+    weicht vom Tabellenwert ab.
 Hinweise (Rückgabe 0): Schlüssel in der INI, die die Tabelle nicht kennt.
-Läuft im Release-Workflow vor dem Bauen.
+Läuft bei jedem Build von lfsp.asi und dx11z (CMake-Ziel lfsp_check_defaults) und im Release-Workflow.
 """
 import os
 import re
@@ -115,7 +117,45 @@ def code_sites():
                 for m in re.finditer(rx, line):
                     sec, key, d = fn(m)
                     if key != '\\x01':
-                        yield sec, key, unescape(d), f'{f}:{i}'
+                        # Variable, die die Lesestelle direkt belegt: "g_x = read(...);" (auch static_cast, + 0.5f)
+                        a = re.match(r'\s*(?:[\w:<>]+\s+)?([A-Za-z_]\w*)\s*=\s*(?:static_cast<\w+>\()?\s*$',
+                                     line[:m.start()])
+                        tail = line[m.end():]
+                        direct = a and re.match(r'[^;]*\)\s*(?:\+\s*0\.5f\s*\))?\s*;', tail) and \
+                            not re.search(r'\)\s*[-*/]|\)\s*\+(?!\s*0\.5f)', tail.split(';')[0])
+                        yield sec, key, unescape(d), f'{f}:{i}', a[1] if direct else None
+
+
+NUM = r'(-?(?:\d+\.?\d*|\.\d+))f?'
+
+
+def initializer_sites(sites):
+    """Startwerte von Variablen, die eine Lesestelle direkt belegt (`g_x = readDamage("Key", ...)`).
+
+    Die Variable hat neben der Lesestelle einen eigenen Startwert (`float g_x = 1.5f;`). Er gilt, solange die INI
+    noch nicht gelesen ist, und darf nicht etwas anderes behaupten als die Tabelle. Variablen, die mehrere Lesestellen
+    mit verschiedenen Schlüsseln belegen, oder deren Wert umgerechnet wird, werden übersprungen.
+    """
+    by_file = {}
+    for sec, key, d, where, var in sites:
+        if var:
+            f = where.rsplit(':', 1)[0]
+            by_file.setdefault(f, {}).setdefault(var, set()).add((sec, key, where))
+    for f, vars_ in by_file.items():
+        lines = open(os.path.join(ROOT, f), encoding='utf-8').read().splitlines()
+        for var, keys in vars_.items():
+            if len({(s.lower(), k.lower()) for s, k, _ in keys}) != 1:
+                continue
+            sec, key, read_at = next(iter(keys))
+            # Deklaration mit Typ davor, auch in Listen: "float g_a = 1.0f, g_b = 2.0f;"
+            rx = re.compile(r'(?:\b(?:float|double|int|unsigned|bool|DWORD|UINT|BYTE|auto)\b[^;=()]*?|,\s*)\b'
+                            + re.escape(var) + r'\s*=\s*' + NUM + r'\s*[,;]')
+            for i, line in enumerate(lines, 1):
+                if line.lstrip().startswith('//'):
+                    continue
+                m = rx.search(line)
+                if m:
+                    yield sec, key, m[1], f'{f}:{i}', read_at
 
 
 def main():
@@ -142,12 +182,18 @@ def main():
     for k, (sec, key, v) in values.items():
         if k not in table and sec.lower() != 'windows':
             notes.append(f'[{sec}] {key}: in der INI, aber nicht in der Tabelle')
-    for sec, key, d, where in code_sites():
+    sites = list(code_sites())
+    for sec, key, d, where, _ in sites:
         t = table.get((sec.lower(), key.lower()))
         if t is None:
             notes.append(f'{where}: [{sec}] {key} nicht in der Tabelle (Wert an der Lesestelle {d!r})')
         elif norm(d) != norm(t['value']):
             errors.append(f'{where}: [{sec}] {key} Lesestelle {d!r}, Tabelle {t["value"]!r}')
+    for sec, key, d, where, read_at in initializer_sites(sites):
+        t = table.get((sec.lower(), key.lower()))
+        if t is not None and not t['derived'] and norm(d) != norm(t['value']):
+            errors.append(f'{where}: [{sec}] {key} Startwert der Variablen {d!r}, Tabelle {t["value"]!r} '
+                          f'(gelesen in {read_at})')
     for n in notes:
         print('Hinweis:', n)
     for e in errors:
