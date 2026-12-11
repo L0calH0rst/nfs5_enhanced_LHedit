@@ -46,6 +46,8 @@ SamplerState g_Sampler0 : register( s0 );
 SamplerState g_Sampler1 : register( s1 );
 Texture2D g_HeadMap : register( t2 );
 SamplerState g_HeadSampler : register( s2 );
+// Soft particles (PLAN.md 11.14a): z of the scene, sample 0, single sampled (PackStencil), on particle draws only.
+Texture2D<float> g_SoftDepth : register( t3 );
 
 struct VertexIn
 {
@@ -502,6 +504,20 @@ float4 MainPS( PixelIn input ) : SV_Target
         current.rgb = snowNormal * 0.5 + 0.5;
     else if ( g_Weather.w > 0.5 )
         current.rgb = ( g_Weather.x > 0.0 ? lerp( 1.0, snowUp, saturate( g_Weather.z ) ) : 0.0 ).xxx;
+
+    // Soft particles (PLAN.md 11.14a, g_Extra.y = fade distance in mm): a sprite fades where it comes close to what lies
+    // behind it, instead of a hard line where it cuts the road or the car. View depth w from z = 1 - n / w: the near plane
+    // n = (1 - z) * w of this pixel of the sprite, the scene w = n / (1 - z) at the same pixel.
+    if ( g_Extra.y > 0 )
+    {
+        float sceneZ = g_SoftDepth.Load( int3( input.m_Position.xy, 0 ) );
+        float nearPlane = ( 1.0 - input.m_Depth ) * input.m_EyeDepth;
+        float sceneW = sceneZ < 1.0 ? nearPlane / max( 1.0 - sceneZ, 1e-7 ) : 1e9;
+        float soft = saturate( ( sceneW - input.m_EyeDepth ) / ( g_Extra.y * 0.001 ) );
+        current.a *= soft;
+        if ( g_Extra.z != 0 )
+            current.rgb *= soft; // additive sprites (source ONE): the colour is what adds up
+    }
 
     if ( g_Debug.x > 0 )
         current.rgb = lerp( current.rgb, float3( 1, 0, 1 ), 0.7 );
@@ -1181,6 +1197,8 @@ cbuffer CarReflectConstants : register( b0 )
     float4 g_EnvX; // B36 sky by direction: view -> world x, w 1 = t3 is the sky panorama
     float4 g_EnvY; // view -> world y (height)
     float4 g_EnvZ; // view -> world z
+    float4 g_CarFront; // xyz front of the car in view space (-z of the part), w snow on faces pointing forward ('[Weather] CarSnowFront')
+    float4 g_CarDrop; // 15.3k: x least radius of a drop in pixels ('[Weather] CarDropMinPixels', 0 = off), yzw unused
 };
 
 // Weather on the car: a hash per cell of the position in the space of the part (w3; stable on the car, not mirrored like
@@ -1235,6 +1253,23 @@ float DropLayer( float2 q, float aaCell, float density, float slide, float down,
     float lod = smoothstep( 1.0, 2.5, pixels );
     float aa = max( 1.0 / max( pixels, 1e-3 ), 0.02 );
     return ( 1.0 - smoothstep( 1.0 - aa, 1.0 + aa, length( rel ) ) ) * present * lod;
+}
+
+// Both layers of drops on one level of the grid (15.3k): small drops on q, large ones on a grid of twice the cell turned by
+// 37 degrees, so the two grids do not line up. m = the stronger, rel = its offset in radii along q.
+float DropPair( float2 q, float aaCell, float density, float slide, float down, float2 along, float stretch, float salt,
+                out float2 rel, out float m1, out float m2 )
+{
+    float2 rel1, rel2;
+    m1 = DropLayer( q, aaCell, density, slide, down, along, stretch, salt, rel1 );
+    const float2 turn = float2( 0.7986, 0.6018 );
+    float2 q2 = q * 0.5;
+    q2 = float2( q2.x * turn.x - q2.y * turn.y, q2.x * turn.y + q2.y * turn.x );
+    float2 along2 = float2( along.x * turn.x - along.y * turn.y, along.x * turn.y + along.y * turn.x );
+    m2 = DropLayer( q2, aaCell * 0.5, density * 0.3, slide, down, along2, stretch, salt + 41.7, rel2 );
+    rel2 = float2( rel2.x * turn.x + rel2.y * turn.y, -rel2.x * turn.y + rel2.y * turn.x );
+    rel = m2 > m1 ? rel2 : rel1;
+    return max( m1, m2 );
 }
 
 Texture2D g_Scene : register( t0 );
@@ -1470,22 +1505,35 @@ float4 MainPS( PixelIn input ) : SV_Target
         float front = saturate( dot( n, g_CarFlowView.xyz ) * 2.0 );
         float blown = saturate( ( speed - 36.0 ) / 15.0 ) * front;
         float density = g_CarWeather.z * lerp( 0.35, 1.0, upness ) * ( 1.0 - blown );
-        float2 rel1, rel2;
-        float m1 = DropLayer( dropQ, dropAa, density, slide, down, along, stretch, 0.0, rel1 );
-        // Large drops on a grid turned by 37 degrees, so the two grids do not line up.
-        const float2 turn = float2( 0.7986, 0.6018 );
-        float2 q2 = dropQ * 0.5;
-        q2 = float2( q2.x * turn.x - q2.y * turn.y, q2.x * turn.y + q2.y * turn.x );
-        float2 along2 = float2( along.x * turn.x - along.y * turn.y, along.x * turn.y + along.y * turn.x );
-        float m2 = DropLayer( q2, dropAa * 0.5, density * 0.3, slide, down, along2, stretch, 41.7, rel2 );
-        rel2 = float2( rel2.x * turn.x + rel2.y * turn.y, -rel2.x * turn.y + rel2.y * turn.x );
-        float m = max( m1, m2 );
+        // 15.3k minimum size on the screen ('[Weather] CarDropMinPixels', g_CarDrop.x, 0 = off): where the small drops
+        // (radius 0.11 ... 0.23 cells, about 0.17) would be under that many pixels, they lie on a coarser grid, each level
+        // twice the cell with the same chance per cell: from afar fewer, larger beads instead of none (the LOD of DropLayer
+        // hid everything under 1 px, so in the chase view only the wet gloss was left). Two neighbouring levels are blended,
+        // so nothing jumps; up close (level 0) the drops are as before. At most 4 levels (16 x the cell), see the period of
+        // the flow in the driver.
+        float level = g_CarDrop.x > 0.0 ? clamp( log2( g_CarDrop.x * dropAa / 0.17 ), 0.0, 4.0 ) : 0.0;
+        float levelI = min( floor( level ), 3.0 );
+        float levelF = level - levelI;
+        float cellScale = exp2( -levelI );
+        float2 rel, relB;
+        float m1, m2, m1B, m2B;
+        float m = DropPair( dropQ * cellScale, dropAa * cellScale, density, slide, down, along, stretch, levelI * 13.37,
+                            rel, m1, m2 );
+        if ( levelF > 0.0 )
+        {
+            float mB = DropPair( dropQ * cellScale * 0.5, dropAa * cellScale * 0.5, density, slide, down, along, stretch,
+                                 ( levelI + 1.0 ) * 13.37, relB, m1B, m2B );
+            if ( mB * levelF > m * ( 1.0 - levelF ) )
+                rel = relB;
+            m = lerp( m, mB, levelF );
+            m1 = lerp( m1, m1B, levelF );
+            m2 = lerp( m2, m2B, levelF );
+        }
         // Test view '[Weather] SnowDebug = 4': red small drops, green large drops, blue alpha of the reflection.
         if ( g_CarWeather3.y > 3.5 )
             return float4( m1, m2, a, 1.0 );
         if ( m > 0.0 )
         {
-            float2 rel = m2 > m1 ? rel2 : rel1;
             // Directions of +q in view space (cotangent frame from the screen derivatives), guarded against zero vectors.
             float3 cg = cross( dp1, dp2 );
             float3 ng = cg * rsqrt( max( dot( cg, cg ), 1e-30 ) );
@@ -1514,7 +1562,9 @@ float4 MainPS( PixelIn input ) : SV_Target
             float fb = 0.04 + 0.96 * pow( 1.0 - saturate( -dot( nb, v ) ), 5.0 );
             float3 lightRaw = has_up ? g_Up.xyz * g_CarWeather3.x - v * 0.6 : -v;
             float3 light = lightRaw * rsqrt( max( dot( lightRaw, lightRaw ), 1e-12 ) );
-            float glint = pow( saturate( dot( rb, light ) ), 200.0 ) * 2.0 * shine * g_CarWeather.y;
+            // 15.3k: on a bead of a few pixels (coarser grid) the glint of exponent 200 hit no pixel; there it is softer
+            // and larger, so the bead reads as clear water, not as a dirt speck.
+            float glint = pow( saturate( dot( rb, light ) ), lerp( 200.0, 24.0, saturate( level ) ) ) * 2.0 * shine * g_CarWeather.y;
             // As w6: the bead covers a little more of the paint with its brighter reflection (at most 2 %).
             float dark = lerp( 1.0, 0.98, m );
             float outA = 1.0 - ( 1.0 - a ) * dark;
@@ -1540,10 +1590,15 @@ float4 MainPS( PixelIn input ) : SV_Target
     // planes at once, so it does not jump at triangle edges (the main plane of a face does). The amount follows the
     // interpolated normal: much on top, gently less down the sides, none below. '[Weather] CarSnowSoft' = how even (1 =
     // even, smaller = more varied), '[Weather] CarSnowBright' = brightness; neutral grey-white, lit like the world.
-    if ( g_CarWeather.x > 0.0 && has_up )
+    // B42: no snow on glass (texels of the glass texture here; glass parts get no snow amount from the driver): a car
+    // window keeps clear, and a window face the game leaves out showed as a clear wedge next to white glass.
+    if ( g_CarWeather.x > 0.0 && has_up && !glass_pixel )
     {
         float upDot = dot( n, g_Up.xyz * g_CarWeather3.x );
         float slope = smoothstep( 0.15, 0.95, upDot );
+        // B43: snow driven onto the front (bumper, nose, lamps): faces pointing forward get it too, not only those pointing up.
+        float frontDot = dot( n, g_CarFront.xyz * g_CarWeather3.x );
+        slope = max( slope, smoothstep( 0.2, 0.85, frontDot ) * saturate( 1.0 + upDot * 2.0 ) * g_CarFront.w );
         if ( slope > 0.0 )
         {
             float fp = dropAa / max( g_CarWeather2.x, 1.0 ); // metres per pixel on the face
@@ -1663,6 +1718,8 @@ PrecipOut PrecipVS( uint vid : SV_VertexID, uint iid : SV_InstanceID )
     float widthTrue = g_CamVel.w * g_Viewport.x / ch.z;
     float width = max( widthTrue, g_Extra.y );
     float cover = saturate( widthTrue / g_Extra.y ); // thinner than the least width: fainter instead
+    if ( !snow )
+        cover = sqrt( cover ); // rain catches the light: far streaks stay visible (16.4c)
     float2 dir = axisLength > 1e-3 ? axis / axisLength : float2( 0.0, 1.0 );
     float2 perp = float2( -dir.y, dir.x );
 
@@ -1677,7 +1734,7 @@ PrecipOut PrecipVS( uint vid : SV_VertexID, uint iid : SV_InstanceID )
     float total = axisLength + width;
     o.m_Uv = float2( q.x * total, q.y * width * 0.5 );
     // A long streak spreads the same water over more pixels: fainter.
-    float energy = snow ? 1.0 : saturate( 3.0 * width / max( axisLength, width ) + 0.25 );
+    float energy = snow ? 1.0 : saturate( 2.0 * width / max( axisLength, width ) + 0.7 );
     o.m_Seg = float3( total, width * 0.5, g_Colour.a * fade * cover * energy * lerp( 0.6, 1.0, r2.z ) );
     return o;
 }
@@ -1690,7 +1747,7 @@ float4 PrecipPS( PrecipOut input ) : SV_Target
     float d = length( float2( dx, input.m_Uv.y ) ) / radius;
     float a = ( 1.0 - smoothstep( 0.25, 1.0, d ) ) * input.m_Seg.z;
     if ( g_Right.w < 1.5 )
-        a *= lerp( 1.0, 0.35, saturate( input.m_Uv.x / total ) ); // rain: the head is brightest
+        a *= lerp( 1.0, 0.6, saturate( input.m_Uv.x / total ) ); // rain: the head is brightest
     clip( a - 0.002 );
     return float4( g_Colour.rgb * ( 1.0 + g_Extra.x ), a );
 }

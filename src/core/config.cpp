@@ -294,7 +294,7 @@ namespace nfs5
         s.m_CarFixes.m_FixEngineSwaps = ReadBool( L"CarFixes", L"FixEngineSwaps", true );
         s.m_CarFixes.m_FixSpringLowering = ReadBool( L"CarFixes", L"FixSpringLowering", true );
         s.m_CarFixes.m_FixWetTireTable = ReadBool( L"CarFixes", L"FixWetTireTable", true );
-        s.m_CarFixes.m_DamageCullFix = std::clamp( ReadInt( L"CarFixes", L"DamageCullFix", 2 ), 0, 2 );
+        s.m_CarFixes.m_DamageCullFix = std::clamp( ReadInt( L"CarFixes", L"DamageCullFix", 2 ), 0, 3 );
         s.m_Audio.m_MirrorPanFix = ReadBool( L"Audio", L"MirrorPanFix", true );
     }
 

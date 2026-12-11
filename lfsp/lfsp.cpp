@@ -36,6 +36,7 @@ namespace lfsp_weather
     void Reload();
     void NoteFrontend();
     int RoofHint();
+    bool WeatherState(float * out8);
 }
 
 namespace lfsp_coverage
@@ -261,6 +262,8 @@ namespace
         std::vector< int > * feTable = nullptr; // Eintrag in g_feTables (Zeiger in std::map bleiben gültig)
         int year = -1;            // Baujahr aus carSpecs (0 = nicht lesbar), -1 = noch nicht gelesen (9.8)
         void * yearCar = nullptr; // Fahrzeug-Objekt, zu dem year gehört
+        std::vector< float > pipes; // Auspuff-Mündungen im Modellraum, je Rohr x, y, z (Teil 17, doc/AUSPUFF.md)
+        bool pipesRead = false;     // Schicht 1 ausgewertet (leer = Modell ohne Teil 17, dann [Damage]-Werte)
     };
 
     // Einträge werden nicht gelöscht: einen Hook auf den Abbau eines Modells gibt es nicht (Adresse nicht bekannt), und
@@ -347,7 +350,7 @@ namespace
     int g_cineInCycle = 1;     // Cinematic als fünfte Ansicht der Kamerataste des Spiels (C)
     int g_cineKey = 0;         // eigene Taste zum Umschalten, 0 = keine
     int g_cineEngine = 1;      // Motor in Cinematic laut wie in der Wiederholung
-    float g_tvSoundDist = 4.0f; // TV-Kamera: Hörer höchstens so weit vom Auto (m), Pegel wie Verfolger; 0 = Original
+    float g_tvSoundDist = 3.0f; // Streckenkameras: Hörer genau so weit vom Auto (m), gleicher Pegel; 0 = Original
     int g_sprayColour = -1;    // B29: RGB der Wasser-Gischt (WTSP), -1 = Original
     int g_action = 1;          // Verfolgerkameras reagieren auf die Fahrt
     int g_actionKey = 0;       // Taste: Action an/aus, 0 = keine
@@ -633,7 +636,13 @@ namespace
     // [Debug] StateLog: Menü- und Modusvariablen bei jeder Änderung ins Log (StartStateLog)
     int g_stateLog = 0;
     float g_exhaustStart = 45.0f, g_exhaustFull = 200.0f, g_exhaustMin = 0.25f, g_exhaustMax = 1.8f;
-    float g_exhaustBack = 0.9f, g_exhaustSide = 0.35f, g_exhaustHeight = -0.05f;
+    float g_exhaustBack = 0.9f, g_exhaustSide = 0.62f, g_exhaustHeight = -0.05f;
+    // Abgasdampf ohne Schaden: im Stand (Leerlauf), bei Regen und bei Schnee (kalte Luft)
+    float g_exhaustIdle = 0.12f, g_exhaustRain = 0.1f, g_exhaustSnow = 0.25f;
+    // Aussehen des Auspuffrauchs: Rohre, Strahl nach hinten, Steigen, Lebensdauer, Größe
+    int g_exhaustPipes = 2;
+    float g_exhaustSpeed = 1.0f, g_exhaustRise = 0.3f, g_exhaustLifetime = 1.5f;
+    float g_exhaustStartSize = 0.08f, g_exhaustEndSize = 0.3f;
 
     void CheckConfig(const char * ini);
 
@@ -752,7 +761,7 @@ namespace
         g_cineInCycle = IniInt("Camera", "CinematicInCycle", 1, ini);
         g_cineKey = ReadKey(ini, "CinematicKey", "", "Camera");
         g_cineEngine = IniInt("Camera", "CinematicEngineSound", 1, ini);
-        g_tvSoundDist = readFloat("TvSoundDistance", "4", 0.0f, 100.0f);
+        g_tvSoundDist = readFloat("TvSoundDistance", "3", 0.0f, 100.0f);
         {
             char text[32] = {};
             IniString("Weather", "SprayColour", "B4BCC4", text, sizeof(text), ini);
@@ -1010,11 +1019,22 @@ namespace
             g_exhaustMin = readDamage("ExhaustSmokeMin", "0.25", 0.0f, 4.0f);
             g_exhaustMax = readDamage("ExhaustSmokeMax", "1.8", 0.0f, 4.0f);
             g_exhaustBack = readDamage("ExhaustBack", "0.9", -3.0f, 3.0f);
-            g_exhaustSide = readDamage("ExhaustSide", "0.35", -1.5f, 1.5f);
+            g_exhaustSide = readDamage("ExhaustSide", "0.62", -1.5f, 1.5f);
             g_exhaustHeight = readDamage("ExhaustHeight", "-0.05", -1.0f, 1.0f);
+            g_exhaustIdle = readDamage("ExhaustIdle", "0.12", 0.0f, 4.0f);
+            g_exhaustRain = readDamage("ExhaustRain", "0.1", 0.0f, 4.0f);
+            g_exhaustSnow = readDamage("ExhaustSnow", "0.25", 0.0f, 4.0f);
+            g_exhaustPipes = static_cast<int>(readDamage("ExhaustPipes", "2", 1.0f, 2.0f) + 0.5f);
+            g_exhaustSpeed = readDamage("ExhaustSpeed", "1.0", 0.0f, 10.0f);
+            g_exhaustRise = readDamage("ExhaustRise", "0.3", 0.0f, 3.0f);
+            g_exhaustLifetime = readDamage("ExhaustLifetime", "1.5", 0.2f, 8.0f);
+            g_exhaustStartSize = readDamage("ExhaustStartSize", "0.08", 0.02f, 3.0f);
+            g_exhaustEndSize = readDamage("ExhaustEndSize", "0.3", 0.02f, 5.0f);
         }
-        Log("Schaden: Auspuffrauch %d ab %.0f, voll ab %.0f, Staerke %.2f..%.2f, Lage %.2f/%.2f/%.2f", g_exhaustSmoke,
-            g_exhaustStart, g_exhaustFull, g_exhaustMin, g_exhaustMax, g_exhaustBack, g_exhaustSide, g_exhaustHeight);
+        Log("Schaden: Auspuffrauch %d ab %.0f, voll ab %.0f, Staerke %.2f..%.2f, Lage %.2f/%.2f/%.2f, Dampf Stand %.2f "
+            "Regen %.2f Schnee %.2f, %d Rohr(e), %.1f m/s, Steigen %.2f m/s, %.1f s, Groesse %.2f..%.2f", g_exhaustSmoke, g_exhaustStart, g_exhaustFull, g_exhaustMin, g_exhaustMax,
+            g_exhaustBack, g_exhaustSide, g_exhaustHeight, g_exhaustIdle, g_exhaustRain, g_exhaustSnow, g_exhaustPipes,
+            g_exhaustSpeed, g_exhaustRise, g_exhaustLifetime, g_exhaustStartSize, g_exhaustEndSize);
         lfsp_smoke::Configure(ini, &Log, reload);
         Log("Konfig:Measure=%d WindowKey=0x%02X RoofKey=0x%02X RoofTime=%d RebuildMode=%d ApplyTo=%d, "
             "%u Fenster-Eintraege",
@@ -2958,6 +2978,66 @@ namespace
     }
 
     // ---- Detours ----
+    // Auspuff-Endrohre (doc/AUSPUFF.md §3, §6): Teil 17 der feinsten Schicht (Id 1), schon in der Variante des Styles.
+    // Punkte nach x sortiert, Gruppen bei Lücken über 0,12 m; je Gruppe x und y = Mitte, z = größtes z (Mündung hinten).
+    // Doppelrohre enger als 0,12 m (901/914/930) werden ein Rohr, ihr Rauch liegt ohnehin zusammen.
+    constexpr int kPartExhaust = 17;
+    void ReadPipes(void * layer, ModelState & st)
+    {
+        std::vector< std::pair< float, int > > order; // x, Index in pts
+        std::vector< float > pts;
+        auto * list = At<unsigned char *>(layer, 0xC);
+        const int count = At<int>(layer, 0x10);
+        const unsigned id = At<unsigned>(layer, 8);
+        for (int i = 0; list && i < count; ++i)
+        {
+            auto * atri = At<unsigned char *>(list + i * kLayerEntrySize, 0);
+            int part = -1;
+            int variant = -1;
+            if (!atri || !ReadPartBase(atri, part, variant) || part != kPartExhaust)
+            {
+                continue;
+            }
+            std::uint32_t n = 0;
+            const float * v = VertexData(atri, id, n);
+            for (std::uint32_t k = 0; v && k < n; ++k)
+            {
+                order.push_back({ v[k * 4], static_cast<int>(pts.size() / 3) });
+                pts.insert(pts.end(), { v[k * 4], v[k * 4 + 1], v[k * 4 + 2] });
+            }
+        }
+        st.pipes.clear();
+        st.pipesRead = true;
+        std::sort(order.begin(), order.end());
+        for (std::size_t i = 0; i < order.size();)
+        {
+            float lo[2] = { 1e9f, 1e9f }, hi[2] = { -1e9f, -1e9f }, zMax = -1e9f;
+            std::size_t j = i;
+            for (; j < order.size() && (j == i || order[j].first - order[j - 1].first <= 0.12f); ++j)
+            {
+                const float * q = &pts[static_cast<std::size_t>(order[j].second) * 3];
+                lo[0] = std::fmin(lo[0], q[0]);
+                hi[0] = std::fmax(hi[0], q[0]);
+                lo[1] = std::fmin(lo[1], q[1]);
+                hi[1] = std::fmax(hi[1], q[1]);
+                zMax = std::fmax(zMax, q[2]);
+            }
+            if (st.pipes.size() < 4 * 3)
+            {
+                st.pipes.insert(st.pipes.end(), { (lo[0] + hi[0]) * 0.5f, (lo[1] + hi[1]) * 0.5f, zMax });
+            }
+            i = j;
+        }
+        char text[160] = {};
+        int at = 0;
+        for (std::size_t k = 0; k + 2 < st.pipes.size() && at < 120; k += 3)
+        {
+            at += std::snprintf(text + at, sizeof(text) - at, " (%.2f %.2f %.2f)", st.pipes[k], st.pipes[k + 1], st.pipes[k + 2]);
+        }
+        Log("Auspuff: Modell '%s' %u Rohr(e)%s%s", st.name.c_str(), static_cast<unsigned>(st.pipes.size() / 3), text,
+            st.pipes.empty() ? " - kein Teil 17, Werte aus [Damage]" : "");
+    }
+
     void __fastcall HookBuildGeo(void * layer, void *, void * crp)
     {
         g_origBuildGeo(layer, crp);
@@ -3009,6 +3089,10 @@ namespace
             }
         }
         ScanAnimatedParts(layer, st.name);
+        if (At<unsigned>(layer, 8) == 1)
+        {
+            ReadPipes(layer, st);
+        }
         if (g_measure && At<unsigned>(layer, 8) == 1 && IsTarget(model, st))
         {
             LogLayerParts(model, layer, "Aufbau durch Spiel");
@@ -4137,9 +4221,11 @@ namespace
         }
         auto * table = reinterpret_cast<int *>(car + kCarPartTable);
         const int race41 = table[kPartStaticRoof];
-        if (race41 == 0)
+        // 0 und -1: kein starres Verdeck (Coupé, Targa). Bis 2026-12-10 nur 0: Coupés mit -1 (356b [style6], 356_1
+        // [style1], 944 [style6]) bekamen das Cabrio-Verdeck, das über der Heckscheibe lag (BUGS.md B42).
+        if (race41 <= 0)
         {
-            return; // kein starres Verdeck (Coupé, Targa)
+            return;
         }
         const int style = *reinterpret_cast<int *>(car + kCarStyle) + 1;
         const std::string key = st.name + "." + std::to_string(style);
@@ -6654,6 +6740,10 @@ namespace
     // zeichnet (vtable +4), FUN_0043f660 rechnet weiter (vtable +8) und leert die Menge. LFSP legt je Satz einen
     // zwölften Emitter mit dem System "VehicleExhaust" aus GameData/Render/particle.dat (Tag VEXH) an und hängt
     // ihn an dieselben drei Stellen. Motorschaden = FUN_004938a0(car), 0..300 (Leistung x (1 - Schaden / 300)).
+    // Dazu Abgasdampf ohne Schaden (Wunsch 2026-12-07): leicht im Stand (Leerlauf, ausgeblendet bis kIdleFade m/s),
+    // dauerhaft bei Regen, mehr bei Schnee (kalte Luft, das Wasser im Abgas kondensiert). Regen/Schnee 0..1 aus
+    // [Wet] (vor der Abdeckung), sonst aus dem Himmel des Spiels. Das System ist hellgrau (particle.ini color.0..2
+    // 0x30AAAAAA/0x648C8C8C/0x696969), passt also auch als Dampf. Die Stärken addieren sich zum Schadensrauch.
     constexpr std::uintptr_t kPartSetUpdate = 0x43EF80; // thiscall(set, char an), ret 4
     constexpr std::uintptr_t kPartSetDtor   = 0x43EF20; // thiscall(set, flags), ret 4
     constexpr std::uintptr_t kPartDrawAll   = 0x43F6E0;
@@ -6662,17 +6752,72 @@ namespace
     constexpr std::uintptr_t kGameNew       = 0x59EF90; // cdecl(size)
     constexpr std::uintptr_t kEngineDamage  = 0x4938A0; // cdecl(car) -> float
     constexpr std::uint32_t kExhaustTag     = 0x48584556; // VEXH
+    constexpr std::uintptr_t kSkyCurrentFn  = 0x45DD80; // Sky_GetCurrent, cdecl
+    constexpr std::uintptr_t kSkyRainFn     = 0x45D000; // thiscall(Himmel) -> Regen
+    constexpr std::uintptr_t kSkySnowFn     = 0x45CFD0; // thiscall(Himmel) -> Schnee
+    constexpr float kIdleFade = 2.0f;                   // m/s, ab hier kein Standdampf mehr (geschätzt)
+
+    // Dampf ohne Schaden aus Wetter und Stand (Stärke wie ExhaustSmokeMin/Max)
+    // cold = Kälte 0..1 für das Aussehen (Regen zählt halb, Schnee ganz).
+    float ExhaustSteam(const unsigned char * car, float * cold)
+    {
+        float rain = 0.0f;
+        float snow = 0.0f;
+        float state[8] = {};
+        if (lfsp_weather::WeatherState(state))
+        {
+            rain = state[0];
+            snow = state[1];
+        }
+        else if (void * sky = reinterpret_cast<void *(__cdecl *)()>(kSkyCurrentFn)())
+        {
+            rain = reinterpret_cast<float (__fastcall *)(void *)>(kSkyRainFn)(sky);
+            snow = reinterpret_cast<float (__fastcall *)(void *)>(kSkySnowFn)(sky);
+        }
+        rain = std::fmin(1.0f, std::fmax(0.0f, rain));
+        snow = std::fmin(1.0f, std::fmax(0.0f, snow));
+        const float * vel = reinterpret_cast<const float *>(car + kCarVel);
+        const float speed = std::sqrt(vel[0] * vel[0] + vel[2] * vel[2]);
+        const float stand = std::fmax(0.0f, 1.0f - speed / kIdleFade);
+        *cold = std::fmax(0.5f * rain, snow);
+        return g_exhaustIdle * stand + std::fmax(g_exhaustRain * rain, g_exhaustSnow * snow);
+    }
+
+    // Eigene Steuerung des Systems VehicleExhaust (Befund 2026-12-07, RGenericParticleSystem__Update 0x454C30,
+    // RParticle__Init 0x454860, Ctor 0x454250): Das System stößt laut Definition 10 Schritte aus und pausiert 10
+    // (Def +0x48/+0x4C), die Rate (Emitter +0x40 = Anzahl / Lebensdauer) gab bei Stärke 0,1 nur alle ~13 Schritte ein
+    // Teilchen, und es stieg mit 0,035 m je Schritt (32 je s) auf. Darum setzt LFSP die Definition (nur von diesem
+    // Rauch benutzt) und die Rate je Bild selbst. Teilchen: Lage ± Def +8/+0x10, Tempo = Achse y (Datensatz +0x1C)
+    // × (Def +0xC ± +0x18) + Achse x (+0x10) × ±Def +0x14 + Emitter +0x30 × ±Def +0x1C, je Schritt vy −= weight·0,005,
+    // vx/vz × airFriction (Def +0x20), Lebensdauer Def +0x44 Schritte, Größe Def +0x3C → +0x40.
+    constexpr float kExhaustDt = 1.0f / 32.0f;
+    // Menge: feste Teilchenrate, die Stärke wirkt auf die Deckkraft (Farben Def +0x6C…+0x78 liest
+    // RGenericParticleSystem__Draw 0x454430 beim Zeichnen, LFSP setzt sie vor jedem Rohr). Bis 11.11c wirkte die Stärke
+    // auf die Rate bei voller Deckkraft des Spiels: beim Rennstart (9 Autos, Dampf 0,22) eine dichte Wand.
+    constexpr float kExhaustRate = 0.35f;  // Teilchen je Schritt und Rohr (11 je s)
+    constexpr int kExhaustMaxParticles = 100; // je Rohr, mal Partikel-Detail / 256
+    constexpr float kExhaustDragTime = 0.4f;  // s, Abbremsen des Abgasstrahls (geschätzt)
+
+    struct ExhaustPipe
+    {
+        unsigned char * emitter = nullptr;
+        float strength = 0.0f; // Deckkraft-Faktor auf die Farben des Spiels (1 = wie particle.ini)
+        float look = 0.0f;     // 0 trocken/warm … 1 Schnee oder Motorschaden (ExhaustDefine)
+        float record[12] = {}; // +0 Lage, +0xC Boden-y, +0x10 Achse x, +0x1C Achse y, +0x28 Tag
+    };
 
     struct ExhaustEmitter
     {
-        unsigned char * emitter = nullptr;
-        float record[12] = {}; // +0 Lage, +0xC Boden-y, +0x10 Achse x, +0x1C Achse y, +0x28 Tag
-        bool live = false;     // in diesem Bild vom Spiel gefüllt
+        ExhaustPipe pipe[4];
+        bool live = false; // in diesem Bild vom Spiel gefüllt
     };
 
     std::map<void *, ExhaustEmitter> g_exhaust;
     bool g_exhaustBroken = false;
+    std::uint32_t g_exhaustColours[4] = {}; // Original-Farben der Definition VehicleExhaust (ARGB)
+    bool g_exhaustColoursSaved = false;
     float g_exhaustLogged = -100.0f;
+    float g_exhaustSteamLogged = -1.0f;
 
     using PartSetFn = void *(__fastcall *)(void *, void *, int);
     using VoidFn = void (*)();
@@ -6683,17 +6828,20 @@ namespace
 
     void DestroyExhaust(ExhaustEmitter & e)
     {
-        if (e.emitter)
+        for (ExhaustPipe & p : e.pipe)
         {
-            using DtorFn = void *(__fastcall *)(void *, void *, int);
-            reinterpret_cast<DtorFn>(**reinterpret_cast<void ***>(e.emitter))(e.emitter, nullptr, 1);
-            e.emitter = nullptr;
+            if (p.emitter)
+            {
+                using DtorFn = void *(__fastcall *)(void *, void *, int);
+                reinterpret_cast<DtorFn>(**reinterpret_cast<void ***>(p.emitter))(p.emitter, nullptr, 1);
+                p.emitter = nullptr;
+            }
         }
     }
 
     // Auspuff hinter der Mitte der Hinterachse: Räder car + 0x7F8 + i * 0xC4, vorwärts car + 0x37C (x, y, z),
-    // y = oben. Hinterräder = die zwei mit der kleinsten Lage entlang vorwärts.
-    void ExhaustPosition(const unsigned char * car, float * out)
+    // y = oben. Hinterräder = die zwei mit der kleinsten Lage entlang vorwärts. out = Mitte, side = rechts waagrecht.
+    void ExhaustPosition(const unsigned char * car, float * out, float * side)
     {
         const float * pos = reinterpret_cast<const float *>(car + 0x330);
         const float * fwd = reinterpret_cast<const float *>(car + 0x37C);
@@ -6726,7 +6874,9 @@ namespace
         // der beiden Hinterräder; welches davon minimal weiter hinten liegt, wechselt beim Lenken und Einfedern, und
         // der Rauch sprang dann um 2 x ExhaustSide auf die andere Seite.
         const float * right = reinterpret_cast<const float *>(car + kCarRight);
-        float side[3] = { right[0], 0.0f, right[2] };
+        side[0] = right[0];
+        side[1] = 0.0f;
+        side[2] = right[2];
         const float len = std::sqrt(side[0] * side[0] + side[2] * side[2]);
         if (len > 0.01f)
         {
@@ -6739,9 +6889,36 @@ namespace
         }
         for (int c = 0; c < 3; ++c)
         {
-            out[c] = (wheel[a][c] + wheel[b][c]) * 0.5f - fwd[c] * g_exhaustBack + side[c] * g_exhaustSide;
+            out[c] = (wheel[a][c] + wheel[b][c]) * 0.5f - fwd[c] * g_exhaustBack;
         }
         out[1] += g_exhaustHeight;
+    }
+
+    // Definition VehicleExhaust nach [Damage] setzen, je Rohr vor Takt und Zeichnen (die Definition teilen alle Rohre).
+    // look 0..1: trocken und warm (0) verdunstet der Dampf schnell und bleibt klein, Lebensdauer und Endgröße
+    // kDryShare von ExhaustLifetime/ExhaustEndSize; Kälte (Schnee) und Motorschaden (1) die vollen Werte.
+    // Grund (👤-Bild 2026-12-07, Rechnung): bei 2,5 s lagen je Rohr ~28 Teilchen fast übereinander (Strahl nach 0,6 m
+    // abgebremst); je 4 % Deckkraft ergaben zusammen rund 90 %.
+    constexpr float kDryShare = 0.5f;
+    void ExhaustDefine(unsigned char * def, float look)
+    {
+        const float share = kDryShare + (1.0f - kDryShare) * std::fmin(1.0f, std::fmax(0.0f, look));
+        const int life = std::max(4, static_cast<int>(g_exhaustLifetime * share / kExhaustDt + 0.5f));
+        *reinterpret_cast<float *>(def + 0x08) = 0.02f;  // Lage ± x
+        *reinterpret_cast<float *>(def + 0x10) = 0.02f;  // Lage ± z
+        *reinterpret_cast<float *>(def + 0x0C) = 1.0f;   // Tempo = Achse y (Strahl, im Datensatz)
+        *reinterpret_cast<float *>(def + 0x18) = 0.25f;  // ± 25 %
+        *reinterpret_cast<float *>(def + 0x14) = 0.08f * g_exhaustSpeed * kExhaustDt; // seitlich ± (👤 2026-12-10: Wolken schmaler, nah am Rohr)
+        *reinterpret_cast<float *>(def + 0x1C) = 0.04f * g_exhaustSpeed * kExhaustDt; // senkrecht ±
+        *reinterpret_cast<float *>(def + 0x20) = std::exp(-kExhaustDt / kExhaustDragTime);
+        *reinterpret_cast<float *>(def + 0x3C) = g_exhaustStartSize;
+        *reinterpret_cast<float *>(def + 0x40) = std::fmax(g_exhaustStartSize, g_exhaustEndSize * share);
+        *reinterpret_cast<int *>(def + 0x44) = life;
+        *reinterpret_cast<int *>(def + 0x4C) = 0; // keine Pause
+        // Steigen: am Ende der Lebensdauer ExhaustRise m/s nach oben, gleichmäßig beschleunigt
+        const float accel = g_exhaustRise * kExhaustDt / static_cast<float>(life); // m je Schritt²
+        *reinterpret_cast<float *>(def + 0x54) = -accel / 0.005f;
+        *reinterpret_cast<float *>(def + 0x58) = -0.3f * accel / 0.005f;
     }
 
     void * __fastcall HookPartSetUpdate(void * set, void *, int enable)
@@ -6758,7 +6935,9 @@ namespace
             return result;
         }
         const float damage = reinterpret_cast<float (__cdecl *)(void *)>(kEngineDamage)(car);
-        const bool smoke = (enable & 0xFF) != 0 && damage > g_exhaustStart;
+        float cold = 0.0f;
+        const float steam = ExhaustSteam(car, &cold);
+        const bool smoke = (enable & 0xFF) != 0 && (damage > g_exhaustStart || steam > 0.005f);
         auto it = g_exhaust.find(set);
         if (!smoke && it == g_exhaust.end())
         {
@@ -6766,55 +6945,149 @@ namespace
         }
         ExhaustEmitter & e = g_exhaust[set];
 
-        float where[3] = {};
-        ExhaustPosition(car, where);
-        e.record[0] = where[0];
-        e.record[1] = where[1];
-        e.record[2] = where[2];
-        e.record[3] = where[1] - 1.0f;
-        if (!e.emitter)
+        float center[3] = {};
+        float side[3] = {};
+        ExhaustPosition(car, center, side);
+        const float * fwd = reinterpret_cast<const float *>(car + kCarFwd);
+        float back[3] = { -fwd[0], 0.0f, -fwd[2] };
+        const float blen = std::sqrt(back[0] * back[0] + back[2] * back[2]);
+        if (blen > 0.01f)
         {
-            e.record[4] = 1.0f; // Achse x
-            e.record[8] = 1.0f; // Achse y (oben)
-            reinterpret_cast<std::uint32_t *>(e.record)[10] = kExhaustTag;
-            void * mem = reinterpret_cast<void *(__cdecl *)(unsigned)>(kGameNew)(0x58);
-            if (!mem)
-            {
-                g_exhaust.erase(set);
-                return result;
-            }
-            using CtorFn = void *(__fastcall *)(void *, void *, unsigned, void *, int);
-            reinterpret_cast<CtorFn>(kEmitterCtor)(mem, nullptr, 0, e.record, 1);
-            e.emitter = static_cast<unsigned char *>(mem);
-            // Fehlt das System, nimmt FUN_00454250 irgendeins; der Schlüssel steht 4 Byte vor der Definition.
-            const auto * def = *reinterpret_cast<unsigned char **>(e.emitter + 0x24);
-            if (*reinterpret_cast<const std::uint32_t *>(def - 4) != kExhaustTag)
-            {
-                Log("Auspuffrauch: System VehicleExhaust nicht geladen, aus");
-                DestroyExhaust(e);
-                g_exhaust.erase(set);
-                g_exhaustBroken = true;
-                return result;
-            }
-            Log("Auspuffrauch: Emitter fuer Auto %08X, Motorschaden %.0f", static_cast<unsigned>(reinterpret_cast<std::uintptr_t>(car)),
-                damage);
+            back[0] /= blen;
+            back[2] /= blen;
         }
-
+        // Rohre aus dem Modell (ReadPipes), sonst aus [Damage]. Modell → Welt (doc/AUSPUFF.md §4, R3DObject::Render
+        // 0x4432B0): Welt = Lage − oben·[car+0x3AC] − x·rechts + y·oben − z·vor (Modell: x + = links, z + = hinten).
+        float spot[4][3] = {};
+        int pipes = 0;
+        {
+            void * model = At<void *>(car, 0x74C);
+            const auto mit = model ? g_models.find(model) : g_models.end();
+            if (mit != g_models.end() && !mit->second.pipes.empty())
+            {
+                const auto & mp = mit->second.pipes;
+                const float * pos = reinterpret_cast<const float *>(car + 0x330);
+                const float * up = reinterpret_cast<const float *>(car + 0x370);
+                const float * right = reinterpret_cast<const float *>(car + kCarRight);
+                const float half = At<float>(car, 0x3AC);
+                for (std::size_t k = 0; k + 2 < mp.size() && pipes < 4; k += 3, ++pipes)
+                {
+                    for (int c = 0; c < 3; ++c)
+                    {
+                        spot[pipes][c] = pos[c] - up[c] * half - mp[k] * right[c] + mp[k + 1] * up[c] - mp[k + 2] * fwd[c];
+                    }
+                }
+            }
+            else
+            {
+                pipes = g_exhaustPipes;
+                for (int k = 0; k < pipes; ++k)
+                {
+                    // ein Rohr: ExhaustSide rechts (- = links), zwei Rohre: rechts und links gespiegelt
+                    const float s = k == 0 ? g_exhaustSide : -g_exhaustSide;
+                    for (int c = 0; c < 3; ++c)
+                    {
+                        spot[k][c] = center[c] + side[c] * s;
+                    }
+                }
+            }
+        }
         const float t = std::fmin(1.0f, std::fmax(0.0f, (damage - g_exhaustStart) / std::fmax(1.0f, g_exhaustFull - g_exhaustStart)));
-        const float dx = where[0] - *reinterpret_cast<float *>(0x627EA4);
-        const float dy = where[1] - *reinterpret_cast<float *>(0x627EA8);
-        const float dz = where[2] - *reinterpret_cast<float *>(0x627EAC);
-        e.emitter[0x2C] = smoke ? 1 : 0;
-        *reinterpret_cast<float *>(e.emitter + 0x44) = g_exhaustMin + (g_exhaustMax - g_exhaustMin) * t;
-        *reinterpret_cast<int *>(e.emitter + 0x08) = 100;
-        *reinterpret_cast<float *>(e.emitter + 0x10) = dx * dx + dy * dy + dz * dz;
+        const float hurt = damage > g_exhaustStart ? g_exhaustMin + (g_exhaustMax - g_exhaustMin) * t : 0.0f;
+        const float strength = hurt + steam;
+        const int detail = *reinterpret_cast<int *>(0x6197E0);
+        const float vBack = g_exhaustSpeed * kExhaustDt;
+        const float vUp = 0.05f * kExhaustDt; // kaum Auftrieb am Rohr, das Steigen kommt mit der Zeit
+
+        for (int k = 0; k < 4; ++k)
+        {
+            ExhaustPipe & p = e.pipe[k];
+            if (k >= pipes)
+            {
+                if (p.emitter)
+                {
+                    p.emitter[0x2C] = 0;
+                }
+                continue;
+            }
+            for (int c = 0; c < 3; ++c)
+            {
+                p.record[c] = spot[k][c];
+            }
+            p.record[3] = p.record[1] - 1.0f;
+            p.record[4] = side[0]; // Achse x: rechts (Streuung seitlich)
+            p.record[5] = 0.0f;
+            p.record[6] = side[2];
+            p.record[7] = back[0] * vBack; // Achse y: Tempo je Schritt (nach hinten, kaum nach oben)
+            p.record[8] = vUp;
+            p.record[9] = back[2] * vBack;
+            if (!p.emitter)
+            {
+                reinterpret_cast<std::uint32_t *>(p.record)[10] = kExhaustTag;
+                void * mem = reinterpret_cast<void *(__cdecl *)(unsigned)>(kGameNew)(0x58);
+                if (!mem)
+                {
+                    continue;
+                }
+                using CtorFn = void *(__fastcall *)(void *, void *, unsigned, void *, int);
+                reinterpret_cast<CtorFn>(kEmitterCtor)(mem, nullptr, 0, p.record, 1);
+                p.emitter = static_cast<unsigned char *>(mem);
+                // Fehlt das System, nimmt FUN_00454250 irgendeins; der Schlüssel steht 4 Byte vor der Definition.
+                const auto * def = *reinterpret_cast<unsigned char **>(p.emitter + 0x24);
+                if (*reinterpret_cast<const std::uint32_t *>(def - 4) != kExhaustTag)
+                {
+                    Log("Auspuffrauch: System VehicleExhaust nicht geladen, aus");
+                    DestroyExhaust(e);
+                    g_exhaust.erase(set);
+                    g_exhaustBroken = true;
+                    return result;
+                }
+                if (k == 0)
+                {
+                    Log("Auspuffrauch: Emitter fuer Auto %08X, Motorschaden %.0f, Dampf %.2f",
+                        static_cast<unsigned>(reinterpret_cast<std::uintptr_t>(car)), damage, steam);
+                }
+            }
+            auto * def = *reinterpret_cast<unsigned char **>(p.emitter + 0x24);
+            if (!g_exhaustColoursSaved)
+            {
+                std::memcpy(g_exhaustColours, def + 0x6C, sizeof(g_exhaustColours));
+                g_exhaustColoursSaved = true;
+            }
+            p.strength = strength;
+            p.look = damage > g_exhaustStart ? 1.0f : cold;
+            ExhaustDefine(def, p.look);
+            const float dx = p.record[0] - *reinterpret_cast<float *>(0x627EA4);
+            const float dy = p.record[1] - *reinterpret_cast<float *>(0x627EA8);
+            const float dz = p.record[2] - *reinterpret_cast<float *>(0x627EAC);
+            p.emitter[0x2C] = smoke ? 1 : 0;
+            *reinterpret_cast<float *>(p.emitter + 0x30) = 0.0f; // senkrechte Streuung
+            *reinterpret_cast<float *>(p.emitter + 0x34) = 1.0f;
+            *reinterpret_cast<float *>(p.emitter + 0x38) = 0.0f;
+            *reinterpret_cast<float *>(p.emitter + 0x40) = kExhaustRate;
+            *reinterpret_cast<float *>(p.emitter + 0x44) = 1.0f;
+            *reinterpret_cast<int *>(p.emitter + 0x54) = std::max(1, kExhaustMaxParticles * detail / 256);
+            *reinterpret_cast<int *>(p.emitter + 0x08) = 100;
+            *reinterpret_cast<float *>(p.emitter + 0x10) = dx * dx + dy * dy + dz * dz;
+        }
         e.live = true;
 
-        if (car == *reinterpret_cast<unsigned char **>(CarAddr(0x5E8B34)) && std::fabs(damage - g_exhaustLogged) >= 10.0f)
+        if (car == *reinterpret_cast<unsigned char **>(CarAddr(0x5E8B34)) &&
+            (std::fabs(damage - g_exhaustLogged) >= 10.0f || std::fabs(steam - g_exhaustSteamLogged) >= 0.05f))
         {
             g_exhaustLogged = damage;
-            Log("Auspuffrauch: Spieler Motorschaden %.0f, Rauch %s %.2f", damage, smoke ? "an" : "aus",
-                *reinterpret_cast<float *>(e.emitter + 0x44));
+            g_exhaustSteamLogged = steam;
+            // Lage von Rohr 1 und der alten festen Stelle im Auto: rechts, oben, vor gegen car+0x330 (Prüfung 11.11e)
+            const float * pos = reinterpret_cast<const float *>(car + 0x330);
+            const float * up = reinterpret_cast<const float *>(car + 0x370);
+            const float * right = reinterpret_cast<const float *>(car + kCarRight);
+            auto local = [&](const float * w, int axis) {
+                const float * a = axis == 0 ? right : (axis == 1 ? up : fwd);
+                return (w[0] - pos[0]) * a[0] + (w[1] - pos[1]) * a[1] + (w[2] - pos[2]) * a[2];
+            };
+            Log("Auspuffrauch: Spieler Motorschaden %.0f, Dampf %.2f, Rauch %s %.2f, %d Rohr(e); Rohr 1 rechts %.2f oben %.2f vor %.2f, "
+                "alte Stelle Mitte oben %.2f vor %.2f, halbe Hoehe %.2f", damage, steam, smoke ? "an" : "aus", strength, pipes,
+                local(spot[0], 0), local(spot[0], 1), local(spot[0], 2), local(center, 1), local(center, 2), At<float>(car, 0x3AC));
         }
         return result;
     }
@@ -6835,10 +7108,30 @@ namespace
     {
         for (auto & entry : g_exhaust)
         {
-            if (entry.second.live && entry.second.emitter)
+            if (!entry.second.live)
             {
-                auto ** vtbl = *reinterpret_cast<void ***>(entry.second.emitter);
-                reinterpret_cast<void (__fastcall *)(void *)>(vtbl[slot])(entry.second.emitter);
+                continue;
+            }
+            for (ExhaustPipe & p : entry.second.pipe)
+            {
+                if (p.emitter)
+                {
+                    ExhaustDefine(*reinterpret_cast<unsigned char **>(p.emitter + 0x24), p.look);
+                    if (slot == 1 && g_exhaustColoursSaved)
+                    {
+                        // Deckkraft dieses Rohrs: Alpha der Spielfarben × Stärke
+                        auto * def = *reinterpret_cast<unsigned char **>(p.emitter + 0x24);
+                        for (int i = 0; i < 4; ++i)
+                        {
+                            const std::uint32_t c = g_exhaustColours[i];
+                            const float a = static_cast<float>(c >> 24) * p.strength;
+                            const std::uint32_t ai = static_cast<std::uint32_t>(std::fmin(255.0f, std::fmax(0.0f, a)) + 0.5f);
+                            *reinterpret_cast<std::uint32_t *>(def + 0x6C + 4 * i) = (ai << 24) | (c & 0x00FFFFFFu);
+                        }
+                    }
+                    auto ** vtbl = *reinterpret_cast<void ***>(p.emitter);
+                    reinterpret_cast<void (__fastcall *)(void *)>(vtbl[slot])(p.emitter);
+                }
             }
         }
     }

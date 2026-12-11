@@ -617,7 +617,7 @@ namespace dx11z
         m_Device->CreateBuffer( &desc, nullptr, m_ClearConstants.Put() );
         desc.ByteWidth = 368; // MirrorConstants of the scene shader, also the constants of the reflection composite (9.14b: 368)
         m_Device->CreateBuffer( &desc, nullptr, m_MirrorConstants.Put() );
-        desc.ByteWidth = 432; // CarReflectConstants (15.3: + weather on the car, w5: + flow of the drops, 9.15b: + highlight, clearcoat, B36: + sky by direction)
+        desc.ByteWidth = 464; // CarReflectConstants (B43: + front of the car, 15.3: + weather on the car, w5: + flow of the drops, 9.15b: + highlight, clearcoat, B36: + sky by direction, 15.3k: + least drop size)
         m_Device->CreateBuffer( &desc, nullptr, m_CarReflConstants.Put() );
         desc.ByteWidth = 1296; // AoConstants (shaders::AO; 9zd: + method, apply, fog, last camera, fog table)
         m_Device->CreateBuffer( &desc, nullptr, m_AoConstants.Put() );
@@ -1708,9 +1708,14 @@ namespace dx11z
             ::GetPrivateProfileStringA( "Dx11", "DepthBiasCap", "0", value, sizeof( value ), ini.c_str() );
             m_ConfigDepthBiasCap = std::clamp( static_cast<float>(std::atof( value )), 0.0f, 0.1f );
             Log( "Config CarDepthBias %.2f m, DepthBiasCap %.4f", m_ConfigCarDepthBias, m_ConfigDepthBiasCap );
+            m_ConfigCarGlassLast = ::GetPrivateProfileIntA( "Dx11", "CarGlassLast", 1, ini.c_str() ) != 0;
+            Log( "Config CarGlassLast %d (B42)", m_ConfigCarGlassLast ? 1 : 0 );
             m_ConfigDepthBiasMeasure = ::GetPrivateProfileIntA( "Dx11", "DepthBiasMeasure", 0, ini.c_str() ) != 0;
             if (m_ConfigDepthBiasMeasure)
                 Log( "Config DepthBiasMeasure 1" );
+            m_ConfigLampGlowMeasure = ::GetPrivateProfileIntA( "Dx11", "LampGlowMeasure", 0, ini.c_str() ) != 0;
+            if (m_ConfigLampGlowMeasure)
+                Log( "Config LampGlowMeasure 1 (B41a)" );
         }
         m_ConfigSkyEdgeFill = std::clamp( static_cast<int>(::GetPrivateProfileIntA( "Dx11", "SkyEdgeFill", 1, ini.c_str() )), 0, 1 );
         m_ConfigSkyEdgeBlend = static_cast<float>(std::clamp( static_cast<int>(::GetPrivateProfileIntA( "Dx11", "SkyEdgeBlend", 12, ini.c_str() )), 0, 64 ));
@@ -1843,6 +1848,9 @@ namespace dx11z
             char shine[32] = {};
             ini_string( "Weather", "CarDropShine", "1.6", shine, sizeof( shine ), lights_ini.c_str() );
             m_ConfigCarDropShine = std::clamp( static_cast<float>(std::atof( shine )), 0.0f, 5.0f );
+            char least[32] = {};
+            ini_string( "Weather", "CarDropMinPixels", "3", least, sizeof( least ), lights_ini.c_str() );
+            m_ConfigCarDropMinPixels = std::clamp( static_cast<float>(std::atof( least )), 0.0f, 10.0f );
             {
                 char value[32] = {};
                 m_ConfigPrecip = ini_int( "Weather", "Precip", 1, lights_ini.c_str() );
@@ -1861,6 +1869,9 @@ namespace dx11z
             char snow_bright[32] = {};
             ini_string( "Weather", "CarSnowBright", "0.5", snow_bright, sizeof( snow_bright ), lights_ini.c_str() );
             m_ConfigCarSnowBright = std::clamp( static_cast<float>(std::atof( snow_bright )), 0.0f, 2.0f );
+            char snow_front[32] = {};
+            ini_string( "Weather", "CarSnowFront", "0.8", snow_front, sizeof( snow_front ), lights_ini.c_str() );
+            m_ConfigCarSnowFront = std::clamp( static_cast<float>(std::atof( snow_front )), 0.0f, 1.0f );
             Log( "Weather fx (dx11z weather w1: storm, lightning, snow white): SnowWhite %s, track draw hook %s", snow,
                 m_ConfigSnowWhite ? "wanted" : "not needed" );
         }
@@ -2163,6 +2174,12 @@ namespace dx11z
                     m_ConfigAoMethod, m_ConfigAoThickness, m_ConfigAoDepthMips, m_ConfigAoTemporal, m_ConfigAoTemporalBlend, m_ConfigAoMultiBounce,
                     m_ConfigAoFogFade );
             }
+            {
+                char soft[32] = {};
+                ini_string( "Particles", "SoftDistance", "0.2", soft, sizeof( soft ), lights_ini.c_str() );
+                m_ConfigSoftDistance = std::clamp( static_cast<float>(std::atof( soft )), 0.0f, 5.0f );
+                Log( "Config particles: SoftDistance %.2f m%s", m_ConfigSoftDistance, m_ConfigSoftDistance > 0.0f ? "" : " (soft particles off)" );
+            }
             // The game's light decal (Y2T1, Y2T2, doc/LICHT.md 12) is blended over the body with the same state as glass.
             const std::string skip = car_value( "SkipTextures", "4A522215,984E4128" );
             m_ConfigCarReflSkip.clear();
@@ -2214,13 +2231,14 @@ namespace dx11z
                 m_ConfigCarReflDebug, skip.c_str(), matte.c_str() );
             Log( "Config car reflections: SourceScale %.1f, BlurChain %d", m_ConfigCarReflSourceScale, m_ConfigCarReflBlurChain );
             // The part draw hook also serves 'CarDepthBias' (B39), with or without reflections.
-            if ((m_ConfigCarRefl > 0 || m_ConfigCarDepthBias > 0.0f) && !reload)
+            if ((m_ConfigCarRefl > 0 || m_ConfigCarDepthBias > 0.0f || m_ConfigCarGlassLast) && !reload)
                 InstallCarReflHook();
         }
         if (!reload)
         {
             InstallPrecipHooks();
             InstallLampGlowHooks();
+            InstallParticleHook();
         }
 
         // Distance probe key, names as for all LFSP keys (lfsp/lfsp_keys.h: a letter, F1..F24, INSERT, HOME, PAGEUP,
@@ -2534,6 +2552,11 @@ namespace dx11z
         m_MovieWidth = 0;
         m_MovieHeight = 0;
         m_ClearVs.Reset();
+        m_GlowPending.clear();
+        m_GlowQueryFree.clear();
+        m_GlowTestDepth.Reset();
+        m_GlowProbes.clear();
+        m_GlowCurrent = -1;
         m_ClearPs.Reset();
         m_MirrorVs.Reset();
         m_MirrorPs.Reset();
@@ -2793,11 +2816,16 @@ namespace dx11z
         // ambient occlusion here, as at the queue end in NoteQueueList.
         if (m_QueueList > 0)
         {
+            TestLampGlows();
             DrawReflections();
             if (m_ConfigAo && m_ReflViewIsMain)
                 DrawAmbientOcclusion();
             m_QueueList = 0;
         }
+        LogLampGlows();
+        // Glows not tested in this frame belong to its depth, not the next one.
+        m_GlowProbes.clear();
+        m_GlowCurrent = -1;
         m_ReflUsed = 0;
         m_ReflSkyCount = 0;
         m_ReflSkyPhase = true;
@@ -4926,6 +4954,8 @@ namespace dx11z
         TlVertex vertex = {};
         std::memcpy( &vertex, source, VertexStride() );
         float bias = m_DepthBias;
+        if (m_LampGlowDraw && m_GlowCurrent >= 0)
+            NoteLampGlowVertex( vertex );
 
         // B39: z = 1 - n / w, so a fixed bias in z moves a part by bias * w² / n metres: a few mm up close, half a metre and more
         // at 30 m, and the steering wheel comes through roof and glass. Beyond 'CarDepthBias' metres the shift stays the same
@@ -5954,6 +5984,19 @@ namespace dx11z
             }
         }
 
+        // Soft particles (PLAN.md 11.14a): draws of RGenericParticleSystem::Draw (m_ParticleDraw) fade towards what lies
+        // behind them; the depth is packed once per frame and view (PackStencil) before the first of them.
+        constants.m_Extra[1] = 0;
+        constants.m_Extra[2] = 0;
+        m_SoftThisDraw = false;
+        if (m_ParticleDraw && m_ConfigSoftDistance > 0.0f && !m_BackPass && m_EdgePass == 0 && !m_ShorePass && EnsureSoftDepth())
+        {
+            constants.m_Extra[1] = std::max( 1, static_cast<int>(m_ConfigSoftDistance * 1000.0f + 0.5f) );
+            constants.m_Extra[2] = render[rs::SRCBLEND] == 2 ? 1 : 0;
+            m_SoftThisDraw = true;
+            ++m_SoftDraws;
+        }
+
         UploadDrawConstants( &constants, sizeof( constants ) );
 
         // Water reflections (B15): the mirrored copy draws without headlight model and without edge split.
@@ -5961,6 +6004,8 @@ namespace dx11z
         {
             DrawConstants kept = constants;
             kept.m_Head[0] = 0.0f;
+            kept.m_Extra[1] = 0; // no soft particles: the packed depth is of the frame, not of the reflection
+            kept.m_Extra[2] = 0;
             kept.m_Debug[1] = 0.0f;
             const auto * bytes = reinterpret_cast<const std::uint8_t *>(&kept);
             m_ReflConstants.assign( bytes, bytes + sizeof( kept ) );
@@ -6236,6 +6281,41 @@ namespace dx11z
         ID3D11SamplerState * head_sampler = m_HeadSampler.Get();
         m_Context->PSSetShaderResources( 2, 1, &head_view );
         m_Context->PSSetSamplers( 2, 1, &head_sampler );
+
+        // Soft particles: the packed depth at t3, only while a particle draw reads it (PackStencil writes the target).
+        ID3D11ShaderResourceView * soft_view = m_SoftThisDraw ? m_ReflMaskDepthSrv.Get() : nullptr;
+        m_Context->PSSetShaderResources( 3, 1, &soft_view );
+    }
+
+    // Depth for the soft particles: sample 0 of the depth buffer as z (R32F), packed by PackStencil once per frame and
+    // view (the rear view mirror draws its own scene into its rectangle afterwards).
+    bool Driver::EnsureSoftDepth()
+    {
+        if (m_SoftPackFlip == m_FlipCount && m_SoftPackClip.left == m_Clip.left && m_SoftPackClip.top == m_Clip.top &&
+            m_SoftPackClip.right == m_Clip.right && m_SoftPackClip.bottom == m_Clip.bottom)
+            return m_SoftPackOk;
+
+        ID3D11ShaderResourceView * none = nullptr;
+        m_Context->PSSetShaderResources( 3, 1, &none );
+        m_Context->IASetPrimitiveTopology( D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST );
+        m_SoftPackOk = PackStencil() && m_ReflMaskDepthSrv;
+        m_SoftPackFlip = m_FlipCount;
+        m_SoftPackClip = m_Clip;
+        ++m_SoftPacks;
+        if (m_SoftPacks == 1)
+            Log( "Soft particles (11.14a): depth %s, fade over %.2f m", m_SoftPackOk ? "packed" : "NOT packed, off", m_ConfigSoftDistance );
+        return m_SoftPackOk;
+    }
+
+    void Driver::OnParticleDraw(
+        bool begin
+    )
+    {
+        // Batched draws of before (and of the particles themselves at the end) go out with their own mark.
+        Flush();
+        m_ParticleDraw = begin;
+        if (!begin)
+            ++m_ParticleSystems;
     }
 
 
@@ -6545,6 +6625,10 @@ namespace dx11z
             m_BatchIndices.clear();
             return;
         }
+
+        // B42: glass of a car waits for the end of the car.
+        if (CarGlassKeep())
+            return;
 
         if (m_BatchPrimitive == Primitive::LINES)
             WidenLines();
@@ -7063,6 +7147,11 @@ namespace dx11z
         constexpr std::uintptr_t LAMP_GLOW_DRAW = 0x0043CDD0;
         constexpr std::uintptr_t LAMP_GLOW_CALLS[] = { 0x0043DA77, 0x0043DD62 };
 
+        // B41a: registers of the caller at the call, kept by LampGlowThunk. ebx is the R3DCarLOD (model at +4), ebp the lamp
+        // entry at both calls; 'lamp' is that entry at 0x43DA77 but a copy on the stack for the mirrored half at 0x43DD62.
+        std::uint32_t g_LampGlowEbx = 0;
+        std::uint32_t g_LampGlowEbp = 0;
+
         void __cdecl LampGlowHook(
             float * lamp,
             float x,
@@ -7072,8 +7161,27 @@ namespace dx11z
         {
             Driver & driver = Driver::GetInstance();
             driver.SetLampGlowDraw( true );
+            if (driver.LampGlowMeasureOn())
+            {
+                // Reached by a jump from the thunk: the return address is the one of the game's call.
+                const auto site = static_cast<std::uint32_t>(reinterpret_cast<std::uintptr_t>(_ReturnAddress()) - 5);
+                driver.BeginLampGlow( g_LampGlowEbx, g_LampGlowEbp, site, lamp, strength );
+            }
             reinterpret_cast<void( __cdecl * )(float *, float, void *, float)>(LAMP_GLOW_DRAW)(lamp, x, matrix, strength);
+            driver.EndLampGlow();
             driver.SetLampGlowDraw( false );
+        }
+
+        const void * g_LampGlowHookAddress = reinterpret_cast<const void *>(&LampGlowHook);
+
+        __declspec(naked) void LampGlowThunk()
+        {
+            __asm
+            {
+                mov g_LampGlowEbx, ebx
+                mov g_LampGlowEbp, ebp
+                jmp dword ptr [g_LampGlowHookAddress]
+            }
         }
 
         // File_CrpGetEntry 0x59F220, thiscall (list entry of the part, id), called by R3DCarLOD::Draw at 0x43C8F8 once
@@ -7130,6 +7238,25 @@ namespace dx11z
             *entry = reinterpret_cast<std::uintptr_t>(hook);
             ::VirtualProtect( entry, sizeof( *entry ), old, &old );
             return true;
+        }
+
+        // Soft particles (PLAN.md 11.14a): RGenericParticleSystem::Draw 0x454430, slot 1 of its table 0x5B3DF8
+        // (RGenericParticleSystem__Update 0x454C30 is slot 2). All particle systems of the game draw through it, the world's
+        // and the cars' (smoke, dirt, sparks, spray) and LFSP's own emitters.
+        constexpr std::uintptr_t PARTICLE_DRAW_SLOT = 0x005B3DFC;
+        constexpr std::uintptr_t PARTICLE_DRAW = 0x00454430;
+
+        using ParticleDrawFn = std::uint32_t( __fastcall * )(void *);
+
+        std::uint32_t __fastcall ParticleDrawHook(
+            void * system
+        )
+        {
+            Driver & driver = Driver::GetInstance();
+            driver.OnParticleDraw( true );
+            const std::uint32_t result = reinterpret_cast<ParticleDrawFn>(PARTICLE_DRAW)(system);
+            driver.OnParticleDraw( false );
+            return result;
         }
 
 
@@ -7314,8 +7441,343 @@ namespace dx11z
             return;
         int marked = 0;
         for (const std::uintptr_t site : LAMP_GLOW_CALLS)
-            marked += PatchCall( site, LAMP_GLOW_DRAW, reinterpret_cast<const void *>(&LampGlowHook) ) ? 1 : 0;
+            marked += PatchCall( site, LAMP_GLOW_DRAW, reinterpret_cast<const void *>(&LampGlowThunk) ) ? 1 : 0;
         Log( "Lamp glow draws marked at %d of 2 calls (B39, left out of DepthBiasCap)", marked );
+    }
+
+    void Driver::BeginLampGlow(
+        std::uint32_t lod,
+        std::uint32_t entry,
+        std::uint32_t site,
+        const float * lamp,
+        float strength
+    )
+    {
+        ++m_GlowWindowGlows;
+        m_GlowCurrent = -1;
+        if (m_GlowProbes.size() >= 1024)
+            return;
+
+        LampGlowProbe probe;
+        probe.m_Site = site;
+        probe.m_Entry = entry;
+        probe.m_Mirror = site == LAMP_GLOW_CALLS[1];
+        SafeCopy( reinterpret_cast<const void *>(lod + 4), &probe.m_Model, 4 );
+        probe.m_Key = (static_cast<std::uint64_t>(probe.m_Model) << 32) | (entry | (probe.m_Mirror ? 1u : 0u));
+        probe.m_Strength = strength;
+
+        // Lamp data (LICHT.md 9.6): position +0, head +0x44 (lamp number at +0xC), flags +0x48, glow type +0x4C,
+        // number of the mirrored half +0x4E. Read from the entry (ebp; the game copies 0x50 bytes of it for the mirrored
+        // half, 0x43DAD6); the mirrored half has x of the position negated.
+        std::uint8_t data[0x50] = {};
+        const void * source = entry != 0 ? reinterpret_cast<const void *>(entry) : static_cast<const void *>(lamp);
+        if (source != nullptr && SafeCopy( source, data, sizeof( data ) ))
+        {
+            std::memcpy( probe.m_Position, data, sizeof( probe.m_Position ) );
+            if (probe.m_Mirror)
+                probe.m_Position[0] = -probe.m_Position[0];
+            probe.m_Flags = data[0x48];
+            probe.m_Type = data[0x4C];
+            if (probe.m_Mirror)
+                probe.m_Lamp = data[0x4E];
+            else
+            {
+                std::uint32_t head = 0;
+                std::uint8_t number = 0;
+                std::memcpy( &head, data + 0x44, 4 );
+                if (head != 0 && SafeCopy( reinterpret_cast<const void *>(head + 0xC), &number, 1 ))
+                    probe.m_Lamp = number;
+            }
+        }
+        probe.m_List = m_QueueList;
+        const auto & render = m_D3D.m_Render;
+        probe.m_Src = render[rs::SRCBLEND];
+        probe.m_Dst = render[rs::DESTBLEND];
+        probe.m_ZWrite = render[rs::ZWRITEENABLE];
+        probe.m_ZFunc = render[rs::ZFUNC];
+        m_GlowProbes.push_back( probe );
+        m_GlowCurrent = static_cast<int>(m_GlowProbes.size()) - 1;
+    }
+
+    void Driver::NoteLampGlowVertex(
+        const TlVertex & vertex
+    )
+    {
+        LampGlowProbe & probe = m_GlowProbes[static_cast<std::size_t>(m_GlowCurrent)];
+        if (probe.m_Count == 0 && probe.m_Other == 0)
+        {
+            probe.m_Z = vertex.m_Z;
+            probe.m_Rhw = vertex.m_Rhw;
+            probe.m_Bias = m_DepthBias;
+            // Blend of the sprite itself (set by the glow, not the state before it).
+            const auto & render = m_D3D.m_Render;
+            probe.m_Src = render[rs::SRCBLEND];
+            probe.m_Dst = render[rs::DESTBLEND];
+            probe.m_ZWrite = render[rs::ZWRITEENABLE];
+            probe.m_ZFunc = render[rs::ZFUNC];
+        }
+        if (std::fabs( vertex.m_Z - probe.m_Z ) <= 1e-6f && std::fabs( vertex.m_Rhw - probe.m_Rhw ) <= 1e-6f * std::max( 1.0f, probe.m_Rhw ))
+        {
+            probe.m_SumX += vertex.m_X;
+            probe.m_SumY += vertex.m_Y;
+            ++probe.m_Count;
+        }
+        else
+            ++probe.m_Other;
+    }
+
+    void Driver::TestLampGlows()
+    {
+        if (!m_ConfigLampGlowMeasure)
+            return;
+        PollLampGlows();
+        std::vector<LampGlowProbe> probes;
+        probes.swap( m_GlowProbes );
+        m_GlowCurrent = -1;
+        if (probes.empty() || !m_FrameView || !m_DepthView || !m_ClearVs || !m_ClearPs || !m_ClearConstants || !m_ClearDepthOnlyBlend)
+            return;
+        Flush();
+
+        if (!m_GlowTestDepth)
+        {
+            D3D11_DEPTH_STENCIL_DESC desc = {};
+            desc.DepthEnable = TRUE;
+            desc.DepthWriteMask = D3D11_DEPTH_WRITE_MASK_ZERO;
+            desc.DepthFunc = D3D11_COMPARISON_LESS_EQUAL;
+            if (FAILED( m_Device->CreateDepthStencilState( &desc, m_GlowTestDepth.Put() ) ))
+                return;
+        }
+
+        UINT samples = 1;
+        if (m_Frame)
+        {
+            D3D11_TEXTURE2D_DESC frame = {};
+            m_Frame->GetDesc( &frame );
+            samples = std::max<UINT>( 1, frame.SampleDesc.Count );
+        }
+
+        ID3D11RenderTargetView * target = m_FrameView.Get();
+        m_Context->OMSetRenderTargets( 1, &target, m_DepthView.Get() );
+        D3D11_VIEWPORT viewport = { 0, 0, static_cast<float>(m_RenderWidth), static_cast<float>(m_RenderHeight), 0, 1 };
+        m_Context->RSSetViewports( 1, &viewport );
+        m_Context->RSSetState( m_PlainRaster.Get() );
+        InvalidatePipeline();
+        const float factor[4] = {};
+        m_Context->OMSetBlendState( m_ClearDepthOnlyBlend.Get(), factor, 0xFFFFFFFF );
+        m_Context->OMSetDepthStencilState( m_GlowTestDepth.Get(), 0 );
+        m_Context->IASetInputLayout( nullptr );
+        m_Context->IASetPrimitiveTopology( D3D11_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP );
+        m_Context->VSSetShader( m_ClearVs.Get(), nullptr, 0 );
+        m_Context->PSSetShader( m_ClearPs.Get(), nullptr, 0 );
+        ID3D11Buffer * buffer = m_ClearConstants.Get();
+        m_Context->VSSetConstantBuffers( 0, 1, &buffer );
+        m_Context->PSSetConstantBuffers( 0, 1, &buffer );
+
+        constexpr float half = 2.0f; // test quad 4 x 4 render pixels
+        constexpr float tolerance[LAMP_GLOW_SLOTS] = { 0.0f, 0.0f, 0.05f, 0.15f, 0.40f };
+        std::set<std::uint64_t> seen;
+        for (const LampGlowProbe & probe : probes)
+        {
+            if (probe.m_Count == 0)
+            {
+                ++m_GlowWindowNoVertex;
+                continue;
+            }
+            if (!seen.insert( probe.m_Key ).second)
+                ++m_GlowWindowDupes;
+
+            if (m_GlowStats.size() >= 4096 && m_GlowStats.find( probe.m_Key ) == m_GlowStats.end())
+                continue;
+            LampGlowStat & stat = m_GlowStats[probe.m_Key];
+            if (stat.m_First.m_Key == 0)
+                stat.m_First = probe;
+            ++stat.m_Draws;
+            const float w = probe.m_Rhw > 0.0f && probe.m_Rhw < 1e30f ? 1.0f / probe.m_Rhw : 0.0f;
+            const float near_w = (1.0f - probe.m_Z) * w; // z = 1 - n / w
+            if (w <= 0.0f || near_w <= 0.0f)
+                continue;
+            stat.m_DistMin = std::min( stat.m_DistMin, w );
+            stat.m_DistMax = std::max( stat.m_DistMax, w );
+            const float shift = std::fabs( probe.m_Bias ) * w / std::max( 1e-6f, 1.0f - probe.m_Z );
+            stat.m_ShiftMin = std::min( stat.m_ShiftMin, shift );
+            stat.m_ShiftMax = std::max( stat.m_ShiftMax, shift );
+            if (m_ReflViewIsMain)
+                ++stat.m_MainTests;
+
+            const float x = static_cast<float>(probe.m_SumX / probe.m_Count) * m_ScaleX;
+            const float y = static_cast<float>(probe.m_SumY / probe.m_Count) * m_ScaleY;
+            if (x < half || y < half || x > static_cast<float>(m_RenderWidth) - half || y > static_cast<float>(m_RenderHeight) - half)
+                continue;
+
+            for (int slot = 0; slot < LAMP_GLOW_SLOTS; ++slot)
+            {
+                if (m_GlowPending.size() >= 4096)
+                {
+                    ++m_GlowWindowDropped;
+                    break;
+                }
+                float depth = probe.m_Z;
+                if (slot == 0)
+                    depth = probe.m_Z + probe.m_Bias;
+                else if (tolerance[slot] > 0.0f)
+                    depth = w - tolerance[slot] > near_w ? 1.0f - near_w / (w - tolerance[slot]) : 0.0f;
+                depth = std::clamp( depth, 0.0f, 1.0f );
+
+                ComPtr<ID3D11Query> query;
+                if (!m_GlowQueryFree.empty())
+                {
+                    query = m_GlowQueryFree.back();
+                    m_GlowQueryFree.pop_back();
+                }
+                else
+                {
+                    D3D11_QUERY_DESC desc = { D3D11_QUERY_OCCLUSION, 0 };
+                    if (FAILED( m_Device->CreateQuery( &desc, query.Put() ) ))
+                        break;
+                }
+
+                ClearConstants constants = {};
+                constants.m_Rect[0] = x - half;
+                constants.m_Rect[1] = y - half;
+                constants.m_Rect[2] = half * 2.0f;
+                constants.m_Rect[3] = half * 2.0f;
+                constants.m_Target[0] = static_cast<float>(m_RenderWidth);
+                constants.m_Target[1] = static_cast<float>(m_RenderHeight);
+                constants.m_Target[2] = depth;
+                D3D11_MAPPED_SUBRESOURCE mapped = {};
+                if (FAILED( m_Context->Map( m_ClearConstants.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped ) ))
+                    break;
+                std::memcpy( mapped.pData, &constants, sizeof( constants ) );
+                m_Context->Unmap( m_ClearConstants.Get(), 0 );
+
+                m_Context->Begin( query.Get() );
+                m_Context->Draw( 4, 0 );
+                m_Context->End( query.Get() );
+
+                LampGlowPending pending;
+                pending.m_Query = query;
+                pending.m_Key = probe.m_Key;
+                pending.m_Slot = slot;
+                pending.m_Samples = half * half * 4.0f * static_cast<float>(samples);
+                m_GlowPending.push_back( pending );
+            }
+        }
+        InvalidatePipeline();
+    }
+
+    void Driver::PollLampGlows()
+    {
+        std::size_t done = 0;
+        while (done < m_GlowPending.size())
+        {
+            LampGlowPending & pending = m_GlowPending[done];
+            UINT64 passed = 0;
+            const HRESULT result = m_Context->GetData( pending.m_Query.Get(), &passed, sizeof( passed ), D3D11_ASYNC_GETDATA_DONOTFLUSH );
+            if (result != S_OK)
+                break; // in order: the later ones are not ready either
+            auto found = m_GlowStats.find( pending.m_Key );
+            if (found != m_GlowStats.end())
+            {
+                LampGlowStat & stat = found->second;
+                ++stat.m_Tests[pending.m_Slot];
+                if (passed > 0)
+                    ++stat.m_Visible[pending.m_Slot];
+                stat.m_Share[pending.m_Slot] += std::min( 1.0, static_cast<double>(passed) / pending.m_Samples );
+            }
+            m_GlowQueryFree.push_back( pending.m_Query );
+            ++done;
+        }
+        if (done > 0)
+            m_GlowPending.erase( m_GlowPending.begin(), m_GlowPending.begin() + static_cast<std::ptrdiff_t>(done) );
+    }
+
+    void Driver::LogLampGlows()
+    {
+        if (!m_ConfigLampGlowMeasure)
+            return;
+        ++m_GlowWindowFrames;
+        PollLampGlows();
+        const std::uint64_t now = ::GetTickCount64();
+        if (m_GlowLogTick == 0)
+            m_GlowLogTick = now;
+        if (now - m_GlowLogTick < 10000 || m_GlowLogLines >= 3000)
+            return;
+        m_GlowLogTick = now;
+
+        if (m_GlowWindowGlows > 0)
+        {
+            Log( "Lamp glow B41a: %d frames, %.1f glows per frame, %d without vertex, %d keys twice before one queue end, %d probes "
+                "not tested, %u queries pending, %u lamps known", m_GlowWindowFrames,
+                static_cast<double>(m_GlowWindowGlows) / std::max( 1, m_GlowWindowFrames ), m_GlowWindowNoVertex, m_GlowWindowDupes,
+                m_GlowWindowDropped, static_cast<unsigned>(m_GlowPending.size()), static_cast<unsigned>(m_GlowStats.size()) );
+            ++m_GlowLogLines;
+        }
+        m_GlowWindowFrames = 0;
+        m_GlowWindowGlows = 0;
+        m_GlowWindowNoVertex = 0;
+        m_GlowWindowDupes = 0;
+        m_GlowWindowDropped = 0;
+
+        // Most often drawn first, so the budget goes to the lamps in view.
+        std::vector<std::pair<int, std::uint64_t>> order;
+        for (const auto & item : m_GlowStats)
+            if (item.second.m_Draws > 0)
+                order.emplace_back( -item.second.m_Draws, item.first );
+        std::sort( order.begin(), order.end() );
+        for (const auto & item : order)
+        {
+            LampGlowStat & stat = m_GlowStats[item.second];
+            const LampGlowProbe & first = stat.m_First;
+            if (m_GlowLogLines >= 3000)
+                break;
+            if (!stat.m_Logged)
+            {
+                stat.m_Logged = true;
+                Log( "Lamp glow B41a new: model %08X entry %08X call %08X lamp %d%s type %d flags %02X at %.3f %.3f %.3f strength %.2f, "
+                    "%d vertices at the lamp depth + %d other, blend %u/%u zwrite %u zfunc %u, queue list %d",
+                    first.m_Model, first.m_Entry, first.m_Site, first.m_Lamp, first.m_Mirror ? " (mirrored)" : "", first.m_Type, first.m_Flags,
+                    first.m_Position[0], first.m_Position[1], first.m_Position[2], first.m_Strength, first.m_Count, first.m_Other,
+                    first.m_Src, first.m_Dst, first.m_ZWrite, first.m_ZFunc, first.m_List );
+                ++m_GlowLogLines;
+            }
+            double percent[LAMP_GLOW_SLOTS] = {};
+            double share[LAMP_GLOW_SLOTS] = {};
+            for (int slot = 0; slot < LAMP_GLOW_SLOTS; ++slot)
+            {
+                percent[slot] = stat.m_Tests[slot] > 0 ? 100.0 * stat.m_Visible[slot] / stat.m_Tests[slot] : -1.0;
+                share[slot] = stat.m_Tests[slot] > 0 ? stat.m_Share[slot] / stat.m_Tests[slot] : -1.0;
+            }
+            Log( "Lamp glow B41a: model %08X lamp %d%s type %d: %d draws (%d main view), %.1f-%.1f m, shift %.2f-%.2f m | visible: game %.0f%%, "
+                "lamp %.0f%%, 5 cm %.0f%%, 15 cm %.0f%%, 40 cm %.0f%% (share %.2f %.2f %.2f %.2f %.2f, %d tests)",
+                first.m_Model, first.m_Lamp, first.m_Mirror ? " (mirrored)" : "", first.m_Type, stat.m_Draws, stat.m_MainTests,
+                stat.m_DistMin, stat.m_DistMax, stat.m_ShiftMin, stat.m_ShiftMax, percent[0], percent[1], percent[2], percent[3], percent[4],
+                share[0], share[1], share[2], share[3], share[4], stat.m_Tests[1] );
+            ++m_GlowLogLines;
+            if (m_GlowLogLines >= 3000)
+                Log( "Lamp glow B41a: log budget of 3000 lines used up" );
+        }
+        for (auto & item : m_GlowStats)
+        {
+            LampGlowStat & stat = item.second;
+            const LampGlowProbe first = stat.m_First;
+            const bool logged = stat.m_Logged;
+            stat = LampGlowStat();
+            stat.m_First = first;
+            stat.m_Logged = logged;
+        }
+    }
+
+    void Driver::InstallParticleHook()
+    {
+        if (::GetModuleHandleA( nullptr ) != reinterpret_cast<HMODULE>(0x00400000) || m_ConfigSoftDistance <= 0.0f)
+            return;
+        if (*reinterpret_cast<const std::uintptr_t *>(PARTICLE_DRAW_SLOT) != PARTICLE_DRAW)
+        {
+            Log( "Soft particles: hook not installed, table entry %08X does not match", static_cast<unsigned>(PARTICLE_DRAW_SLOT) );
+            return;
+        }
+        PatchSlot( PARTICLE_DRAW_SLOT, reinterpret_cast<const void *>(&ParticleDrawHook) );
+        Log( "Soft particles: particle draw hooked at %08X", static_cast<unsigned>(PARTICLE_DRAW_SLOT) );
     }
 
     void Driver::InstallPrecipHooks()
@@ -7522,12 +7984,15 @@ namespace dx11z
         c[43] = rain ? 0.035f : 0.02f; // exposure
         std::memcpy( c + 44, m_PrecipCamVel, sizeof( m_PrecipCamVel ) );
         c[47] = rain ? 0.0035f : 0.018f; // width
-        c[48] = (rain ? 0.72f : 0.92f) * light;
-        c[49] = (rain ? 0.75f : 0.94f) * light;
-        c[50] = (rain ? 0.8f : 1.0f) * light;
-        c[51] = std::min( (rain ? 0.28f : 0.75f) * m_ConfigPrecipBright, 1.0f );
+        // Rain (16.4c, 2026-12-10): at 0.28 opacity and 1 px the streaks changed a pixel by about 1/255 and were not seen at
+        // PrecipBright 0.9; at PrecipBright 4 they were visible and soft. Now at the default 0.9 a little above that: light
+        // grey 0.9, opacity 0.54, at least 1.5 px per 1080 lines, far streaks less faint (snow unchanged).
+        c[48] = (rain ? 1.0f : 0.92f) * light;
+        c[49] = (rain ? 1.02f : 0.94f) * light;
+        c[50] = (rain ? 1.06f : 1.0f) * light;
+        c[51] = std::min( (rain ? 0.6f : 0.75f) * m_ConfigPrecipBright, 1.0f );
         c[52] = flash;
-        c[53] = rain ? 1.0f : 1.5f; // least width in pixels
+        c[53] = rain ? 1.5f * std::max( 1.0f, static_cast<float>(m_Height) / 1080.0f ) : 1.5f; // least width in pixels
         c[54] = rain ? 2.5f : 0.6f; // longest streak
         std::memcpy( mapped.pData, c, sizeof( c ) );
         m_Context->Unmap( m_PrecipConstants.Get(), 0 );
@@ -7955,6 +8420,12 @@ namespace dx11z
     {
         const std::uint32_t previous = m_CarLodMask;
         m_CarLodObject = object;
+        // B42: draws so far belong to no car glass; the glass kept from here on is drawn at the end of this call.
+        if (m_ConfigCarGlassLast)
+        {
+            Flush();
+            m_GlassMarks.push_back( m_GlassDraws.size() );
+        }
         // B39: car parts for 'CarDepthBias', menu rooms left out.
         m_CarDepthDraw = !room;
         m_CarDepthPass = mask;
@@ -8030,6 +8501,14 @@ namespace dx11z
         std::uint32_t previous
     )
     {
+        // B42: the glass of this call after all its other parts (before the reflections of the call).
+        if (!m_GlassMarks.empty())
+        {
+            Flush();
+            const std::size_t from = m_GlassMarks.back();
+            m_GlassMarks.pop_back();
+            CarGlassReplay( from );
+        }
         m_CarDepthDraw = false;
         m_CarDepthPart = -1;
         if (m_ConfigCarRefl <= 0)
@@ -8050,6 +8529,9 @@ namespace dx11z
         int variant
     )
     {
+        // B42: the batch so far belongs to the part before (glass is kept by part).
+        if (m_ConfigCarGlassLast && m_CarDepthDraw)
+            Flush();
         m_CarDepthPart = part >= 0 ? part << 8 | (variant & 0xFF) : -1;
         if (m_ConfigCarRefl <= 0 || m_CarLodMask == 0)
             return;
@@ -8078,6 +8560,99 @@ namespace dx11z
         m_CarPartBody = body;
         m_CarPartOwn = own;
         m_CarPart = id;
+    }
+
+
+    // B42 (BUGS.md §34): the game draws a blended glass part (the rear window of the 356 is part 54) in the middle of the car
+    // and writes its depth; parts behind it that come later fail the depth test, and the window shows the road. The glass
+    // batches are kept here with their state and drawn by CarGlassReplay at the end of the R3DCarLOD::Draw call.
+    bool Driver::CarGlassKeep()
+    {
+        if (!m_ConfigCarGlassLast || m_GlassReplay || !m_CarDepthDraw || m_GlassMarks.empty() || m_CarDepthPart < 0)
+            return false;
+        const auto & render = m_D3D.m_Render;
+        if (render[rs::ALPHABLENDENABLE] == 0 || render[rs::ZENABLE] == 0 || render[rs::ZWRITEENABLE] == 0 ||
+            m_BatchPrimitive != Primitive::TRIANGLES)
+            return false;
+        const int part = m_CarDepthPart >> 8;
+        if (std::find( m_ConfigCarReflGlassParts.begin(), m_ConfigCarReflGlassParts.end(), part ) == m_ConfigCarReflGlassParts.end())
+            return false;
+
+        GlassDraw draw;
+        draw.m_D3D = m_D3D;
+        draw.m_Bound = m_Bound;
+        draw.m_Primitive = m_BatchPrimitive;
+        draw.m_Vertices.swap( m_BatchVertices );
+        draw.m_Indices.swap( m_BatchIndices );
+        draw.m_CarPart = m_CarPart;
+        draw.m_DepthPart = m_CarDepthPart;
+        draw.m_QueueList = m_QueueList;
+        draw.m_Matte = m_CarPartMatte;
+        draw.m_Body = m_CarPartBody;
+        draw.m_Own = m_CarPartOwn;
+        m_GlassDraws.push_back( std::move( draw ) );
+        m_BatchVertices.clear();
+        m_BatchIndices.clear();
+        m_BatchPrimitive = Primitive::NONE;
+        ++m_GlassKept;
+
+        const int key = static_cast<int>(m_CarDepthPass & 0xFF) << 16 | m_CarDepthPart;
+        if (m_GlassLogged.size() < 40 && m_GlassLogged.insert( key ).second)
+            Log( "Car glass last (B42): pass %02X part %d/%d drawn at the end of its car (texture %08X)", m_CarDepthPass & 0xFF,
+                part, m_CarDepthPart & 0xFF, m_Bound[0] != nullptr ? static_cast<unsigned>(m_Bound[0]->m_Hash) : 0u );
+        return true;
+    }
+
+
+    void Driver::CarGlassReplay(
+        std::size_t from
+    )
+    {
+        if (from >= m_GlassDraws.size())
+        {
+            m_GlassDraws.resize( std::min( from, m_GlassDraws.size() ) );
+            return;
+        }
+
+        const D3D7State d3d = m_D3D;
+        const auto bound = m_Bound;
+        const int car_part = m_CarPart;
+        const int depth_part = m_CarDepthPart;
+        const int queue_list = m_QueueList;
+        const bool matte = m_CarPartMatte;
+        const bool body = m_CarPartBody;
+        const bool own = m_CarPartOwn;
+
+        m_GlassReplay = true;
+        for (std::size_t i = from; i < m_GlassDraws.size(); ++i)
+        {
+            GlassDraw & draw = m_GlassDraws[i];
+            m_D3D = draw.m_D3D;
+            m_Bound = draw.m_Bound;
+            m_CarPart = draw.m_CarPart;
+            m_CarDepthPart = draw.m_DepthPart;
+            m_QueueList = draw.m_QueueList;
+            m_CarPartMatte = draw.m_Matte;
+            m_CarPartBody = draw.m_Body;
+            m_CarPartOwn = draw.m_Own;
+            m_BatchPrimitive = draw.m_Primitive;
+            m_BatchVertices.swap( draw.m_Vertices );
+            m_BatchIndices.swap( draw.m_Indices );
+            InvalidatePipeline();
+            Flush();
+        }
+        m_GlassReplay = false;
+
+        m_D3D = d3d;
+        m_Bound = bound;
+        m_CarPart = car_part;
+        m_CarDepthPart = depth_part;
+        m_QueueList = queue_list;
+        m_CarPartMatte = matte;
+        m_CarPartBody = body;
+        m_CarPartOwn = own;
+        InvalidatePipeline();
+        m_GlassDraws.resize( from );
     }
 
 
@@ -9005,6 +9580,7 @@ namespace dx11z
         std::uintptr_t camera = 0;
         float model_view[16] = {};
         double up[3] = {};
+        double front[3] = {}; // B43: -z of the part in view space (model z+ = back)
         if (renderer != 0 && SafeCopy( reinterpret_cast<const void *>(renderer), &camera, 4 ) && camera != 0 &&
             SafeCopy( reinterpret_cast<const void *>(camera + 0x188), model_view, sizeof( model_view ) ))
         {
@@ -9013,6 +9589,11 @@ namespace dx11z
             if (up_length > 1e-6 && up_length < 1e6)
                 for (int j = 0; j < 3; ++j)
                     up[j] = model_view[4 + j] / up_length;
+            const double front_length = std::sqrt( static_cast<double>(model_view[8]) * model_view[8] +
+                static_cast<double>(model_view[9]) * model_view[9] + static_cast<double>(model_view[10]) * model_view[10] );
+            if (front_length > 1e-6 && front_length < 1e6)
+                for (int j = 0; j < 3; ++j)
+                    front[j] = -model_view[8 + j] / front_length;
             // Snow on the car (15.3b): which way this "up" points was never checked on screen. The camera is above the car
             // in nearly every view (chase, bonnet, cockpit, most TV cameras), so the side of the camera votes for the sign.
             if (up_length > 1e-6 && up_length < 1e6)
@@ -9591,6 +10172,7 @@ namespace dx11z
         // B34: -2 marks a glass part, reflected as a whole with the glass settings (CarReflDrawPending).
         const float glass_ref = glass_part ? -2.0f : glass_page ? CAR_REFL_GLASS_PAGE : (blended && texture != nullptr ? 0.95f : -1.0f);
         const float up_f[3] = { static_cast<float>(up[0]), static_cast<float>(up[1]), static_cast<float>(up[2]) };
+        const float front_f[3] = { static_cast<float>(front[0]), static_cast<float>(front[1]), static_cast<float>(front[2]) };
         m_CarReflOutcome = glass_part ? "reflected as glass" : "reflected";
         m_CarReflGlassRefLast = glass_ref;
         // B36: at the probe, what the shader gets: normal, up of the car, the reflected direction, how much of it points up
@@ -9663,7 +10245,8 @@ namespace dx11z
         {
             CarReflPending & p = m_CarReflPending[k];
             if (p.m_View == view && p.m_Sampler == sampler && p.m_Cull == cull && p.m_Fog == fog && p.m_AlphaRef == alpha_ref &&
-                p.m_GlassRef == glass_ref && std::memcmp( p.m_Up, up_f, sizeof( up_f ) ) == 0 && p.m_CarFlow == car_flow)
+                p.m_GlassRef == glass_ref && std::memcmp( p.m_Up, up_f, sizeof( up_f ) ) == 0 && p.m_CarFlow == car_flow &&
+                std::memcmp( p.m_Front, front_f, sizeof( front_f ) ) == 0)
                 pending = &p;
         }
         if (pending == nullptr)
@@ -9678,6 +10261,7 @@ namespace dx11z
             pending->m_AlphaRef = alpha_ref;
             pending->m_GlassRef = glass_ref;
             std::memcpy( pending->m_Up, up_f, sizeof( up_f ) );
+            std::memcpy( pending->m_Front, front_f, sizeof( front_f ) );
             pending->m_CarFlow = car_flow;
             pending->m_Vertices.clear();
             pending->m_Indices.clear();
@@ -10082,7 +10666,7 @@ namespace dx11z
         // Layout of 'CarReflectConstants' in shaders::CAR_REFLECT.
         if (SUCCEEDED( m_Context->Map( m_CarReflConstants.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped ) ))
         {
-            float constants[108] = {};
+            float constants[116] = {};
             // B36: view -> world for the sky by direction (x right + y up - z forward).
             if (sky_panorama)
             {
@@ -10152,6 +10736,11 @@ namespace dx11z
                 constants[74] = m_ConfigCarDropShine;
                 constants[75] = m_ConfigCarSnowSoft;
                 constants[83] = m_ConfigCarSnowBright;
+                // B43: the front of the car (model z+ = back, AUSPUFF.md) in view space, for snow on faces pointing forward.
+                for (int j = 0; j < 3; ++j)
+                    constants[108 + j] = pending.m_Front[j];
+                constants[111] = m_ConfigCarSnowFront;
+                constants[112] = m_ConfigCarDropMinPixels; // 15.3k: least radius of a drop in pixels
                 // w5: flow of the drops of this car: crept distance (space of the part), speed, direction of travel in the
                 // space of the part and in view space.
                 if (pending.m_CarFlow >= 0 && pending.m_CarFlow < static_cast<int>(std::size( m_CarFlowTracks )))
@@ -10175,6 +10764,9 @@ namespace dx11z
             }
             if (glass_part || pending.m_GlassRef == CAR_REFL_GLASS_PAGE)
                 constants[90] = m_ConfigCarReflGlassSkyBoost;
+            // B42: no snow on glass (glass parts here, glass texels of a body part in the shader).
+            if (glass_part)
+                constants[64] = 0.0f;
             // B34: glass parts: glass look, no clip by alpha, no clearcoat, Fresnel exponent 3; highlights as on the paint
             // (bright sky on the glass).
             if (glass_part)
@@ -11289,7 +11881,9 @@ namespace dx11z
         }
         if (mirrored)
             direction[0] = -direction[0];
-        const float period = 578.0f / std::max( m_ConfigCarDropCells, 4.0f );
+        // Wrapped by whole periods of the hash (289 cells) of every grid the shader uses: large drops (x 2) and the coarser
+        // levels of the least size on the screen (15.3k, up to x 16).
+        const float period = 578.0f * 16.0f / std::max( m_ConfigCarDropCells, 4.0f );
         const float creep = m_ConfigCarDropFlow * std::max( speed - 8.0f, 0.0f );
         for (int j = 0; j < 3; ++j)
         {
@@ -11462,8 +12056,9 @@ namespace dx11z
 
     void Driver::NoteQueueList()
     {
-        // The queue end also serves the ambient occlusion ('[AmbientOcclusion]'), with or without water reflections.
-        if (!(m_ConfigReflections || m_ConfigAo) || !m_MirrorVs || !m_ReflCompositePs)
+        // The queue end also serves the ambient occlusion ('[AmbientOcclusion]'), with or without water reflections, and the lamp
+        // glow measurement (B41a).
+        if (!(m_ConfigReflections || m_ConfigAo || m_ConfigLampGlowMeasure) || !m_MirrorVs || !m_ReflCompositePs)
             return;
 
         const int list = std::max( QueryQueueList(), 0 );
@@ -11517,6 +12112,8 @@ namespace dx11z
 
         if (previous > 0 && list == 0)
         {
+            // B41a: before the reflections, the depth of the view is complete here.
+            TestLampGlows();
             if (m_ConfigReflections)
                 DrawReflections();
             // Ambient occlusion after the world, the cars and the water, before the HUD; main view only.

@@ -673,6 +673,7 @@ namespace dx11z
             float m_AlphaRef = -1.0f;
             float m_GlassRef = -1.0f;
             float m_Up[3] = {};
+            float m_Front[3] = {}; // B43: front of the car in view space
             int m_CarFlow = -1; // track of the car (w5: rain drops flow with its speed), -1 = none
             std::vector<CarReflVertex> m_Vertices;
             std::vector<std::uint16_t> m_Indices;
@@ -700,6 +701,11 @@ namespace dx11z
         // Precipitation of the game (PLAN.md 16.0a measure build p1): a mark around the two calls of R_DrawPrecipitation in
         // R_WeatherUpdateDraw (rain, snow); draws arriving inside are logged every 10 s.
         void InstallPrecipHooks();
+        void InstallParticleHook();
+        bool EnsureSoftDepth();
+    public:
+        void OnParticleDraw( bool begin );
+    private:
         // B39: marks the lamp glow draws (calls of Car_DrawLampGlow) so 'DepthBiasCap' leaves them alone.
         void InstallLampGlowHooks();
     public:
@@ -853,6 +859,72 @@ namespace dx11z
         // of each depth bias per texture to dx11z.log. 0 = off.
         bool m_ConfigDepthBiasMeasure = false;
         bool m_LampGlowDraw = false; // inside Car_DrawLampGlow 0x43CDD0
+        // '[Dx11] LampGlowMeasure' (B41a): the game draws a lamp glow without testing whether the lamp is hidden, only pulled
+        // to the camera by its depth bias (BUGS.md 33). Each glow is tested at the queue end with occlusion queries at the
+        // game's depth, at the lamp and 5 / 15 / 40 cm in front of it; the result goes to dx11z.log. Nothing is drawn differently.
+        bool m_ConfigLampGlowMeasure = false;
+        static constexpr int LAMP_GLOW_SLOTS = 5; // game depth, lamp, 5 cm, 15 cm, 40 cm
+        struct LampGlowProbe
+        {
+            std::uint64_t m_Key = 0; // model << 32 | lamp entry | 1 for the mirrored half
+            std::uint32_t m_Model = 0;
+            std::uint32_t m_Entry = 0;
+            std::uint32_t m_Site = 0;
+            int m_Lamp = -1;
+            int m_Type = -1;
+            int m_Flags = 0;
+            bool m_Mirror = false;
+            float m_Position[3] = {};
+            float m_Strength = 0.0f;
+            // Vertices at the depth of the first one (the sprites at the lamp); m_Other: at other depths (extra flare).
+            double m_SumX = 0.0;
+            double m_SumY = 0.0;
+            int m_Count = 0;
+            int m_Other = 0;
+            float m_Z = 0.0f;
+            float m_Rhw = 0.0f;
+            float m_Bias = 0.0f;
+            int m_List = 0;
+            std::uint32_t m_Src = 0;
+            std::uint32_t m_Dst = 0;
+            std::uint32_t m_ZWrite = 0;
+            std::uint32_t m_ZFunc = 0;
+        };
+        struct LampGlowStat
+        {
+            LampGlowProbe m_First; // as first seen
+            bool m_Logged = false;
+            // Since the last log line:
+            int m_Draws = 0;
+            int m_Tests[LAMP_GLOW_SLOTS] = {};
+            int m_Visible[LAMP_GLOW_SLOTS] = {};
+            double m_Share[LAMP_GLOW_SLOTS] = {};
+            float m_DistMin = 1e30f;
+            float m_DistMax = 0.0f;
+            float m_ShiftMin = 1e30f;
+            float m_ShiftMax = 0.0f;
+            int m_MainTests = 0;
+        };
+        struct LampGlowPending
+        {
+            ComPtr<ID3D11Query> m_Query;
+            std::uint64_t m_Key = 0;
+            int m_Slot = 0;
+            float m_Samples = 1.0f; // pixels x samples of the test quad
+        };
+        std::vector< LampGlowProbe > m_GlowProbes; // drawn since the last queue end
+        int m_GlowCurrent = -1; // probe of the glow being drawn
+        std::vector< LampGlowPending > m_GlowPending; // in the order they were issued
+        std::vector< ComPtr<ID3D11Query> > m_GlowQueryFree;
+        std::unordered_map< std::uint64_t, LampGlowStat > m_GlowStats;
+        ComPtr<ID3D11DepthStencilState> m_GlowTestDepth;
+        std::uint64_t m_GlowLogTick = 0;
+        int m_GlowLogLines = 0;
+        int m_GlowWindowGlows = 0; // glows drawn since the last log
+        int m_GlowWindowFrames = 0;
+        int m_GlowWindowDropped = 0; // probes not tested (query budget)
+        int m_GlowWindowDupes = 0; // the same key twice before one queue end
+        int m_GlowWindowNoVertex = 0; // glows without a vertex (below the game's threshold 0.1)
         // B39 measurement: per kind, texture and bias the largest shift in metres, a line each time it doubles.
         struct DepthBiasStat { float m_Logged = 0.0f; };
         std::unordered_map< std::uint64_t, DepthBiasStat > m_DepthBiasStats;
@@ -910,6 +982,14 @@ namespace dx11z
         // stays in front and does not flicker against it (B11).
         bool m_ConfigForceTwoSided = false;
         bool m_BackPass = false;
+        // Soft particles (PLAN.md 11.14a, lfsp.ini [Particles] SoftDistance)
+        float m_ConfigSoftDistance = 0.2f;
+        bool m_ParticleDraw = false;
+        bool m_SoftThisDraw = false;
+        bool m_SoftPackOk = false;
+        std::uint32_t m_SoftPackFlip = 0xFFFFFFFFu;
+        RECT m_SoftPackClip = {};
+        std::uint64_t m_SoftPacks = 0, m_SoftDraws = 0, m_ParticleSystems = 0;
 
         [[nodiscard]] bool BatchTranslucent() const;
 
@@ -958,6 +1038,31 @@ namespace dx11z
         std::vector<TlVertex> m_BatchVertices;
         std::vector<std::uint16_t> m_BatchIndices;
         Primitive m_BatchPrimitive = Primitive::NONE;
+
+        // '[Dx11] CarGlassLast' (BUGS.md B42): batches of blended glass parts ('[CarReflections] GlassParts') that write depth
+        // are kept with their state and drawn at the end of their R3DCarLOD::Draw, after the parts that lie behind them.
+        struct GlassDraw
+        {
+            D3D7State m_D3D;
+            std::array<Texture *, MAX_STAGES> m_Bound = {};
+            Primitive m_Primitive = Primitive::NONE;
+            std::vector<TlVertex> m_Vertices;
+            std::vector<std::uint16_t> m_Indices;
+            int m_CarPart = -1;
+            int m_DepthPart = -1;
+            int m_QueueList = 0;
+            bool m_Matte = false;
+            bool m_Body = false;
+            bool m_Own = false;
+        };
+        bool m_ConfigCarGlassLast = true;
+        bool m_GlassReplay = false;
+        std::vector<GlassDraw> m_GlassDraws;
+        std::vector<std::size_t> m_GlassMarks; // first kept draw of each running R3DCarLOD::Draw
+        std::set<int> m_GlassLogged; // pass << 16 | part << 8 | variant, logged once each
+        std::uint64_t m_GlassKept = 0;
+        bool CarGlassKeep();
+        void CarGlassReplay( std::size_t from );
 
         // Write positions in the dynamic vertex and index buffers. Batches are appended with
         // 'NO_OVERWRITE' and the buffers are only discarded when they are full, a discard per
@@ -1353,7 +1458,9 @@ namespace dx11z
         int CarFlowTrackFor( const float model_view[16], bool mirrored );
         float m_ConfigCarDropCells = 110.0f; // '[Weather] CarDropCells' of lfsp.ini: drop cells per metre on the car (larger = smaller drops)
         float m_ConfigCarDropShine = 1.0f; // '[Weather] CarDropShine' of lfsp.ini: brightness of glint and bead (w7)
+        float m_ConfigCarDropMinPixels = 3.0f; // '[Weather] CarDropMinPixels': least radius of a drop on the screen (15.3k, 0 = off)
         float m_ConfigCarSnowSoft = 1.0f; // '[Weather] CarSnowSoft' of lfsp.ini: evenness of the car snow (w9; w8: width of its edge)
+        float m_ConfigCarSnowFront = 0.8f; // '[Weather] CarSnowFront' of lfsp.ini: snow on faces pointing forward (B43)
         float m_ConfigCarSnowBright = 0.5f; // '[Weather] CarSnowBright' of lfsp.ini: brightness of the car snow (w8)
         float m_ConfigCarDropFlow = 0.005f; // '[Weather] CarDropFlow' of lfsp.ini: creep of the drops, m/s per m/s above 8 m/s (w6)
         ULONGLONG m_WeatherNextReport = 0;
@@ -1650,6 +1757,28 @@ namespace dx11z
         {
             m_LampGlowDraw = on;
         }
+        // B41a: the glow of one lamp begins / ends (registers of R3DCarLOD::DrawLamps: ebx the LOD, ebp the lamp entry).
+        bool LampGlowMeasureOn() const
+        {
+            return m_ConfigLampGlowMeasure;
+        }
+        void BeginLampGlow(
+            std::uint32_t lod,
+            std::uint32_t entry,
+            std::uint32_t site,
+            const float * lamp,
+            float strength
+        );
+        void EndLampGlow()
+        {
+            m_GlowCurrent = -1;
+        }
+        void NoteLampGlowVertex(
+            const TlVertex & vertex
+        );
+        void TestLampGlows();
+        void PollLampGlows();
+        void LogLampGlows();
         // B39: logs the shift in metres the depth bias causes, per kind (0 world, 1 car part, 2 skid, 3 lamp glow).
         void NoteDepthBias(
             int kind,

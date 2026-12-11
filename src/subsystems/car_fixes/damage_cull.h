@@ -9,7 +9,8 @@ namespace nfs5
     // the planes are those of the undamaged car. The game itself unbinds the planes of a dented
     // part, but only in the menus. '[CarFixes] DamageCullFix':
     //   1  the game's own rule also in races (part flag, zones over 25 damage only),
-    //   2  unbind them for every deformable part of a car with any applied damage.
+    //   2  unbind them for every deformable part of a car with any applied damage,
+    //   3  unbind them for every car (test: faces the stored planes cull wrongly on undamaged cars).
     // Without the planes the graphics card culls back faces by their real, dented position.
     class DamageCull
     {

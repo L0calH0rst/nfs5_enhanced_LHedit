@@ -19,12 +19,18 @@ namespace nfs5
         // Cars already reported as damaged, for the log only.
         std::array< std::atomic< const void * >, 16 > s_Reported = {};
 
+        // Mode 3: every car without the planes (test for BUGS.md B42, glass faces missing on undamaged cars).
+        int s_Mode = 0;
+
         // Called from the patched site with the R3DCar of the part (may be null). Nonzero unbinds
         // the plane stream of the part, zero continues with the game's own check.
         int __cdecl CarIsDamaged( const std::uint8_t * car )
         {
             if (car == nullptr)
                 return 0;
+
+            if (s_Mode == 3)
+                return 1;
 
             const auto * applied = reinterpret_cast<const float *>(car + APPLIED_DAMAGE);
             float worst = 0.0f;
@@ -82,8 +88,9 @@ namespace nfs5
             m_Patch.Apply( "DamageCullFix 1 (menu rule in races)", fn::DAMAGE_CULL.m_Address + fn::DAMAGE_CULL_MENU,
                 "A1 ? ? ? ? 85 C0 75 19", JUMP );
         }
-        else if (mode == 2)
+        else if (mode == 2 || mode == 3)
         {
+            s_Mode = mode;
             // push [ebp - 0x28] (R3DCar), call CarIsDamaged, add esp 4, test eax eax,
             // jne unbind (+0x1B), 2 nops into the game's TINYCAR check right after. 17 bytes.
             const std::uintptr_t site = fn::DAMAGE_CULL.m_Address.Get();
@@ -97,7 +104,7 @@ namespace nfs5
             };
             const auto call = static_cast<std::int32_t>(reinterpret_cast<std::uintptr_t>(&CarIsDamaged) - (site + 8));
             std::memcpy( code.data() + 4, &call, sizeof( call ) );
-            m_Patch.Apply( "DamageCullFix 2 (damaged cars)", site, fn::DAMAGE_CULL.m_Signature, code );
+            m_Patch.Apply( mode == 3 ? "DamageCullFix 3 (all cars)" : "DamageCullFix 2 (damaged cars)", site, fn::DAMAGE_CULL.m_Signature, code );
         }
 
         LOG_INFO( "DamageCullFix {}: {}", mode,
