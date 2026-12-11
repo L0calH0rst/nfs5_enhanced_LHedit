@@ -25,6 +25,7 @@
 #include <string>
 #include <type_traits>
 
+#include "lfsp_addr.h"
 #include "lfsp_api.h"
 #include "lfsp_hook.h"
 #include "lfsp_ini.h"
@@ -46,13 +47,13 @@ namespace lfsp_weather
 
 namespace
 {
+    using namespace lfsp_addr;
     lfsp_weather::LogFn Log = nullptr;
     std::string g_ini;
 
     // ---- Adressen (Porsche.exe v3.5) ----
-    constexpr std::uintptr_t kSkyRain       = 0x45D000; // Sky_InterpLerp18, thiscall(sky) → float Regen
-    constexpr std::uintptr_t kSkySnow       = 0x45CFD0; // Sky_InterpLerp20, thiscall(sky) → float Schnee
-    constexpr std::uintptr_t kSkyKeyInterp  = 0x45A560; // Sky_ColourKeyInterp, thiscall(spur, abschnitt) → Gewicht
+    // Sky_ColourTrack__GetWeight, thiscall(spur, abschnitt) → Gewicht
+    constexpr std::uintptr_t kSkyKeyInterp  = 0x45A560;
     constexpr std::uintptr_t kSkyLerpRain   = 0x45A8E0; // Sky_ColourTrack__Lerp18, thiscall(spur, gewicht)
     constexpr std::uintptr_t kSkyLerpSnow   = 0x45A940; // Sky_ColourTrack__Lerp20
     constexpr std::uintptr_t kDropsTickCall = 0x459112; // call R_WindshieldDropsTick in R_WeatherUpdateDraw
@@ -483,9 +484,8 @@ namespace
 
     // ---- Nässe und Schneedecke ([Wet], PLAN.md 16.1) ----
     // Je Bild aus SkyRainHook (das Spiel fragt erst Schnee, dann Regen ab). Gerechnet in Schritten von Sim_gStepCount
-    // (64 Hz): steht im Pausenmenü still wie der Niederschlag. Ziel ist die Stärke vor der Abdeckung, im Tunnel trocknet
-    // die Strecke also nicht.
-    constexpr std::uintptr_t kStepCount = 0x606AC4; // Sim_gStepCount
+    // (64 Hz): steht im Pausenmenü still wie der Niederschlag. Ziel ist die Stärke vor der Abdeckung, im Tunnel
+    // trocknet die Strecke also nicht.
 
     void UpdateWet()
     {
@@ -493,7 +493,7 @@ namespace
         {
             return;
         }
-        const int step = *reinterpret_cast<const int *>(kStepCount);
+        const int step = *reinterpret_cast<const int *>(kSimStepCount);
         if (g_wetStep < 0)
         {
             g_wetness = g_preRain >= 0.2f ? std::fmin(g_startWet, 1.0f) : 0.0f;
@@ -834,7 +834,6 @@ namespace
     float g_nightMul[3] = { 0.22f, 0.27f, 0.44f };
     std::string g_nightTracks = "monaco3"; // Strecken, die das Spiel selbst bei Nacht zeigt (kein Abdunkeln)
     constexpr std::uintptr_t kTrackName = 0x657444; // Game_gTrackName
-    constexpr std::uintptr_t kFrontEnd = 0x65B928;  // != 0 im Frontend
 
     bool NativeNight()
     {
@@ -1400,7 +1399,7 @@ int lfsp_weather::RoofHint()
 
 bool lfsp_weather::NightGradeActive(float * rgb)
 {
-    if (!g_nightActive || *reinterpret_cast<const int *>(kFrontEnd) != 0)
+    if (!g_nightActive || *reinterpret_cast<const int *>(kFeGlobal) != 0)
     {
         return false;
     }
@@ -1417,7 +1416,7 @@ extern "C" __declspec(dllexport) int LfspNightSynthetic()
 
 bool lfsp_weather::NightSynthetic()
 {
-    return g_nightSynthetic && *reinterpret_cast<const int *>(kFrontEnd) == 0;
+    return g_nightSynthetic && *reinterpret_cast<const int *>(kFeGlobal) == 0;
 }
 
 // dx11z (Build 9e): je 3 Werte Welt, Himmel, Leuchtsprites. 1 = Abdunkeln aktiv.
@@ -1458,7 +1457,7 @@ bool lfsp_weather::WeatherFx(float * out)
     }
     out[6] = 1.0f;
     out[15] = static_cast<float>(g_effMode);
-    if (Log == nullptr || *reinterpret_cast<const int *>(kFrontEnd) != 0)
+    if (Log == nullptr || *reinterpret_cast<const int *>(kFeGlobal) != 0)
     {
         g_flashNext = 0;
         return false;
@@ -1557,7 +1556,7 @@ bool lfsp_weather::WeatherCar(float * out)
     {
         out[i] = 0.0f;
     }
-    if (Log == nullptr || *reinterpret_cast<const int *>(kFrontEnd) != 0)
+    if (Log == nullptr || *reinterpret_cast<const int *>(kFeGlobal) != 0)
     {
         g_carTick = 0;
         return false;
@@ -1604,7 +1603,7 @@ bool lfsp_weather::WeatherState(float * out)
     {
         out[i] = 0.0f;
     }
-    if (Log == nullptr || !g_wetOn || g_wetStep < 0 || *reinterpret_cast<const int *>(kFrontEnd) != 0)
+    if (Log == nullptr || !g_wetOn || g_wetStep < 0 || *reinterpret_cast<const int *>(kFeGlobal) != 0)
     {
         return false;
     }

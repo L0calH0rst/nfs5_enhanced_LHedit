@@ -2,8 +2,8 @@
 
 // Runtime fixes for car/part database bugs, authoring quirks, and upgrade physics defects.
 //
-// Data fixes run in memory immediately after 'nfs5.car' ['sub_4F3B60'] and 'nfs5.prt'
-// ['sub_49C3A0'] are loaded, matching records by Car ID / Part ID and validating the stock
+// Data fixes run in memory immediately after 'nfs5.car' ['FE_LoadCarDatabase'] and 'nfs5.prt'
+// ['Sim_LoadPartsDb'] are loaded, matching records by Car ID / Part ID and validating the stock
 // buggy values before writing so external overrides [such as GameplayFixes] are left intact.
 // Executable fixes patch 'Porsche.exe' v3.5 via verified hooks and restore cleanly on unload.
 

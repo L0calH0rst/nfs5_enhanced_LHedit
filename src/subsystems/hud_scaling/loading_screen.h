@@ -1,8 +1,8 @@
 #pragma once
 
 // Race loading screen scaling.
-// The loading screen is composed into a 640x480 window [sub_4A4A70] and blitted 1:1 in
-// the middle of the display by the shape blit 'sub_53D570', so at high
+// The loading screen is composed into a 640x480 window [Game_LoadingScreen] and blitted 1:1 in
+// the middle of the display by the shape blit 'SHAPE_BLIT', so at high
 // resolutions it is a small box. The blit call is redirected to a copy of the shape
 // scaled to fit the display height at 4:3, rows are only rescaled when they changed.
 

@@ -2,7 +2,7 @@
 
 // Intro and menu movies.
 // The movie player decodes a frame at the size of the movie [320x240 or 320x176] and its software
-// blitter ['sub_56A920'] converts and doubles it into the locked front buffer, so the graphics
+// blitter ['Fmv_YuvToRgb'] converts and doubles it into the locked front buffer, so the graphics
 // driver only sees a frame that is already enlarged. This hook sees the original sized frame and
 // offers it to 'NFS5E_MovieBlit' of the DX11 driver, which enlarges it once at the final
 // resolution. When the driver does not have that function or refuses a frame, the game draws it.

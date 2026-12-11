@@ -4,8 +4,8 @@
 // Lists only move by dragging the scroll bar in the original. The game reads the wheel, but no
 // control ever receives it, and both list classes leave keys unhandled. The list under the mouse
 // is remembered from its mouse move slot, and its scroll accessor is moved the way the arrow
-// buttons of the scroll bar do it ['sub_4DB040': move the accessor, then update the knob].
-// Wheel over a closed drop down list steps its selection like a click on the next entry.
+// buttons of the scroll bar do it ['FEEmbossedVerticalSlider_MainFunctionality__OnMouseDown': move the accessor, then
+// update the knob]. Wheel over a closed drop down list steps its selection like a click on the next entry.
 
 #include <cstdint>
 #include <memory>

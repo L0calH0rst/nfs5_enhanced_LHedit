@@ -145,7 +145,7 @@ namespace nfs5::game
         inline constexpr std::size_t RESOLUTION_DEPTHS = 0x40;
 
         // Render context 'SetVideoMode'.
-        // The closest mode of the THRASH mode list is picked by 'sub_572A00'.
+        // The closest mode of the THRASH mode list is picked by 'R_FindVideoMode'.
         inline constexpr Site SET_VIDEO_MODE =
         {
             0x00467FC0, "8B 44 24 04 8B 15 84 97 61 00 53 8B"
@@ -166,22 +166,17 @@ namespace nfs5::game
         inline constexpr GameAddr EA_THREAD_CREATE = 0x0055F420;
         inline constexpr std::string_view EA_THREAD_CREATE_SIG = "A1 DC 57 6A 00 83 EC 18 55 33";
 
-        // CPU clock measurement returning MHz scaled, called by the CPU detection
-        // 'sub_555BC0' which runs on every video mode change, profile load and race start
-        // The RDTSC variant spins on 'QueryPerformanceCounter' for five 200 ms windows,
-        // one full second per call, the other variant is used without RDTSC support.
+        // CPU clock measurement returning the clock in Hz as a signed int, called by the CPU detection
+        // 'Sys_DetectCpu' which runs on every video mode change, profile load and race start.
+        // The RDTSC variant spins on 'QueryPerformanceCounter' for five 200 ms windows, one full
+        // second per call, and returns five times the second smallest cycle count: above 2.1 GHz the
+        // value wraps around. The other variant runs only without RDTSC support (CPUID bit 4).
         inline constexpr Site CPU_SPEED_RDTSC =
         {
             0x00555FA0, "55 8B EC 83 EC 38 53 56 8D 45 C8 57 33 DB"
         };
 
-        inline constexpr Site CPU_SPEED_LEGACY =
-        {
-            0x005560B0, "55 8B EC 83 EC 14 53 56 33 F6 57 89 75 F8"
-        };
-
-        // Value reported instead of the measurement, the constant the executable returns from the RDTSC variant.
-        // The largest clock that stays positive.
+        // Value reported instead of the measurement, 2130 MHz, the largest clock that stays positive.
         inline constexpr std::uint32_t CPU_SPEED_CONSTANT = 0x7F000000;
 
         // One simulation step, advances 'SIM_STEP_COUNT' by one.
@@ -225,7 +220,7 @@ namespace nfs5::game
 
         inline constexpr std::size_t FLARE_WIDTH_SCALE_OPERAND = 2;
 
-        // Car LOD selector 'sub_439F90' measures the projected car size and normalises it to a
+        // Car LOD selector 'R3DCar__SelectLod' measures the projected car size and normalises it to a
         // 640 wide screen, fild [RACE_WIDTH] then fdivr [640.0]. The size shrinks with a wider
         // horizontal FOV, so Hor+ moves every LOD switch closer and far cars lose their wheels
         // [LOD 5 and 6 have no wheel parts].
@@ -275,7 +270,7 @@ namespace nfs5::game
         inline constexpr GameAddr THRASH_ABOUT = 0x006BD934;
         inline constexpr GameAddr THRASH_PAGEFLIP = 0x006BD948;
 
-        // char pointer to the drivers folder prefix, '.\drivers\' in 'sub_467470'.
+        // char pointer to the drivers folder prefix, '.\drivers\' in 'R_Init'.
         inline constexpr GameAddr DRIVER_FOLDER = 0x0065B304;
 
         // 'THRASH_readrect', copies a framebuffer rectangle.
@@ -394,8 +389,8 @@ namespace nfs5::game
         };
 
         // Every read in the HUD code range '417000' to '438000' and the two reads of the HUD
-        // orthographic camera 'sub_467180'. None of these functions set a 3D viewport in pixels,
-        // the map view in 'sub_432880' passes fractions to 'sub_4672F0' which uses the real size.
+        // orthographic camera 'R_ViewSetOrtho2D'. None of these functions set a 3D viewport in pixels,
+        // the map view in 'HTrackMap__Place' passes fractions to 'R_CreateView' which uses the real size.
         inline constexpr SizeRead SIZE_READS[] =
         {
             { 0x00417A9B, "8B 0D 84 97 61 00", 2, SizeAxis::WIDTH }, // mov ecx, dword ptr [0x619784]
@@ -469,9 +464,9 @@ namespace nfs5::game
             0x0041E170, "8B 44 24 0C 8B 4C 24 10 8B 54 24 08"
         };
 
-        // 'Options -> Display' preview [sub_4CB970] scales the layout into its picture with
+        // 'Options -> Display' preview [FEHudDisplayControl__DrawParts] scales the layout into its picture with
         // '640 / width' and '480 / height' of the selected race screen size, read through the
-        // resolution accessor 'sub_4BAAF0' and 'sub_4BC840'.
+        // resolution accessor 'RESOLUTION_WIDTH' and 'RESOLUTION_HEIGHT'.
         inline constexpr Site PREVIEW_WIDTH_CALL =
         {
             0x004CBBD9, "E8 12 EF FE FF 89 44 24 48"
@@ -496,8 +491,8 @@ namespace nfs5::game
             0x0044EC58, "A3 8C 97 61 00 5B 75 0A"
         };
 
-        // HUD flush 'sub_41A330' text loop, esi is the text entry, edi its font holder
-        // Begin is after the optional scale call and before the draw call 'sub_536A00'.
+        // HUD flush 'Hud_FlushToRenderer' text loop, esi is the text entry, edi its font holder
+        // Begin is after the optional scale call and before the draw call 'Sys_FontPrintScaled'.
         inline constexpr Site TEXT_BEGIN =
         {
             0x0041A495, "8B 4E FC 8B 56 08 8B 46 04 51 8B 4F 04"
@@ -570,7 +565,7 @@ namespace nfs5::game
 
         inline constexpr std::size_t FAR_CLIP_OPERAND = 3;
 
-        // A second pass resets the main view clip planes to 0.15 and 700 through 'sub_467120'.
+        // A second pass resets the main view clip planes to 0.15 and 700 through 'R_View_SetNearFar'.
         inline constexpr Site FAR_CLIP_RESET =
         {
             0x0045D501, "68 00 00 2F 44"
@@ -578,7 +573,7 @@ namespace nfs5::game
 
         inline constexpr std::size_t FAR_CLIP_RESET_OPERAND = 1;
 
-        // Scene object culling in 'sub_47F890'. Objects are drawn while their distance minus their
+        // Scene object culling in 'R_CullTrackObjects'. Objects are drawn while their distance minus their
         // radius is within the draw distance, except two classes with fixed limits that ignore it.
         // Instance flag 400000h up to 600 [360000 squared] and flag 20h up to 700 [490000].
         // Below 700 those were drawn further than the rest, a longer draw distance turned that
@@ -595,7 +590,7 @@ namespace nfs5::game
 
         inline constexpr std::size_t OBJECT_LIMIT_OPERAND = 2;
 
-        // Occlusion test of the same culling. 'sub_488B50' [thiscall on the track map at 628960]
+        // Occlusion test of the same culling. 'R_OcclusionWallTest' [thiscall on the track map at 628960]
         // tests the line from the camera to the object centre against the occlusion walls of the
         // track in the top view, without height. An object behind a wall is dropped even where the
         // camera looks over the wall, which leaves holes in the ground close to the car.
@@ -610,7 +605,7 @@ namespace nfs5::game
         inline constexpr std::size_t OCCLUSION_SPHERE = 0x3C;
         inline constexpr std::size_t OCCLUSION_CAMERA = 0x14;
 
-        // [esp+20h] holds the byte flag of the object [400020h] that 'sub_488B50' takes as third argument.
+        // [esp+20h] holds the byte flag of the object [400020h] that 'R_OcclusionWallTest' takes as third argument.
         inline constexpr std::size_t OCCLUSION_FLAG = 0x20;
         inline constexpr GameAddr OCCLUSION_WALL_TEST = 0x00488B50;
         inline constexpr GameAddr OCCLUSION_TRACK_MAP = 0x00628960;
@@ -620,12 +615,12 @@ namespace nfs5::game
         // Wheel LOD per detail level and body LOD, int32 [3][7].
         inline constexpr GameAddr WHEEL_LOD_TABLE = 0x005CDB44;
 
-        // Car LOD selection 'sub_439F90' keeps EBX as the first LOD a car may use.
+        // Car LOD selection 'R3DCar__SelectLod' keeps EBX as the first LOD a car may use.
 		// It starts at '5CD5B8[car detail] = {3, 3, 2}', one lower on fast machines,
 		// so even the player car never gets LOD 0, the model the garage shows.
 		// Only traffic [flag 10h] starts at 0.
         // Texture detail detection, returns '0' to '3' from video memory, system memory and CPU
-        // clock. 'sub_44DFB0' stores it at 619770 [lowered to 2 below 32 bpp], it selects the row
+        // clock. 'Tex_DetectTextureDetail' stores it at 619770 [lowered to 2 below 32 bpp], it selects the row
         // of the texture format table 5CE59C. Bit depth and which sizes are halved on load.
         // The 'Texture Detail' option [657D88] is never read back into it.
         inline constexpr Site TEXTURE_DETAIL_DETECT =
@@ -638,7 +633,7 @@ namespace nfs5::game
             0x0043A0DC, "8B BE B0 00 00 00 8B 86 B4 00 00 00"
         };
 
-        // End of 'sub_439F90', the loop over the LODs below the chosen one calls 'sub_43E670',
+        // End of 'R3DCar__SelectLod', the loop over the LODs below the chosen one calls 'R3DCarLOD__ApplySuspension',
         // which hands the suspension travel of the four wheels to the wheel transforms.
         // 'jle' skips it at LOD 0, the wheels then stay fixed to the rolling body.
         inline constexpr Site WHEEL_SUSPENSION_LOOP =
@@ -649,9 +644,9 @@ namespace nfs5::game
         // 'jle' to 'jl', the loop runs once at LOD 0 and is unchanged otherwise.
         inline constexpr std::uint8_t WHEEL_SUSPENSION_LOOP_JL[] = { 0x85, 0xC0, 0x7C };
 
-        // Lamp glow sprite in 'sub_43CDD0' (headlights, tail lights): depth bias
+        // Lamp glow sprite in 'Car_DrawLampGlow' (headlights, tail lights): depth bias
         // round( -20000 * brightness * [[628130] + C] / distance^2 ) stored at [ebp-14] and
-        // handed to the sprite state ('sub_537A60'). Beyond about 90 m it rounds to 0 and the
+        // handed to the sprite state ('Tex_SetField10'). Beyond about 90 m it rounds to 0 and the
         // glow z-fights with the lamp lens of the car model, parts of it turn black.
         inline constexpr Site LAMP_GLOW_DEPTH_BIAS =
         {
@@ -665,27 +660,27 @@ namespace nfs5::game
     namespace text
     {
         // EAGL font texture path.
-        // 'sub_571A10' rebuilds the 16 entry palette of a font and uploads its glyph sheet through
+        // 'FONT_UPLOAD' rebuilds the 16 entry palette of a font and uploads its glyph sheet through
         // the font driver table at font +E8h.
         inline constexpr Site FONT_UPLOAD =
         {
             0x00571A10, "56 8B 74 24 08 57 33 FF 8B 46 44 85 C0"
         };
 
-        // 'sub_5722C0' draws glyph quads of the selected font texture,
+        // 'FONT_DRAW_QUADS' draws glyph quads of the selected font texture,
         // UVs arrive in texels and are normalised per tile in place.
         inline constexpr Site FONT_DRAW_QUADS =
         {
             0x005722C0, "55 8B EC 83 EC 24 A1 2C 64 6A 00"
         };
 
-        // Tile texture selection inside 'sub_5722C0', 'sub_555440' [dtexture].
+        // Tile texture selection inside 'FONT_DRAW_QUADS', 'Tex_BindSlot' [dtexture].
         inline constexpr Site FONT_SELECT_TILE_CALL =
         {
             0x005725A0, "E8 9B 2E FE FF 8B 4D 0C"
         };
 
-        // 'sub_572230' frees a font texture object.
+        // 'FONT_TEXTURE_FREE' frees a font texture object.
         inline constexpr Site FONT_TEXTURE_FREE =
         {
             0x00572230, "57 8B 7C 24 08 85 FF 74 4D"
@@ -732,7 +727,8 @@ namespace nfs5::game
     // Front end lists, scrolled by the mouse wheel and the arrow keys.
     // Lists are 'FEComboBox' [drop down, 'NFS5.ComboBoxSlider': cars, paints, tracks] or 'FEListBox'
     // [always open]. The game turns 'WM_MOUSEWHEEL' into events of type 9, but the control dispatcher
-    // 'sub_525F80' has no case for them, and the key slot [+10h] of both classes is 'sub_4D1B40' [not handled].
+    // 'FERT__Target__HandleEvent' has no case for them, and the key slot [+10h] of both classes is 'FE_StubRet0_4D1B40'
+    // [not handled].
     namespace menu
     {
         inline constexpr GameAddr COMBOBOX_VTABLE = 0x005B5C24;
@@ -754,7 +750,7 @@ namespace nfs5::game
         inline constexpr GameAddr LIST_DTOR = 0x004CCE70;
         inline constexpr GameAddr LIST_MOVE = 0x004C6F60;
 
-        // 'WM_MOUSEWHEEL' handler registered by 'sub_536E50', stdcall with 6 arguments.
+        // 'WM_MOUSEWHEEL' handler registered by 'In_InitMouse', stdcall with 6 arguments.
         inline constexpr Site WHEEL_MESSAGE =
         {
             0x00537020, "8B 44 24 04 85 C0"
@@ -801,7 +797,7 @@ namespace nfs5::game
         inline constexpr std::size_t LIST_COLOUR_SPECIAL = 0x1DE; // colour list with an 'own colour' entry
         inline constexpr std::uint32_t CONTROL_OPEN = 0x40;
 
-        // Key codes of the game ['sub_53B530'], the keypad gives the same.
+        // Key codes of the game ['In_TranslateVirtualKey'], the keypad gives the same.
         inline constexpr int KEY_HOME = 0x4700;
         inline constexpr int KEY_UP = 0x4800;
         inline constexpr int KEY_PAGE_UP = 0x4900;
@@ -813,7 +809,7 @@ namespace nfs5::game
 
     namespace movie
     {
-        // Software blitter of the movie player ['sub_56A920'], cdecl with 6 arguments: x, y, frame,
+        // Software blitter of the movie player ['Fmv_YuvToRgb'], cdecl with 6 arguments: x, y, frame,
         // width, height and mode. The player decodes a frame at the size of the movie into a packed
         // 4:2:2 buffer with 7 bit components [see 'FromMovieYuv' in the driver] and this routine
         // converts it to the display format in the locked front buffer. Mode '0' is the movie size,
@@ -826,7 +822,7 @@ namespace nfs5::game
 
     namespace car_fixes
     {
-        // 'CCarParts' loader ['sub_49C3A0'], cdecl void. Loads 'nfs5.prt' into a contiguous heap
+        // 'CCarParts' loader ['Sim_LoadPartsDb'], cdecl void. Loads 'nfs5.prt' into a contiguous heap
         // buffer of 360 byte records stored at 'PARTS_DATA' with count at 'PARTS_COUNT'.
         inline constexpr Site PARTS_LOAD =
         {
@@ -846,9 +842,9 @@ namespace nfs5::game
         inline constexpr std::size_t PART_TORQUE_OFFSET = 0x110;
         inline constexpr std::size_t PART_TORQUE_COUNT = 20;
 
-        // End of 'CCarList' loader ['sub_4F3B60'], right after all 1648 byte records from
+        // End of 'CCarList' loader ['FE_LoadCarDatabase'], right after all 1648 byte records from
         // 'nfs5.car' have been copied into the pointer vector at 'CAR_LIST_VECTOR' and right
-        // before 'sub_4F3E40' [cdecl void] indexes them for the front end.
+        // before 'FE_RefreshCarListsForGameType' [cdecl void] indexes them for the front end.
         inline constexpr Site CAR_LIST_POST_LOAD_CALL =
         {
             0x004F3CB5, "E8 86 01 00 00 5F 5E 83 C4 5C C3"
@@ -859,7 +855,7 @@ namespace nfs5::game
         inline constexpr std::size_t CAR_SIM_NAME_OFFSET = 0xB1;
         inline constexpr std::size_t CAR_DASH_CAMERA_OFFSET = 0x2E8;
 
-        // Subcategory literal compared in 'sub_49CB50' at 0x0049CE09. The game checks
+        // Subcategory literal compared in 'Sim_ApplyPartsToSpecs' at 0x0049CE09. The game checks
         // '"Supercharged"' while 'nfs5.prt' uses '"Supercharger"', so supercharger kits never
         // set 'sim->induction' [+0x4C] to '2'.
         inline constexpr Site SUPERCHARGER_STR =
@@ -867,7 +863,7 @@ namespace nfs5::game
             0x005D0D04, "53 75 70 65 72 63 68 61 72 67 65 64 00"
         };
 
-        // Installed part loop inside 'sub_49CB50'. 'esi' is the car object, '[esi + 0x760]' is the
+        // Installed part loop inside 'Sim_ApplyPartsToSpecs'. 'esi' is the car object, '[esi + 0x760]' is the
         // loaded '.sim' physics block, and '[esi + 0x768]' holds 20 pointers to installed part
         // copies.
         inline constexpr Site PARTS_LOOP_START =
@@ -875,7 +871,7 @@ namespace nfs5::game
             0x0049CD0D, "8D BE 68 07 00 00 C7 44 24 18 14 00 00 00 8B 0F"
         };
 
-        // Entry to the '"Engine"' swap torque copy loop inside 'sub_49CB50'. 'edi' points to the
+        // Entry to the '"Engine"' swap torque copy loop inside 'Sim_ApplyPartsToSpecs'. 'edi' points to the
         // current 'Part*' slot and 'esi' is the car object. The stock routine copies torque but
         // never updates 'sim->redline' [+0x94] or its reciprocal [+0x14C] from 'part+0xC0'.
         inline constexpr Site ENGINE_SWAP_START =
@@ -889,7 +885,7 @@ namespace nfs5::game
             0x0049D212, "8B 8E 60 07 00 00 BF 15 00 00 00 8D"
         };
 
-        // Car setup ride height application inside 'sub_49CB50'. At 0x0049D567, 'fstp [eax+0x120]'
+        // Car setup ride height application inside 'Sim_ApplyPartsToSpecs'. At 0x0049D567, 'fstp [eax+0x120]'
         // overwrites the spring lowering value written by the Springs handler at 0x0049D012
         // instead of adding to it.
         inline constexpr Site SETUP_RIDE_HEIGHT_PRE =

@@ -111,7 +111,7 @@ namespace nfs5::game
         const std::string & registry_name
     )
     {
-        // 'sub_467470' builds drivers folder and name, dx becomes dx7, then z is appended.
+        // 'R_Init' builds drivers folder and name, dx becomes dx7, then z is appended.
         // 'THRASH_opendll' tries that name and then the name with another z.
         const char * folder = hook::Ref<const char *>( var::DRIVER_FOLDER );
         std::string path = folder != nullptr ? folder : ".\\drivers\\";

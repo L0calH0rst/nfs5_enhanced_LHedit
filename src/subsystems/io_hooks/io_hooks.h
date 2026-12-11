@@ -7,7 +7,6 @@
 #include <map>
 #include <memory>
 #include <mutex>
-#include <optional>
 #include <string>
 
 #include <safetyhook.hpp>
@@ -33,11 +32,7 @@ namespace nfs5
         };
 
         std::unique_ptr<safetyhook::InlineHook> m_OpenHook;
-        std::unique_ptr<safetyhook::InlineHook> m_CpuSpeedRdtscHook;
-        std::unique_ptr<safetyhook::InlineHook> m_CpuSpeedLegacyHook;
-        std::mutex m_CpuSpeedLock;
-        std::optional<int> m_CpuSpeedRdtsc;
-        std::optional<int> m_CpuSpeedLegacy;
+        std::unique_ptr<safetyhook::InlineHook> m_CpuSpeedHook;
         hook::IatPatch m_DiskSpacePatch;
         std::mutex m_DiskSpaceLock;
         std::map<std::string, DiskSpaceEntry> m_DiskSpaceCache;
@@ -63,15 +58,8 @@ namespace nfs5
             int * out_handle
         );
 
-        static int __cdecl CpuSpeedRdtscHook();
-
-        static int __cdecl CpuSpeedLegacyHook();
-
-        // Runs the measurement the first time only, later calls return the cached value.
-        int CachedCpuSpeed(
-            safetyhook::InlineHook & hook,
-            std::optional< int > & cache
-        );
+        // Returns 'CPU_SPEED_CONSTANT' instead of measuring for a second.
+        static int __cdecl CpuSpeedHook();
 
         static BOOL WINAPI GetDiskFreeSpaceHook(
             LPCSTR root_path,

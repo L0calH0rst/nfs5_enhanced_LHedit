@@ -65,6 +65,7 @@
 #include <map>
 #include <type_traits>
 
+#include "lfsp_addr.h"
 #include "lfsp_api.h"
 #include "lfsp_ini.h"
 
@@ -86,13 +87,11 @@ namespace lfsp_smoke
 
 namespace
 {
+    using namespace lfsp_addr;
     // ---- Adressen (Porsche.exe v3.5) ----
     constexpr std::uintptr_t kDetail      = 0x6197E0; // int Partikel-Detail 0…256 (0 = keine Partikel)
     constexpr std::uintptr_t kSmokeTable  = 0x5CD964; // int[16] je Belag: 1 = fest (Rauch trocken)
-    constexpr std::uintptr_t kSkyCurrent  = 0x45DD80; // Sky_GetCurrent, cdecl → Himmel
-    constexpr std::uintptr_t kSkyRain     = 0x45D000; // Sky_InterpLerp18, thiscall(Himmel) → Regen (LFSP-Wetter)
     constexpr std::uintptr_t kCameraPos   = 0x627EA4; // Kamera 0, Lage
-    constexpr std::uintptr_t kPlayerCars  = 0x5E8B34; // Liste der Rennautos, [0] = Spieler
     constexpr std::uint32_t kTagFront     = 0x54464D53; // SMFT
     constexpr std::uint32_t kTagRear      = 0x54524D53; // SMRT
 
@@ -229,8 +228,8 @@ namespace
         At<int>(def, 0x44) = std::max(2, static_cast<int>(g_cfg.lifetime / kDt + 0.5f));
         At<float>(def, 0x54) = 0.0f; // kein Steigen des Spiels
         At<float>(def, 0x58) = 0.0f;
-        // Vier Farbstufen über die Lebensdauer (Byte +0x32, R_ParticleDraw 0x454430 verteilt sie gleichmäßig):
-        // dicht am Reifen, dann weich ausblenden, während das Teilchen wächst.
+        // Vier Farbstufen über die Lebensdauer (Byte +0x32, RGenericParticleSystem__Draw 0x454430 verteilt sie
+        // gleichmäßig): dicht am Reifen, dann weich ausblenden, während das Teilchen wächst.
         At<unsigned char>(def, 0x32) = 4;
         const float alpha[4] = { g_cfg.opacity, g_cfg.opacity * 0.55f, g_cfg.opacity * 0.2f, 0.0f };
         for (int s = 0; s < 4; ++s)
@@ -547,7 +546,7 @@ void lfsp_smoke::AfterSetUpdate(void * set, int enable)
         At<unsigned>(emitter, 0x54) = maxCount;
     }
 
-    if (step && car == *reinterpret_cast<unsigned char **>(kPlayerCars))
+    if (step && car == *reinterpret_cast<unsigned char **>(kCarList))
     {
         // Werte für die Anzeige in dx11z ([Debug] SmokeInfoKey, Export LfspSmokeInfo)
         g_info.version = 1;
@@ -577,7 +576,7 @@ void lfsp_smoke::AfterSetUpdate(void * set, int enable)
         g_infoValid = true;
     }
 
-    if (step && g_cfg.log && Log && car == *reinterpret_cast<unsigned char **>(kPlayerCars))
+    if (step && g_cfg.log && Log && car == *reinterpret_cast<unsigned char **>(kCarList))
     {
         const DWORD now = GetTickCount();
         if (now - g_logTime >= 1000)

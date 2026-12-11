@@ -23,7 +23,7 @@ namespace nfs5
         constexpr game::GameAddr GAME_ATEXIT = 0x00557380;
         constexpr std::string_view GAME_ATEXIT_SIG = "8B 44 24 04 50 E8 76 B0 04 00";
 
-        // EA priority 2 maps to 'THREAD_PRIORITY_HIGHEST' in 'sub_55F8B0'.
+        // EA priority 2 maps to 'THREAD_PRIORITY_HIGHEST' in 'Sys_ThreadSetPriority'.
         constexpr int EA_PRIORITY_HIGHEST = 2;
 
         // PIT clock units per millisecond as used by internal 'lowtimer.c'.

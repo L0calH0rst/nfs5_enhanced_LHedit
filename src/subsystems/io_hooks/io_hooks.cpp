@@ -10,7 +10,6 @@
 #include "../../game/addresses.h"
 #include "../../game/structs.h"
 
-#include "../patch_silent_compat/qpc_timer.h"
 
 namespace nfs5
 {
@@ -245,7 +244,7 @@ namespace nfs5
             return result;
         }
 
-        // The block size only bounds the 'ReadFile' and 'memcpy' chunk in 'sub_591DF0',
+        // The block size only bounds the 'ReadFile' and 'memcpy' chunk in 'File_PcRead',
         // the async reader queries it for the file size alone, raising it is safe.
         game::FileEntry & entry = table[index];
         const auto chunk = static_cast<std::uint32_t>( self.m_Settings.m_ReadChunkKB ) * 1024u;
@@ -259,45 +258,9 @@ namespace nfs5
     }
 
 
-    int IoHooks::CachedCpuSpeed(
-        safetyhook::InlineHook & hook,
-        std::optional< int > & cache
-    )
+    int __cdecl IoHooks::CpuSpeedHook()
     {
-        std::scoped_lock lock( m_CpuSpeedLock );
-
-        if (cache.has_value())
-        {
-            return *cache;
-        }
-
-        const std::int64_t start = QpcNow();
-        cache = hook.ccall<int>();
-
-        LOG_INFO( "CPU speed measured once in {} ms, value {:08X} cached", (QpcNow() - start) * 1000 / QpcFrequency(),
-            static_cast<std::uint32_t>(*cache) );
-
-        return *cache;
-    }
-
-
-    int __cdecl IoHooks::CpuSpeedRdtscHook()
-    {
-        IoHooks & self = GetInstance();
-
-        if (!self.m_CpuSpeedRdtsc.has_value())
-        {
-            return self.CachedCpuSpeed( *self.m_CpuSpeedRdtscHook, self.m_CpuSpeedRdtsc );
-        }
-
-        return *self.m_CpuSpeedRdtsc;
-    }
-
-
-    int __cdecl IoHooks::CpuSpeedLegacyHook()
-    {
-        IoHooks & self = GetInstance();
-        return self.CachedCpuSpeed( *self.m_CpuSpeedLegacyHook, self.m_CpuSpeedLegacy );
+        return static_cast<int>(game::fn::CPU_SPEED_CONSTANT);
     }
 
 
@@ -406,19 +369,14 @@ namespace nfs5
             namespace fn = game::fn;
 
             // The result is a signed clock in Hz, any CPU above 2.1 GHz wraps it around and the
-            // texture detail detection 'sub_44E370' then rates the machine below 235 MHz and loads
-            // every texture at its lowest quality. The measurement is replaced by the constant the
-            // Enhanced executable returns, 2130 MHz, the highest value that stays positive.
-            m_CpuSpeedRdtsc = static_cast<int>(fn::CPU_SPEED_CONSTANT);
-            m_CpuSpeedLegacy = static_cast<int>(fn::CPU_SPEED_CONSTANT);
-            LOG_INFO( "CPU speed measurement skipped, reported as {:08X}", fn::CPU_SPEED_CONSTANT );
+            // texture detail detection 'TEXTURE_DETAIL_DETECT' then rates the machine below 235 MHz and
+            // loads every texture at its lowest quality. The measurement is replaced by 2130 MHz, the
+            // highest value that stays positive (the value the 2003 Enhanced executable reports). The
+            // variant without RDTSC (0x5560B0) only runs on CPUs without a time stamp counter.
+            m_CpuSpeedHook = hook::CreateInline( "CpuSpeedRdtsc", fn::CPU_SPEED_RDTSC.m_Address, fn::CPU_SPEED_RDTSC.m_Signature,
+                reinterpret_cast<void *>(&CpuSpeedHook) );
 
-            m_CpuSpeedRdtscHook = hook::CreateInline( "CpuSpeedRdtsc", fn::CPU_SPEED_RDTSC.m_Address, fn::CPU_SPEED_RDTSC.m_Signature,
-                reinterpret_cast<void *>(&CpuSpeedRdtscHook) );
-            m_CpuSpeedLegacyHook = hook::CreateInline( "CpuSpeedLegacy", fn::CPU_SPEED_LEGACY.m_Address, fn::CPU_SPEED_LEGACY.m_Signature,
-                reinterpret_cast<void *>(&CpuSpeedLegacyHook) );
-
-            LOG_INFO( "CPU speed check hooks ok {}", m_CpuSpeedRdtscHook != nullptr && m_CpuSpeedLegacyHook != nullptr );
+            LOG_INFO( "CPU speed measurement replaced by {:08X}, hook ok {}", fn::CPU_SPEED_CONSTANT, m_CpuSpeedHook != nullptr );
         }
 
 
@@ -465,8 +423,7 @@ namespace nfs5
 
     void IoHooks::Uninstall()
     {
-        m_CpuSpeedLegacyHook.reset();
-        m_CpuSpeedRdtscHook.reset();
+        m_CpuSpeedHook.reset();
         m_DiskSpacePatch.Restore();
         m_OpenHook.reset();
         m_AttributesPatch.Restore();

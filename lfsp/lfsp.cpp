@@ -23,6 +23,7 @@
 #include <utility>
 #include <vector>
 
+#include "lfsp_addr.h"
 #include "lfsp_api.h"
 #include "lfsp_hook.h"
 #include "lfsp_ini.h"
@@ -56,19 +57,16 @@ namespace lfsp_smoke // tyresmoke.cpp, [TyreSmoke]
 
 namespace
 {
+    using namespace lfsp_addr;
     // ---- Adressen Porsche.exe v3.5 ----
     constexpr std::uint32_t kExpectedTimestamp = 0x393C2E8F;
 
     constexpr std::uintptr_t kModelLoad   = 0x441A10; // Modell-vtable Slot 1: Laden(Name)
     constexpr std::uintptr_t kModelUpdate = 0x438440; // Modell-vtable Slot 9: Update je Bild
-    constexpr std::uintptr_t kFeSetRoof   = 0x4D1800; // Frontend: Car.Roof setzen
-    constexpr std::uintptr_t kBuildList   = 0x447C50; // Teile-Liste aus Varianten-Tabelle bauen
-    constexpr std::uintptr_t kPaintList   = 0x448010; // Teile-Liste in Textur-Seiten zeichnen
     constexpr std::uintptr_t kSetAnimSlot = 0x4380D0; // Mesh-Animation: Bild setzen (Modell, Slot, Wert)
-    constexpr std::uintptr_t kFeGlobal    = 0x65B928; // != 0 im Frontend
     constexpr std::uintptr_t kBuildGeo    = 0x43C1B0; // Render-Schicht: Geometrie-Teile aus .crp nach Varianten-Tabelle
-    constexpr std::uintptr_t kRecreateLayers = 0x4425B0; // Modell: alle Render-Schichten löschen, neu anlegen, aufbauen
-    constexpr std::uintptr_t kTrackLod    = 0x450E86; // Strecken-Abschnitt: gewählte Detailstufe -> Zeiger (FUN_00450de0)
+    // Strecken-Abschnitt: gewählte Detailstufe -> Zeiger (RDrawArticleBundle__QueueChunk)
+    constexpr std::uintptr_t kTrackLod    = 0x450E86;
     constexpr std::uintptr_t kTrackCutoff = 0x450E7D; // Strecken-Abschnitt: jenseits der letzten Reichweite -> return
     constexpr std::uintptr_t kTrackDist   = 0x450E48; // Strecken-Abschnitt: Entfernung² für den Reichweiten-Vergleich
     constexpr std::uintptr_t kTrackFlags  = 0x450F81; // Strecken-Objekt: Prüfung 0x40000 + Detail-Schalter (sonst verworfen)
@@ -80,21 +78,18 @@ namespace
     constexpr std::uintptr_t kKeyBase     = 0x5E5084; // Kennungs-Vorlage (obere 16 Bit) für Unter-Einträge
     constexpr std::size_t kLayerEntrySize = 0x54;     // Listeneintrag: +0 Teil-Eintrag, +0x44 -> Kopf (Byte 9 = Animation)
     constexpr std::uintptr_t kAlloc       = 0x59EFF0; // Speicher der Engine anlegen (cdecl, Größe), wie 0x43C1B0
-    constexpr std::uintptr_t kFree        = 0x59F050; // Speicher freigeben (cdecl); FUN_0043e0c0 gibt Eintrag + 0x40 so frei
+    // Speicher freigeben (cdecl); R3DCarLOD__Clear gibt Eintrag + 0x40 so frei
+    constexpr std::uintptr_t kFree        = 0x59F050;
 
     // Render-Schicht (vtable 0x5B36AC): +4 Modell, +8 Schicht-Id, +0xC Liste, +0x10 Anzahl
 
     // Offsets Modell-Objekt
     constexpr std::size_t kModelCar       = 0xF4;  // -> Fahrzeug-Objekt
     constexpr std::size_t kModelListOn    = 0x47C; // Teile-Liste aktiv
-    constexpr std::size_t kModelList      = 0x98;
-    constexpr std::size_t kModelMesh      = 0x90;
-    constexpr std::size_t kModelLodByte   = 0xAA;
-    constexpr std::size_t kModelTpages    = 0x78;
     constexpr std::size_t kModelAnimSlots = 0x568; // 8 Mesh-Animationen je 0x14: Bild, nächstes Bild, Anteil, max
     constexpr std::size_t kAnimSlotSize   = 0x14;
     constexpr int kAnimSlotCount = 8;
-    constexpr int kAnimSlotRoof  = 1;              // Menü: FUN_004d1990(…, 1, 0..255)
+    constexpr int kAnimSlotRoof  = 1;              // Menü: FE_SetCarAnimSlot(…, 1, 0..255)
     constexpr float kRoofEndMargin = 0.001f;       // Abstand zum letzten Bild der Verdeck-Animation
 
     // Offsets Fahrzeug-Objekt
@@ -102,11 +97,10 @@ namespace
     constexpr std::size_t kCarStyle       = 0x568; // 0-basiert, .tpg [styleN] = Style + 1
     constexpr std::size_t kCarPartTable   = 0x56C; // 120 int: Variante je Teil
     constexpr std::size_t kCarHasRoof     = 0x594;
-    constexpr std::size_t kCarColours     = 0x4E4;
     constexpr std::size_t kCarFlags       = 0x52C; // Rennen: Spieler 0x105, Gegner 0xB (Testlauf 8.3)
     constexpr std::size_t kCfgRoof        = 0x510;
     constexpr std::size_t kCarLampBits    = 0xD87; // Bit 0 Lichtschalter, Bit 3/4 Blinker links/rechts (Leuchten-Logik 0x439360)
-    constexpr std::size_t kModelTweens    = 0x64;  // -> zeitgesteuerte Kanäle (FUN_00438440)
+    constexpr std::size_t kModelTweens    = 0x64;  // -> zeitgesteuerte Kanäle (R3DCar__Update)
     constexpr std::size_t kModelPopUpOpen = 0x70;  // Öffnungswinkel der Klappscheinwerfer, 0 = keine
     constexpr std::size_t kModelPopUpState = 0x567; // letzter Lichtschalter, den die Klappen-Logik gesehen hat
     constexpr std::size_t kPopUpTween     = 0x110; // Klappen-Kanal: Startzeit, Dauer, Von, Ziel
@@ -122,9 +116,6 @@ namespace
 
     using LoadFn        = int (__thiscall *)(void * model, const char * name);
     using UpdateFn      = void (__thiscall *)(void * model);
-    using SetRoofFn     = void (__thiscall *)(void * feCar, int roof);
-    using BuildListFn   = void (__thiscall *)(void * list, std::uint32_t * mesh, std::uint32_t * table);
-    using PaintListFn   = void (__thiscall *)(void * list, int tpages, int colours);
     using SetAnimSlotFn = void (__thiscall *)(void * model, int slot, float value);
     using BuildGeoFn    = void (__thiscall *)(void * layer, void * crp);
     using CrpFindFn     = unsigned char * (__thiscall *)(void * crp, std::uint32_t tag, int a, int b);
@@ -135,7 +126,6 @@ namespace
 
     LoadFn     g_origLoad     = nullptr;
     UpdateFn   g_origUpdate   = nullptr;
-    SetRoofFn  g_origSetRoof  = nullptr;
     BuildGeoFn g_origBuildGeo = nullptr;
 
     // ---- Konfiguration ----
@@ -149,9 +139,6 @@ namespace
     int g_windowKey   = 'F';
     int g_roofKey     = 'V';
     int g_roofTimeMs  = 2200;
-    int g_rebuildMode = 1;
-    int g_rebuildMethod = 1; // 1 = vorhandene Schichten neu befüllen; 2 = neu anlegen (FUN_004425b0, setzt aber die
-                             //     Varianten-Tabelle über FUN_0043ae50 zurück, Fenster/Verdeck wirken dann nicht; 8.3d v3m)
     int g_applyTo     = 0; // 0 = im Rennen nur Spielerauto, 1 = alle Autos
     // Geräusche über MCI (WAV und MP3, mehrere gleichzeitig); Dateien relativ zum Plugin-Ordner
     std::string g_soundDir;
@@ -302,15 +289,16 @@ namespace
     bool g_guardBand = true; // [World] GuardBand (B15): Verwerfen erst am Guard-Band
     float g_cullRadiusScale = 2.0f; // [World] CullRadiusScale (B15): Kugeltest der Objektauswahl mit größerem Radius
 
-    // B15: FUN_00539480 (thiscall: Kamera, Kugelmitte, Radius) verwirft Objekte, deren Kugel ganz außerhalb des
-    // Sichtfelds liegt. Knapp neben dem Bild stehende Objekte spiegeln sich aber ins Bild (Wasserspiegelung, dx11z).
+    // B15: EAGL__Camera__SphereVisible (thiscall: Kamera, Kugelmitte, Radius) verwirft Objekte, deren Kugel ganz
+    // außerhalb des Sichtfelds liegt. Knapp neben dem Bild stehende Objekte spiegeln sich aber ins Bild
+    // (Wasserspiegelung, dx11z).
     void * g_sphereOrig = nullptr;
     unsigned __fastcall SphereHook(void * self, void *, const float * centre, float radius)
     {
         using Fn = unsigned(__fastcall *)(void *, void *, const float *, float);
         return reinterpret_cast<Fn>(g_sphereOrig)(self, nullptr, centre, radius * g_cullRadiusScale);
     }
-    // B15: FUN_00540820 (thiscall) legt das Clip-Rechteck der Polygone fest (+0x2C/+0x30 min, +0x38/+0x3C max in
+    // B15: EAGL_ResetClip (thiscall) legt das Clip-Rechteck der Polygone fest (+0x2C/+0x30 min, +0x38/+0x3C max in
     // Bildpunkten) = Bildrand. Gespiegelt endet alles an dieser Kante; erweitert um [World] ClipMargin (Anteil der
     // Bildgröße je Seite) kommen die Teile neben dem Bild bei dx11z an, das sie selbst am Bildrand abschneidet.
     float g_clipMargin = 0.5f;
@@ -398,7 +386,7 @@ namespace
     int g_trafficRandom = 1;  // 1 = Verkehrsmodelle zufällig aus dem Pool statt fest aus der Strecke (i % 7)
     std::vector<std::string> g_trafficPoolNames; // leer = alle Verkehrsmodelle des Spiels
     std::vector<std::string> g_trafficTrackOnly;  // nur auf Strecken, die das Modell selbst eintragen (Schneepflug EAS4)
-    int g_trafficCount[4] = { 0, 2, 5, 8 };       // Verkehrsautos je Menüstufe Kein/Leicht/Mittel/Schwer (Spiel: 0/2/5/7)
+    int g_trafficCount[4] = { 0, 2, 5, 12 };      // Verkehrsautos je Menüstufe Kein/Leicht/Mittel/Schwer (Spiel: 0/2/5/7)
     int g_trafficPorsches = 2;                    // Anteil Porsches im Verkehr in Prozent (0 = nur Verkehrsmodelle)
     int g_trafficOvertake = 0;                    // 1 = Verkehr überholt über die Gegenfahrbahn (Spiel), 0 = nie
     int g_trafficFollowGap = 6;                   // Mindestlücke zum Vordermann in m, Stoßstange zu Stoßstange (0 = Spiel)
@@ -410,6 +398,7 @@ namespace
 
     // Mehr als 9 Autos (12.4, VERKEHR.md §6.6): Tabellen pro Auto liegen dann in eigenem Speicher.
     constexpr int kGameCars = 9;
+    constexpr int kMaxCarsLimit = 16;                       // Obergrenze für [Cars] MaxCars
     int g_maxCars = kGameCars;                              // [Cars] MaxCars; 9 = Spiel unverändert
     std::uint8_t * g_carLimitNew[kCarLimitRegionCount] = {}; // neuer Ort je Bereich (nullptr = nicht verlegt)
 
@@ -434,7 +423,7 @@ namespace
         {
             return nullptr;
         }
-        return reinterpret_cast<unsigned char **>(CarAddr(0x5E8B34))[i];
+        return reinterpret_cast<unsigned char **>(CarAddr(kCarList))[i];
     }
 
     FILE * g_log = nullptr;
@@ -492,11 +481,10 @@ namespace
         return *reinterpret_cast<int *>(kFeGlobal) != 0;
     }
 
-    // Uhr der LFSP-Animationen (Verdeck, Scheiben, Fernlicht) in ms. GetTickCount (und FUN_0053bfd0, das nur
+    // Uhr der LFSP-Animationen (Verdeck, Scheiben, Fernlicht) in ms. GetTickCount (und kGameTime, das nur
     // GetTickCount aufruft) springt in 15,6-ms-Stufen, bei 240 fps also nur etwa jedes 4. Bild. Diese Uhr nimmt
     // QueryPerformanceCounter und steht im Rennen still, sobald Sim_gStepCount (64 Hz) nicht weiterzählt
     // (Pausenmenü; Wiederholungen zählen weiter, weather.cpp). Im Menü läuft sie immer.
-    constexpr std::uintptr_t kSimStepCount = 0x606AC4; // Sim_gStepCount
     double AnimNowMs()
     {
         static LARGE_INTEGER freq = {};
@@ -653,8 +641,6 @@ namespace
         const int keepMaxCars = g_maxCars;
         // Diagnose-Schalter stehen in [Debug]; Dateien vor v9u haben sie noch in [General]/[World]/[Traffic]
         g_measure = lfsp_ini::IntMoved("Debug", "Measure", "General", "Measure", 0, ini);
-        g_rebuildMode = lfsp_ini::IntMoved("Debug", "RebuildMode", "General", "RebuildMode", 1, ini);
-        g_rebuildMethod = lfsp_ini::IntMoved("Debug", "RebuildMethod", "General", "RebuildMethod", 1, ini);
         g_applyTo = IniInt("General", "ApplyTo", 0, ini);
         g_roofTimeMs = IniInt("General", "RoofTime", 2200, ini);
         char file[MAX_PATH] = {};
@@ -919,7 +905,7 @@ namespace
         g_trafficPoolNames = ReadNameList(ini, "Traffic", "Models", "");
         g_trafficTrackOnly = ReadNameList(ini, "Traffic", "TrackOnly", "EAS4");
         g_maxCars = static_cast<int>(IniInt("Cars", "MaxCars", 15, ini));
-        g_maxCars = g_maxCars < kGameCars ? kGameCars : (g_maxCars > 16 ? 16 : g_maxCars);
+        g_maxCars = std::clamp(g_maxCars, kGameCars, kMaxCarsLimit);
         if (reload)
         {
             g_maxCars = keepMaxCars; // Tabellen sind beim Start verlegt worden
@@ -1036,9 +1022,8 @@ namespace
             g_exhaustBack, g_exhaustSide, g_exhaustHeight, g_exhaustIdle, g_exhaustRain, g_exhaustSnow, g_exhaustPipes,
             g_exhaustSpeed, g_exhaustRise, g_exhaustLifetime, g_exhaustStartSize, g_exhaustEndSize);
         lfsp_smoke::Configure(ini, &Log, reload);
-        Log("Konfig:Measure=%d WindowKey=0x%02X RoofKey=0x%02X RoofTime=%d RebuildMode=%d ApplyTo=%d, "
-            "%u Fenster-Eintraege",
-            g_measure, g_windowKey, g_roofKey, g_roofTimeMs, g_rebuildMode, g_applyTo,
+        Log("Konfig:Measure=%d WindowKey=0x%02X RoofKey=0x%02X RoofTime=%d ApplyTo=%d, %u Fenster-Eintraege",
+            g_measure, g_windowKey, g_roofKey, g_roofTimeMs, g_applyTo,
             static_cast<unsigned>(g_openValues.size()));
         Log("Konfig: ReloadKey 0x%02X, OpponentRoofs %d (offen %d %%), SoundFollowGame %d, SoundDistance %.1f m",
             g_reloadKey, g_oppRoofs, g_oppRoofsOpen, g_soundFollowGame ? 1 : 0, g_soundDistance);
@@ -1195,7 +1180,7 @@ namespace
         return (*reinterpret_cast<unsigned *>(car + kCarFlags) & kCarFlagPlayer) != 0;
     }
 
-    // ---- Geometrie neu aufbauen (je Render-Schicht; FUN_0043c1b0 räumt die alte Liste selbst ab) ----
+    // ---- Geometrie neu aufbauen (je Render-Schicht; R3DCarLOD__Build räumt die alte Liste selbst ab) ----
     // Liest vtable und Modell einer Schicht; false, wenn der Speicher nicht lesbar ist.
     bool ReadLayerHead(void * layer, std::uint32_t & vtable, void *& model)
     {
@@ -1219,7 +1204,7 @@ namespace
         return ReadLayerHead(l.layer, vtable, owner) && vtable == l.vtable && owner == model;
     }
 
-    // Name aus carSpecs (car + 0x760, gesetzt von FUN_00410d60 für jedes Rennauto); false, wenn nicht lesbar.
+    // Name aus carSpecs (car + 0x760, gesetzt von Sim_SetupCarTasks für jedes Rennauto); false, wenn nicht lesbar.
     bool ReadSpecsName(unsigned char * car, char (&name)[32])
     {
         __try
@@ -1308,7 +1293,7 @@ namespace
 
     // Lichthupe öffnet Klappscheinwerfer (9.10e, doc/LICHT.md §9.4): Die Leuchten-Logik des Spiels (0x439360) startet
     // bei einem Wechsel des Lichtschalters die Klappen-Animation im Kanal [model + 0x64] + 0x110 (Startzeit, Dauer,
-    // Von, Ziel; Ziel = Öffnungswinkel model + 0x70 bzw. 0, 1000 ms, Zeit FUN_0053bfd0). LFSP fährt bei ausgeschaltetem
+    // Von, Ziel; Ziel = Öffnungswinkel model + 0x70 bzw. 0, 1000 ms, Zeit kGameTime). LFSP fährt bei ausgeschaltetem
     // Licht nur diese Animation selbst, der Lichtschalter (und damit die Heckleuchten) bleibt unberührt. Das Spiel
     // greift nicht ein, solange Schalter und model + 0x567 gleich bleiben.
     float PopUpValue(const unsigned char * tween, DWORD now)
@@ -1410,10 +1395,10 @@ namespace
     float SlotValue(void * model, int slot);
 
     // Nach einem Neuaufbau zeigt die Engine ein animiertes Teil (Heckspoiler) erst wieder, wenn es sich über eine
-    // ganze Bildgrenze bewegt: FUN_0043e120 liest die Bilddaten über einen Merker je Listeneintrag, der nur bei einem
-    // Wechsel der Bildnummer neu gesucht wird (8.3d; Anstoßen um 0,01 bzw. 0,25 innerhalb desselben Bildes half
-    // nicht). Deshalb nach dem Engine-Update jede Animation für ein Bild um ein ganzes Bild verstellen und im
-    // nächsten Bild zurückstellen, sofern die Engine sie nicht selbst gesetzt hat.
+    // ganze Bildgrenze bewegt: R3DCarLOD__MorphMeshAnims liest die Bilddaten über einen Merker je Listeneintrag, der
+    // nur bei einem Wechsel der Bildnummer neu gesucht wird (8.3d; Anstoßen um 0,01 bzw. 0,25 innerhalb desselben
+    // Bildes half nicht). Deshalb nach dem Engine-Update jede Animation für ein Bild um ein ganzes Bild verstellen und
+    // im nächsten Bild zurückstellen, sofern die Engine sie nicht selbst gesetzt hat.
     void JiggleAnimations(void * model, ModelState & st)
     {
         auto set = reinterpret_cast<SetAnimSlotFn>(kSetAnimSlot);
@@ -1460,17 +1445,18 @@ namespace
     float SlotValue(void * model, int slot);
 
     // ---- Verformte Puffer animierter Teile über den Neuaufbau retten ----
-    // FUN_0043e120 schreibt die verformten Vertices eines animierten Teils in den Puffer Eintrag + 0x40 (16 Byte je
-    // Vertex). Für ein Bild ohne Daten (die Engine setzt den Heckspoiler ausgefahren auf Bild = max, z. B. 4 bei 4
-    // Bildern) schreibt sie nichts und lässt den Puffer stehen. Ein frisch aufgebauter Puffer bleibt dann leer, der
-    // Spoiler fehlt bis zur nächsten Bewegung (8.3d). Deshalb Puffer vorher sichern und danach zurückschreiben.
+    // R3DCarLOD__MorphMeshAnims schreibt die verformten Vertices eines animierten Teils in den Puffer Eintrag + 0x40
+    // (16 Byte je Vertex). Für ein Bild ohne Daten (die Engine setzt den Heckspoiler ausgefahren auf Bild = max, z. B.
+    // 4 bei 4 Bildern) schreibt sie nichts und lässt den Puffer stehen. Ein frisch aufgebauter Puffer bleibt dann leer,
+    // der Spoiler fehlt bis zur nächsten Bewegung (8.3d). Deshalb Puffer vorher sichern und danach zurückschreiben.
     struct SavedPose
     {
         unsigned char * atri = nullptr;
         std::vector< unsigned char > data;
     };
 
-    // Vertexanzahl wie in FUN_0043e120: Unter-Eintrag (dword[0x5E5084] & 0xFFFF0000 | Schicht-Id), drittes Dword.
+    // Vertexanzahl wie in R3DCarLOD__MorphMeshAnims: Unter-Eintrag (dword[0x5E5084] & 0xFFFF0000 | Schicht-Id), drittes
+    // Dword.
     std::uint32_t AnimVertexCount(unsigned char * atri, unsigned layerId)
     {
         if (!atri || layerId == 0xFFFFFFFFu)
@@ -1622,24 +1608,9 @@ namespace
             slotValues[s] = SlotValue(model, s);
         }
         unsigned rebuilt = 0;
-        if (g_rebuildMethod == 2)
-        {
-            // Wie das Menü bei einem Verdeck-Wechsel (FUN_004d1800) und das Spiel beim Laden (0x4420A3):
-            // Schichten zerstören und frisch anlegen. Ein bloßes Neubefüllen (Methode 1) lässt den Heckspoiler
-            // bis zu seiner nächsten Bewegung unsichtbar (8.3d, v3i–v3l). Der Aufbau-Hook trägt die neuen
-            // Schichten wieder ein.
-            st.layers.clear();
-            reinterpret_cast<void (__fastcall *)(void *)>(kRecreateLayers)(model);
-            rebuilt = static_cast<unsigned>(st.layers.size());
-            for (const auto & l : st.layers)
-            {
-                if (At<unsigned>(l.layer, 8) == 1)
-                {
-                    LogLayerParts(model, l.layer, "nach Neuanlage");
-                }
-            }
-        }
-        for (auto it = st.layers.begin(); g_rebuildMethod != 2 && it != st.layers.end();)
+        // Vorhandene Schichten neu befüllen. Neu anlegen wie das Menü (R3DObject__RecreateLayers) setzt die
+        // Varianten-Tabelle zurück, Fenster und Verdeck wirken dann nicht (8.3d v3m, bis v9w RebuildMethod = 2).
+        for (auto it = st.layers.begin(); it != st.layers.end();)
         {
             std::uint32_t vtable = 0;
             void * owner = nullptr;
@@ -1681,35 +1652,11 @@ namespace
         {
             LogPoses(model, st, "nachher");
         }
-        Log("  Modell %p: Geometrie neu aufgebaut (Methode %d, %u Schichten), Verdeck-Slot max %.2f", model,
-            g_rebuildMethod, rebuilt,
+        Log("  Modell %p: Geometrie neu aufgebaut (%u Schichten), Verdeck-Slot max %.2f", model, rebuilt,
             At<float>(model, kModelAnimSlots + kAnimSlotRoof * kAnimSlotSize + 0xC));
     }
 
     // ---- Fenster ----
-    // Textur-Teile aus <auto>D/L.fsh (nur RebuildMode = 2)
-    void RebuildPartList(void * model, unsigned char * car)
-    {
-        if (At<unsigned char>(model, kModelListOn) == 0)
-        {
-            Log("  Modell %p: Teile-Liste inaktiv (+0x47C = 0), kein Neuaufbau", model);
-            return;
-        }
-        const bool hiLod = At<unsigned char>(model, kModelLodByte) > 0x50;
-        auto * mesh = At<std::uint32_t *>(model, kModelMesh + (hiLod ? 4 : 0));
-        auto * table = reinterpret_cast<std::uint32_t *>(car + kCarPartTable);
-        auto * list = static_cast<unsigned char *>(model) + kModelList;
-        const int before = At<int>(list, 0);
-        reinterpret_cast<BuildListFn>(kBuildList)(list, mesh, table);
-        if (g_rebuildMode >= 2)
-        {
-            reinterpret_cast<PaintListFn>(kPaintList)(list, At<int>(model, kModelTpages),
-                                                      reinterpret_cast<int>(car + kCarColours));
-        }
-        Log("  Modell %p: Teile-Liste neu gebaut (Mesh %p, Modus %d, Gruppen %d -> %d)",
-            model, mesh, g_rebuildMode, before, At<int>(list, 0));
-    }
-
     // Varianten der Seitenscheiben aus [Windows] für dieses Auto und diesen Style; nullptr, wenn keine
     const WindowValues * OpenValues(void * model, const ModelState & st, bool log = true)
     {
@@ -1764,10 +1711,6 @@ namespace
             model, st.name.c_str(), style, *reinterpret_cast<unsigned *>(car + kCarFlags),
             st.windowsOpen ? "AUF" : "ZU", table[kPartWindowOuter], table[kPartWindowInner]);
         RebuildGeometry(model, st);
-        if (g_rebuildMode >= 2)
-        {
-            RebuildPartList(model, car);
-        }
     }
 
     // ---- Verdeck (Mesh-Animation Slot 1) ----
@@ -2418,7 +2361,7 @@ namespace
         st.seen = true;
     }
 
-    // ---- Teile-Katalog (alle Geometrie-Teile der .crp, wie FUN_0043c1b0 sie durchläuft) ----
+    // ---- Teile-Katalog (alle Geometrie-Teile der .crp, wie R3DCarLOD__Build sie durchläuft) ----
     // Daten eines Teil-Eintrags: Unter-Eintrag 'Base', Teil/Variante bei +0x44/+0x45 (wie 0x43C282)
     bool ReadPartBase(unsigned char * entry, int & part, int & variant)
     {
@@ -2577,7 +2520,7 @@ namespace
     }
 
     // ---- Messbuild 8.4: Scheiben verschieben ----
-    // Die Zeichenfunktion FUN_0043c830 nimmt die Vertex-Positionen eines Listeneintrags aus Eintrag + 0x40, wenn
+    // Die Zeichenfunktion R3DCarLOD__Draw nimmt die Vertex-Positionen eines Listeneintrags aus Eintrag + 0x40, wenn
     // dort ein Puffer steht (Strom 'vt', 16 Byte je Vertex), sonst aus der .crp. Nicht animierte Teile haben keinen
     // Puffer. Ein eigener Puffer je Eintrag gehört zur Render-Schicht dieses Modells; Gegner mit demselben Auto
     // teilen nur die .crp-Daten und bleiben unverändert.
@@ -2607,7 +2550,8 @@ namespace
         float Mid(int a) const { return (hi[a] + lo[a]) * 0.5f; }
     };
 
-    // Ursprüngliche Positionen eines Teils in einer Schicht: Unter-Eintrag 'vt' | Schicht-Id (wie FUN_0043e120 Bild 0)
+    // Ursprüngliche Positionen eines Teils in einer Schicht: Unter-Eintrag 'vt' | Schicht-Id (wie
+    // R3DCarLOD__MorphMeshAnims Bild 0)
     const float * VertexData(unsigned char * atri, unsigned layerId, std::uint32_t & count)
     {
         count = 0;
@@ -3222,12 +3166,6 @@ namespace
         }
     }
 
-    void __fastcall HookSetRoof(void * feCar, void *, int roof)
-    {
-        Log("Menue: Car.Roof setzen (FUN_004D1800) Wert %d", roof);
-        g_origSetRoof(feCar, roof);
-    }
-
     // ---- Byte-Patch: nur wenn die Originalbytes passen (lfsp_hook.h) ----
     bool PatchBytes(const char * name, std::uintptr_t target, const unsigned char * expected,
                     const unsigned char * replacement, std::size_t size)
@@ -3410,7 +3348,7 @@ namespace
     }
 
     // ---- B15: Welche Liste der Render-Warteschlange zeichnet gerade? (doc/BUGS.md §12) ----
-    // FUN_00466660 leert vier Listen nacheinander: 1 = Strecken-Objekte mit Flag 0x20000 (darunter die fertigen
+    // R_RenderQueueFlush leert vier Listen nacheinander: 1 = Strecken-Objekte mit Flag 0x20000 (darunter die fertigen
     // Wasserspiegelungen), 2 = Flag 0x100000 (Zustand 0x24 = 0xA0), 3 = 0x10000/0x40000 (deckende Szenerie), 4 = weitere.
     // 0 = außerhalb der Warteschlange (Autos, Himmel, HUD). dx11z fragt das je Draw über LfspQueueList ab.
     volatile int g_queueList = 0;
@@ -3459,7 +3397,7 @@ namespace
         }
     }
 
-    // Ersetzt JMP 0x466660 in FUN_00467290: Warteschlange leeren lassen, danach Markierung zurücksetzen.
+    // Ersetzt JMP 0x466660 in R_FlushQueue: Warteschlange leeren lassen, danach Markierung zurücksetzen.
     __declspec(naked) void QueueDrainDetour()
     {
         __asm
@@ -3472,7 +3410,7 @@ namespace
     }
 
     // ---- B21: Dreieck-Clipper von EAGL gegenprüfen (ClipDiag) ----
-    // FUN_00543ae0 schickt jedes Dreieck, das einen Rand schneidet, an den Clipper (cdecl, 14 Argumente):
+    // EAGL_DrawWorldMesh schickt jedes Dreieck, das einen Rand schneidet, an den Clipper (cdecl, 14 Argumente):
     // Indizes a, b, c in die Vertex-Liste v (8 Floats je Vertex: x, y, z im Kamera-Raum mit Sichtfeld |x|, |y| <= z,
     // dann 1/z), OR der Clip-Codes, Guard-Faktor, Attribut-Schalter, near, far; Ausgabe: Zeiger auf das Polygon und Anzahl.
     // LFSP rechnet das Dreieck selbst gegen near/far und |x|, |y| <= z und vergleicht die sichtbare Fläche (x/z, y/z).
@@ -3620,7 +3558,7 @@ namespace
     }
 
     // ---- Leuchten am Modell (11.5d, doc/LICHT.md §9.6) ----
-    // Die Leuchten-Schicht des Automodells (ab 0x43D800) prüft jede Leuchte mit FUN_00443660(model, Nummer) gegen
+    // Die Leuchten-Schicht des Automodells (ab 0x43D800) prüft jede Leuchte mit R3DCar__GetLamp(model, Nummer) gegen
     // ihr Byte in [model + 0x2D4] (0x43D8C4; gespiegelte Hälfte mit eigener Nummer an +0x4E bei 0x43DAC9, x negiert).
     // EBP zeigt dabei auf die Leuchte: Lage +0 (x, y, z am Modell), Farbe +0x40 (0xAARRGGBB, das Spiel nimmt RGB).
     // LFSP merkt sich je Modell Nummer, Lage und Farbe; dx11z fragt das über LfspModelLamps ab.
@@ -3749,7 +3687,7 @@ namespace
         return on & ~0xFFu;
     }
 
-    // Ersetzt CALL FUN_00443660 (thiscall, 1 Argument) an beiden Stellen: ECX = Modell, [ESP + 4] = Lampennummer,
+    // Ersetzt CALL R3DCar__GetLamp (thiscall, 1 Argument) an beiden Stellen: ECX = Modell, [ESP + 4] = Lampennummer,
     // EBP = Leuchte. LampTest prüft die Leuchte über das Original, Rückgabe in AL.
     __declspec(naked) void LampTestDetour()
     {
@@ -3779,7 +3717,7 @@ namespace
         }
     }
 
-    // ---- Glow der Leuchten FUN_0043CDD0 (9.10f, doc/LICHT.md §9.7) ----
+    // ---- Glow der Leuchten Car_DrawLampGlow (9.10f, doc/LICHT.md §9.7) ----
     // Helligkeit b = Winkelfaktor × Stärke [ebp + 0x10]: Größe ∝ b, Alpha = (int)(b × 255) & 0xFF (0x43D3BA),
     // Tiefenversatz = round(−20000 × b × [[0x628130] + 0xC] / Abstand²) (0x43D44C, Sprite +0x10 → State 0x18).
     // Ab ~92 m rundet der Versatz auf 0 (B23); das behebt nfs5_enhanced selbst ([Detail], Hook LampGlowDepth).
@@ -3816,28 +3754,28 @@ namespace
     }
 
     // ---- HUD-Instrumente nach Lichtschalter (11.3, doc/LICHT.md §10) ----
-    // Tacho (FUN_0042e710) und Drehzahlmesser (FUN_0042f3a0) wählen beim Aufbau des HUD Zifferblatt und Zeiger nach dem
-    // Nachtflag 0x628A28 aus Namenstabellen [Tag, Nacht] und legen über FUN_004212a0 vier Bild-Objekte an (Instrument
-    // + 0xC4/0xC8/0xCC/0xD0 = Felder 0x31..0x34; 0x31 Zifferblatt, 0x33/0x34 Zeiger, 0x32 Rahmen gleich). LFSP legt
-    // dazu die Bilder der anderen Fassung an und tauscht im Rennen je nach Lichtschalter (car + 0xD87 Bit 0, nur L;
-    // die Lichthupe ändert den Schalter nicht). Vor dem Abbau stellt LFSP die Bilder des Spiels zurück und gibt die
-    // eigenen über ihren Destruktor (vtable Slot 0, Argument 1) frei, wie FUN_004215f0 es mit seinen macht.
+    // Tacho (HSpeedometer__HSpeedometer) und Drehzahlmesser (HTach__HTach) wählen beim Aufbau des HUD Zifferblatt und
+    // Zeiger nach dem Nachtflag 0x628A28 aus Namenstabellen [Tag, Nacht] und legen über kGaugeCreate vier Bild-Objekte
+    // an (Instrument + 0xC4/0xC8/0xCC/0xD0 = Felder 0x31..0x34; 0x31 Zifferblatt, 0x33/0x34 Zeiger, 0x32 Rahmen
+    // gleich). LFSP legt dazu die Bilder der anderen Fassung an und tauscht im Rennen je nach Lichtschalter (car +
+    // 0xD87 Bit 0, nur L; die Lichthupe ändert den Schalter nicht). Vor dem Abbau stellt LFSP die Bilder des Spiels
+    // zurück und gibt die eigenen über ihren Destruktor (vtable Slot 0, Argument 1) frei, wie kGaugeDtor es mit seinen
+    // macht.
     constexpr std::uintptr_t kGaugeCreate     = 0x4212A0;
     constexpr std::uintptr_t kGaugeCallSpeedo = 0x42E7FB;
     constexpr std::uintptr_t kGaugeCallTach   = 0x42F464;
     constexpr std::uintptr_t kGaugeDtorDelete = 0x421580; // vtable 0x5B2AAC Slot 0 (thiscall, Flags)
     constexpr std::uintptr_t kGaugeDtor       = 0x4215F0; // von den Destruktoren der Tacho-/Drehzahl-Klassen
-    constexpr std::uintptr_t kHudAlloc        = 0x59EF90; // cdecl(Größe)
     constexpr std::uintptr_t kHudImage        = 0x422DF0; // Bild-Objekt anlegen und Grafik laden (thiscall, 10 Args)
     constexpr std::size_t kGaugeSlots[3]      = { 0xC4, 0xCC, 0xD0 };
-    // Bildnummer: FUN_00422df0 vergibt image + 0x100 = [0x60C9A0]++; FUN_0041a180 schreibt die Quads jedes Bildes in
+    // Bildnummer: kHudImage vergibt image + 0x100 = [0x60C9A0]++; Hud_QueueRectList schreibt die Quads jedes Bildes in
     // einen Puffer mit fünf Plätzen je Nummer (0x60AB18 …), angelegt für die Bilder des HUD. Zusätzliche Bilder dürfen
     // keine neuen Nummern verbrauchen (v6k: Absturz 0x53879E, weil spätere HUD-Bilder hinter den Puffer kamen).
     constexpr std::uintptr_t kHudImageIndex   = 0x60C9A0;
     constexpr std::size_t kImageIndex         = 0x100;
-    // Ein Bild darf im Rennen nicht freigegeben werden: sein Destruktor (FUN_00423690) leert den ganzen Grafik-Cache
-    // 0x60C99C aller HUD-Bilder. Die eigenen Bilder entstehen deshalb beim Aufbau und gehen erst mit dem Instrument.
-    // Namenstabellen [Tag, Nacht]: tach, needle, speedK, speedM, needle2
+    // Ein Bild darf im Rennen nicht freigegeben werden: sein Destruktor (HGraphicVisual__Destroy) leert den ganzen
+    // Grafik-Cache 0x60C99C aller HUD-Bilder. Die eigenen Bilder entstehen deshalb beim Aufbau und gehen erst mit dem
+    // Instrument. Namenstabellen [Tag, Nacht]: tach, needle, speedK, speedM, needle2
     constexpr std::uintptr_t kGaugeNames[5]   = { 0x5CCFCC, 0x5CCFD4, 0x5CCEFC, 0x5CCF04, 0x5CCF0C };
 
     using GaugeCreateFn = void * (__thiscall *)(void * gauge, std::uint32_t, std::uint32_t, std::uint32_t, std::uint32_t, std::uint32_t, std::uint32_t, std::uint32_t, std::uint32_t, std::uint32_t, std::uint32_t, std::uint32_t, std::uint32_t, std::uint32_t, std::uint32_t, std::uint32_t, std::uint32_t, std::uint32_t, std::uint32_t, std::uint32_t, std::uint32_t, std::uint32_t, std::uint32_t, std::uint32_t, std::uint32_t);
@@ -3881,7 +3819,7 @@ namespace
     void * NewHudImage(const char * name, std::uint32_t p2, std::uint32_t p3, std::uint32_t p4, std::uint32_t p5,
                        std::uint32_t p6, std::uint32_t p10)
     {
-        void * memory = reinterpret_cast<HudAllocFn>(kHudAlloc)(0x10C);
+        void * memory = reinterpret_cast<HudAllocFn>(kGameNew)(0x10C);
         if (!memory)
         {
             return nullptr;
@@ -3892,7 +3830,7 @@ namespace
     void * __fastcall HookGaugeCreate(void * gauge, void *, std::uint32_t a1, std::uint32_t a2, std::uint32_t a3, std::uint32_t a4, std::uint32_t a5, std::uint32_t a6, std::uint32_t a7, std::uint32_t a8, std::uint32_t a9, std::uint32_t a10, std::uint32_t a11, std::uint32_t a12, std::uint32_t a13, std::uint32_t a14, std::uint32_t a15, std::uint32_t a16, std::uint32_t a17, std::uint32_t a18, std::uint32_t a19, std::uint32_t a20, std::uint32_t a21, std::uint32_t a22, std::uint32_t a23, std::uint32_t a24)
     {
         void * result = reinterpret_cast<GaugeCreateFn>(kGaugeCreate)(gauge, a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11, a12, a13, a14, a15, a16, a17, a18, a19, a20, a21, a22, a23, a24);
-        // Argumente wie FUN_004212a0: a3 Zifferblatt (Feld 0x31), a5 Zeiger (0x34), a7 Zeiger (0x33)
+        // Argumente wie kGaugeCreate: a3 Zifferblatt (Feld 0x31), a5 Zeiger (0x34), a7 Zeiger (0x33)
         int vDial = -1;
         int vNeedle = -1;
         int vNeedle2 = -1;
@@ -4019,10 +3957,10 @@ namespace
     // ---- Kamera: Cinematic (11.1) und Action (11.2), doc/KAMERA.md ----
     // Kamera-Zustand je Spieler ab 0x627E80 (Abstand 0x10C): +0 Zielauto, +0x24 Position, +0x38 FOV-Ziel, +0x58 FOV
     // (halber Winkel in Grad), +0x7C Drehung 3x3, +0xBC Typ (Wort, Namen wie fe.txt: 2..4 TailCam, 12 TVCam …),
-    // +0xBE Platz in der Liste der Kamerataste, +0xC0 Flags (Bit 7 = Wiederholung). FUN_00463c30 rechnet je Takt die
-    // Kamera nach Typ, FUN_00464f80 baut daraus je Bild die View-Matrix, FUN_00465a60 ist die Kamerataste.
-    // Cinematic nutzt den Regisseur der Wiederholung: FUN_00413b80 prüft die Trigger aus *_cameras.scn gegen jedes
-    // Auto (car + 0x10E4 = Kamera der letzten Zone) und stellt mit FUN_00413960 die Streckenkamera ein.
+    // +0xBE Platz in der Liste der Kamerataste, +0xC0 Flags (Bit 7 = Wiederholung). Game_CamTick rechnet je Takt die
+    // Kamera nach Typ, Game_CamView baut daraus je Bild die View-Matrix, Game_CamCycle ist die Kamerataste.
+    // Cinematic nutzt den Regisseur der Wiederholung: Game_CamDirector prüft die Trigger aus *_cameras.scn gegen jedes
+    // Auto (car + 0x10E4 = Kamera der letzten Zone) und stellt mit Game_CamApplyTrackCamera die Streckenkamera ein.
     constexpr std::uintptr_t kCamTick     = 0x463C30;
     constexpr std::uintptr_t kCamView     = 0x464F80; // cdecl(Spieler, out, Spiegel)
     constexpr std::uintptr_t kCamCycle    = 0x465A60; // cdecl(Spieler)
@@ -4037,7 +3975,6 @@ namespace
     constexpr std::uintptr_t kCarCount    = 0x5E8BFC;
     constexpr std::uintptr_t kPlayerIndex = 0x65741C;
     constexpr std::uintptr_t kFollowIndex = 0x606858; // Auto, dem der Regisseur folgt
-    constexpr std::uintptr_t kGameMode    = 0x5E99F4; // < 2 Rennen, >= 2 Wiederholung
     constexpr std::uintptr_t kFrameViews  = 0x628140; // -> +4 Haupt-View (View + 0x130 = halbes FOV)
     constexpr std::uintptr_t kCamList     = 0x658294; // car[0].camera: vier Kameratypen der Kamerataste
     constexpr std::size_t kCarPos = 0x330, kCarVel = 0x33C, kCarRight = 0x364, kCarUp = 0x370, kCarFwd = 0x37C;
@@ -4396,7 +4333,7 @@ namespace
         // Zonen-Kamera, wenn sie eine Streckenkamera setzt und nah ist; sonst die nächste Streckenkamera (v6l blieb
         // bis zur ersten Zone auf der Verfolgerkamera, car + 0x10E4 ist zu Rennbeginn 0)
         const float * carPos = &At<float>(car, kCarPos);
-        // [0x628168] -> vector { Anfang, Ende, Kapazität } (wie FUN_0046d980); v6n las den Vektor selbst als Liste
+        // [0x628168] -> vector { Anfang, Ende, Kapazität } (wie Trk_ScnGetCamera); v6n las den Vektor selbst als Liste
         auto * const * list = *reinterpret_cast<unsigned char * const * const *>(*reinterpret_cast<std::uintptr_t *>(kCamElems));
         auto distance2 = [&](int i) {
             unsigned char * e = list[i];
@@ -4528,7 +4465,7 @@ namespace
         v[2] = -x * s + z * c;
     }
 
-    // Rest der View wie am Ende von FUN_00464f80 neu aufbauen (nach Änderung von Position/Drehung in out)
+    // Rest der View wie am Ende von Game_CamView neu aufbauen (nach Änderung von Position/Drehung in out)
     void RebuildView(float * out)
     {
         reinterpret_cast<TransposeFn>(0x532A00)(out + 3, out + 0xF);
@@ -4539,7 +4476,7 @@ namespace
         reinterpret_cast<VecMatFn>(0x532A40)(1, negPos, out + 0xF, out + 0xC);
     }
 
-    // Motorgeräusch (doc/FENSTER-VERDECK.md §5a): FUN_004ac780(Platz, Lautstärke, Tonhöhe, ...) gibt den Motorton
+    // Motorgeräusch (doc/FENSTER-VERDECK.md §5a): Snd_EngineVoiceOut(Platz, Lautstärke, Tonhöhe, ...) gibt den Motorton
     // aus; in der Innenansicht des eigenen Autos hebt LFSP die Lautstärke bei offenem Verdeck/offenen Fenstern an.
     using EngineVoiceFn = void (__cdecl *)(int, int, int, int, int, int, int, int);
     EngineVoiceFn g_origEngineVoice = nullptr;
@@ -4677,7 +4614,7 @@ namespace
     volatile LONG g_freeWheel = 0;
 
     // ---- Menükamera (doc/KAMERA.md §6) ----
-    // Das Frontend zeichnet seinen 3D-Raum (Garage = Hauptmenü, Händler, Streckenwahl …) in FUN_004d2f30 mit der
+    // Das Frontend zeichnet seinen 3D-Raum (Garage = Hauptmenü, Händler, Streckenwahl …) in FE_DrawDebugInfo mit der
     // View FRONT_END + 0xFC. Deren Kamerablock (+0xB8, Aufbau wie bei Game_ViewSetRotation/-Position) setzt das Spiel
     // im Menü nicht je Bild; LFSP schreibt dort die eigene Kamera hinein. Rechte Maustaste halten: Maus = Blick,
     // Tasten wie bei der Freecam (Numpad 8/5/4/6 vor/zurück/seitlich, 9/3 hoch/runter, 7/1 und / * Blick), Mausrad
@@ -5053,10 +4990,11 @@ namespace
         }
     }
 
-    // Drehscheibe im Menü: FECar3DControl::Update dreht das Auto nach der Zeit (FUN_0053c2e0 an 0x4C086C), die Räume
-    // drehen Licht/Schatten (FESpinning3DRoom 0x4EA0AE) bzw. die Bühne des Händlers (0x4E8CF5) mit. Diese drei Aufrufe
-    // holen die Zeit hier: solange die Menükamera aktiv ist, steht sie still, danach läuft sie ohne Sprung weiter.
-    constexpr std::uintptr_t kTimerNow = 0x6B7C7C; // Zeit des Spiels (FUN_0053c2e0 liest nur diesen Wert)
+    // Drehscheibe im Menü: FECar3DControl::Update dreht das Auto nach der Zeit (Sys_TimerGetTicks an 0x4C086C), die
+    // Räume drehen Licht/Schatten (FESpinning3DRoom 0x4EA0AE) bzw. die Bühne des Händlers (0x4E8CF5) mit. Diese drei
+    // Aufrufe holen die Zeit hier: solange die Menükamera aktiv ist, steht sie still, danach läuft sie ohne Sprung
+    // weiter.
+    constexpr std::uintptr_t kTimerNow = 0x6B7C7C; // Zeit des Spiels (Sys_TimerGetTicks liest nur diesen Wert)
     bool g_spinStopped = false;
     int g_spinFrozen = 0; // Drehzeit beim Anhalten
     int g_spinOffset = 0; // insgesamt angehaltene Zeit
@@ -5078,7 +5016,7 @@ namespace
         return stop ? g_spinFrozen : now - g_spinOffset;
     }
 
-    // Ersatz für CALL FUN_0053c2e0: das Original ändert nur EAX
+    // Ersatz für CALL Sys_TimerGetTicks: das Original ändert nur EAX
     __declspec(naked) void MenuSpinTimeDetour()
     {
         __asm
@@ -5312,7 +5250,7 @@ namespace
         {
             At<float>(view, 0x130) = g_cockpitFov * 0.5f;
         }
-        // Mindest-FOV für Außenansichten: der Zoom der Streckenkameras (FUN_00462b80) verengt das FOV
+        // Mindest-FOV für Außenansichten: der Zoom der Streckenkameras (Game_CamTrackZoom) verengt das FOV
         // mit dem Abstand ohne Untergrenze; gilt auch in der Wiederholung (daher nicht InRace()).
         // (Heranfahren an das Auto statt weiterem FOV wurde getestet und verworfen, 👤.)
         if (g_replayMinFov > 0.0f && view && car && !InFrontend() && CamType(0) > 1)
@@ -5329,9 +5267,10 @@ namespace
                         At<float>(view, 0x18));
                 }
                 At<float>(view, 0x130) = minHalf;
-                // Near-Plane: der Zoom schiebt sie mit (37,5 - FOV/2) / (FOV/2) weit nach vorn (FUN_00462b80,
+                // Near-Plane: der Zoom schiebt sie mit (37,5 - FOV/2) / (FOV/2) weit nach vorn (Game_CamTrackZoom,
                 // view + 0x18); bei bis zu ~12 m schnitt sie das herangefahrene Auto und die Straße ab (👤 Screenshot).
-                // Hier denselben Wert wie das Spiel für das Mindest-FOV nehmen, dann FUN_004670f0 wie das Original.
+                // Hier denselben Wert wie das Spiel für das Mindest-FOV nehmen, dann Game_ViewApplyNear wie das
+                // Original.
                 const float nearPlane = minHalf < 37.5f ? std::fmax((37.5f - minHalf) / minHalf, 0.2f) : 0.5f;
                 if (At<float>(view, 0x18) > nearPlane)
                 {
@@ -5588,15 +5527,16 @@ namespace
     // Menü-Listen scrollen (10.1, doc/MENU.md): seit v7s in nfs5_enhanced (LHedit, [Menu] in nfs5_enhanced.ini).
 
     // ---- Verkehr (Phase 12): Messung ----
-    // Rennaufbau im Menü FUN_004ECF00 schreibt die Befehlsliste für das Rennen; Verkehrsautos legt er mit
-    // FUN_004EEDA0 (Typ 4, Name "Traffic") an, Modell aus dem Strecken-Datensatz +0x7C (7 IDs, i % 7).
+    // Rennaufbau im Menü kRaceSetup schreibt die Befehlsliste für das Rennen; Verkehrsautos legt er mit
+    // kRaceCar (Typ 4, Name "Traffic") an, Modell aus dem Strecken-Datensatz +0x7C (7 IDs, i % 7).
     constexpr std::uintptr_t kRaceSetup   = 0x4ECF00;
     constexpr std::uintptr_t kRaceCar     = 0x4EEDA0;
     constexpr std::uintptr_t kModelById   = 0x4F4400;
     constexpr std::uintptr_t kSimAiConfig = 0x4068F0;
     constexpr std::uintptr_t kFeMode      = 0x690AAC; // Spielart im Menü (0 Einzelrennen, 4 Turnier ...)
     constexpr std::uintptr_t kCarModels   = 0x6919FC; // Zeiger auf Vektor der Fahrzeugmodelle (erstes short = ID)
-    constexpr std::uintptr_t kPorscheModels = 0x6919F0; // Porsches (Art +0x1F4 = 0) mit vorhandener .crp (FUN_004F3E40)
+    // Porsches (Art +0x1F4 = 0) mit vorhandener .crp (FE_RefreshCarListsForGameType)
+    constexpr std::uintptr_t kPorscheModels = 0x6919F0;
 
     using RaceSetupFn   = void(__cdecl *)(int *);
     using RaceCarFn     = void(__fastcall *)(void *, void *, int, int *, int, const char *, int, char, char, char);
@@ -5733,14 +5673,14 @@ namespace
         return rec;
     }
 
-    // Rücksprung des Modell-Lookups in der Verkehrsschleife von FUN_004ECF00 (Aufruf bei 0x4ED4DB)
+    // Rücksprung des Modell-Lookups in der Verkehrsschleife von kRaceSetup (Aufruf bei 0x4ED4DB)
     constexpr std::uintptr_t kTrafficLookupReturn = 0x4ED4E0;
 
     // ESI an der Aufrufstelle 0x4ED4DB = Strecken-Datensatz (das Spiel liest dort mov dx,[esi+edx*2+0x7C])
     std::uintptr_t g_lookupEsi = 0;
 
     // 12.6: Porsche statt Verkehrsmodell. Alle Fahrzeuge aus nfs5.car haben denselben Datensatz (Art +0x1F4:
-    // 0 Porsche, 1 Verkehr, 2 Polizei); die Polizei-Porsches gehen schon denselben Weg (FUN_004EE3B0, FUN_004EEDA0).
+    // 0 Porsche, 1 Verkehr, 2 Polizei); die Polizei-Porsches gehen schon denselben Weg (kCarInstance, kRaceCar).
     // Beutel wie oben, über alle verfügbaren Porsches.
     std::uint32_t g_porscheSeed = GetTickCount() | 1;
 
@@ -5807,9 +5747,9 @@ namespace
     }
 
     // ---- Verkehr (12.2): Anzahl je Menüstufe ----
-    // FUN_004FC0B0 (cdecl, ECX wird durchgereicht) liefert in *traffic die Anzahl; im Einzelrennen 0/2/5/7 je Stufe.
+    // kTrackRecord (cdecl, ECX wird durchgereicht) liefert in *traffic die Anzahl; im Einzelrennen 0/2/5/7 je Stufe.
     // Nur der Aufruf im Rennaufbau (0x4ED2B5) wird umgerechnet, danach kürzt das Spiel auf 9 Autos gesamt bzw. mit
-    // [Cars] MaxCars auf MaxCars (InstallCarLimit setzt die Grenze in FUN_004ECF00).
+    // [Cars] MaxCars auf MaxCars (InstallCarLimit setzt die Grenze in kRaceSetup).
     constexpr std::uintptr_t kTrackRecord = 0x4FC0B0;
     constexpr std::uintptr_t kTrafficCountReturn = 0x4ED2BA;
     using TrackRecordFn = char *(__cdecl *)(int, int *, char *, char *, int *);
@@ -5893,7 +5833,7 @@ namespace
         Log("Verkehr: Rennaufbau fertig, letzter Befehl 0x%X = %d", end[-2], end[-1]);
     }
 
-    // FUN_004ECF00 endet mit ret (cdecl, ein Argument), Ghidra zeigt es als thiscall. v7k/v7l hängten sich als
+    // kRaceSetup endet mit ret (cdecl, ein Argument), Ghidra zeigt es als thiscall. v7k/v7l hängten sich als
     // thiscall ein (ret 4) und zerstörten den Stapel. ECX wird unverändert ans Original weitergegeben.
     __declspec(naked) void HookRaceSetup()
     {
@@ -5916,7 +5856,7 @@ namespace
     void __cdecl HookSimAiConfig()
     {
         g_origSimAiConfig();
-        const int count = *reinterpret_cast<int *>(0x5E8B58);
+        const int count = *reinterpret_cast<int *>(kCarListCount);
         Log("Verkehr: Simulation %d Autos (NUMCARS %d, Objekte %d), TRAFFIC_DENSITY %d", count,
             *reinterpret_cast<int *>(0x658080), *reinterpret_cast<int *>(0x65807C), *reinterpret_cast<int *>(0x657420));
         for (int i = 0; i < count && i < g_maxCars; ++i)
@@ -6007,23 +5947,24 @@ namespace
         }
     }
 
-    // dx11z und nfs5_enhanced (Interpolation) lesen die Liste aller Autos selbst an 0x5E8B34, höchstens 9 Einträge.
-    // Nach jedem Eintrag (FUN_0040F160, cdecl) spiegelt LFSP die ersten 9 der verlegten Liste dorthin zurück.
+    // dx11z und nfs5_enhanced (Interpolation) holen die verlegte Liste über LfspCarList. Wer die alte Stelle 0x5E8B34
+    // liest (tyresmoke.cpp, dx11z und nfs5_enhanced ohne den Export), findet dort die ersten 9 Einträge.
+    // Nach jedem Eintrag (Sim_SortCarIntoLists, cdecl) spiegelt LFSP die ersten 9 der verlegten Liste dorthin zurück.
     using CarAddFn = void(__cdecl *)(int);
     CarAddFn g_origCarAdd = nullptr;
 
     void __cdecl HookCarAdd(int car)
     {
         g_origCarAdd(car);
-        std::memcpy(reinterpret_cast<void *>(0x5E8B34), g_carLimitNew[0], kGameCars * 4);
+        std::memcpy(reinterpret_cast<void *>(kCarList), g_carLimitNew[0], kGameCars * 4);
     }
 
     // Gespeicherte Wiederholungen: die Datei enthält nur die Rennzustands-Kopie mit 9 Beschreibungen. LFSP legt
-    // die übrigen in lfsp_replays\<Prüfsumme der Kopie>.bin ab und lädt sie wieder (FUN_0059E170 schreibt,
-    // FUN_004146F0 lädt nach 0x5E9A20). Fehlt die Datei bei mehr als 9 Autos, wird NUMCARS der Kopie auf 9 gekürzt;
-    // hat die Wiederholung mehr Autos als MaxCars jetzt erlaubt, auf MaxCars (auch bei MaxCars = 9, dann ohne Datei).
-    // Hinter den Beschreibungen steht der Dateiname der Wiederholung; fehlt diese Datei, löscht LFSP die Begleitdatei
-    // beim nächsten Speichern (CleanReplaySidecars).
+    // die übrigen in lfsp_replays\<Prüfsumme der Kopie>.bin ab und lädt sie wieder (File_GameSaveQuiet schreibt,
+    // Game_LoadReplayFile lädt nach 0x5E9A20). Fehlt die Datei bei mehr als 9 Autos, wird NUMCARS der Kopie auf 9
+    // gekürzt; hat die Wiederholung mehr Autos als MaxCars jetzt erlaubt, auf MaxCars (auch bei MaxCars = 9, dann ohne
+    // Datei). Hinter den Beschreibungen steht der Dateiname der Wiederholung; fehlt diese Datei, löscht LFSP die
+    // Begleitdatei beim nächsten Speichern (CleanReplaySidecars).
     constexpr std::uintptr_t kReplayBuf = 0x5E9A20;
     constexpr std::uint32_t kRaceStateSize = 0x3E24;
     constexpr std::uint32_t kReplayNumCars = 0x658080 - 0x6573E8; // NUMCARS in der Rennzustands-Kopie
@@ -6212,15 +6153,14 @@ namespace
         }
     }
 
-    // Auch mit MaxCars = 9: eine mit mehr Autos gespeicherte Wiederholung kürzen (HookReplayLoad)
+    // Anfang von Game_LoadReplayFile (0x4146F0), Hook-Stelle von HookReplayLoad
+    constexpr unsigned char kReplayLoadBytes[] = { 0x83, 0xEC, 0x54, 0xA1, 0x60, 0xB3, 0x65, 0x00 };
+
+    // Nach InstallCarLimit, mit jedem MaxCars: Begleitdatei laden (MaxCars > 9) bzw. eine mit mehr Autos
+    // gespeicherte Wiederholung kürzen (HookReplayLoad)
     void InstallReplayGuard()
     {
-        if (g_maxCars > kGameCars)
-        {
-            return; // InstallCarLimit setzt denselben Hook
-        }
-        static const unsigned char kReplayLoadBytes[] = { 0x83, 0xEC, 0x54, 0xA1, 0x60, 0xB3, 0x65, 0x00 };
-        InstallHook("Autos Wiederholung kuerzen", 0x4146F0, kReplayLoadBytes, sizeof(kReplayLoadBytes),
+        InstallHook("Autos Wiederholung laden", 0x4146F0, kReplayLoadBytes, sizeof(kReplayLoadBytes),
                     reinterpret_cast<void *>(&HookReplayLoad), reinterpret_cast<void **>(&g_origReplayLoad));
     }
 
@@ -6242,12 +6182,12 @@ namespace
             return;
         }
         const CarLimitCode code[] = {
-            // Menü: Summe aller Autos höchstens 9 (FUN_004ECF00)
+            // Menü: Summe aller Autos höchstens 9 (kRaceSetup)
             { 0x4ED389, { 0x83, 0xF9, 0x09 }, 3, nullptr, g_maxCars, 2, 1 },
             { 0x4ED38E, { 0xB8, 0x09, 0x00, 0x00, 0x00 }, 5, nullptr, g_maxCars, 1, 4 },
             // Ton je Auto 0x6563C8: Löschlänge 8 Dwords
             { 0x4A876E, { 0xB9, 0x08, 0x00, 0x00, 0x00 }, 5, nullptr, g_maxCars, 1, 4 },
-            // Pool der KI-Zustände (FUN_0040B490/FUN_0040B4B0): Löschlänge 10 Belegt-Flags
+            // Pool der KI-Zustände (AI_StatePoolClear/AI_StatePoolClear2): Löschlänge 10 Belegt-Flags
             { 0x40B491, { 0xB9, 0x0A, 0x00, 0x00, 0x00 }, 5, nullptr, 2 * g_maxCars, 1, 4 },
             { 0x40B4B1, { 0xB9, 0x0A, 0x00, 0x00, 0x00 }, 5, nullptr, 2 * g_maxCars, 1, 4 },
             // Beschreibungen: sichern, zurückholen, löschen
@@ -6282,10 +6222,9 @@ namespace
             }
         }
         // Die Hooks aus Schritt 3 ebenso: ohne sie liefe MaxCars ohne Begleitdateien der Wiederholungen und ohne
-        // Spiegel der Liste an 0x5E8B34 (dx11z, nfs5_enhanced).
+        // Spiegel der Liste an 0x5E8B34 (Leser der alten Stelle).
         static const unsigned char kCarAddBytes[] = { 0x53, 0x55, 0x8B, 0x6C, 0x24, 0x0C };
         static const unsigned char kFileWriteBytes[] = { 0x8B, 0x44, 0x24, 0x04, 0x81, 0xEC, 0x04, 0x01, 0x00, 0x00 };
-        static const unsigned char kReplayLoadBytes[] = { 0x83, 0xEC, 0x54, 0xA1, 0x60, 0xB3, 0x65, 0x00 };
         struct HookSite
         {
             std::uintptr_t at;
@@ -6384,8 +6323,7 @@ namespace
 
         InstallHook("Autos Wiederholung speichern", 0x59E170, kFileWriteBytes, sizeof(kFileWriteBytes),
                     reinterpret_cast<void *>(&HookFileWrite), reinterpret_cast<void **>(&g_origFileWrite));
-        InstallHook("Autos Wiederholung laden", 0x4146F0, kReplayLoadBytes, sizeof(kReplayLoadBytes),
-                    reinterpret_cast<void *>(&HookReplayLoad), reinterpret_cast<void **>(&g_origReplayLoad));
+        // Game_LoadReplayFile hakt InstallReplayGuard ein (auch mit MaxCars = 9)
         InstallHook("Autos Liste spiegeln", 0x40F160, kCarAddBytes, sizeof(kCarAddBytes),
                     reinterpret_cast<void *>(&HookCarAdd), reinterpret_cast<void **>(&g_origCarAdd));
 
@@ -6413,10 +6351,11 @@ namespace
     }
 
     // 12.4g: Einsetzen der Verkehrsautos (VERKEHR.md §4d). Ein Auto, das aus dem Bild fällt, wartet im Zustand
-    // FUN_0040DE10 zufällig 1..Tabelle[Anzahl Verkehrsautos] Takte (0x5CC4A0, 12 Einträge 25..1200) und fährt wieder
-    // ein, solange weniger als Tabelle 0x5CC480 (5, im Modus 1: 1) fahren. Ab 12 Verkehrsautos las das Spiel hinter
-    // der Tabelle (Index 15 = 12 Takte): alle warteten fast nicht, mehrere setzten an derselben Stelle ein.
-    std::int32_t g_trafficDelay[16 + 1] = {};
+    // AIState_Purgatory zufällig 1..Tabelle[Anzahl Verkehrsautos] Takte (0x5CC4A0, 12 Einträge 25..1200) und fährt
+    // wieder ein, solange weniger als Tabelle 0x5CC480 (5, im Modus 1: 1) fahren. Ab 12 Verkehrsautos las das Spiel
+    // hinter der Tabelle (Index 15 = 12 Takte): alle warteten fast nicht, mehrere setzten an derselben Stelle ein.
+    // Index ist die Anzahl der Verkehrsautos, höchstens MaxCars - 1; ein Eintrag Reserve.
+    std::int32_t g_trafficDelay[kMaxCarsLimit + 1] = {};
     std::int32_t g_trafficActiveTable[8] = {};
 
     void InstallTrafficSpawn()
@@ -6424,7 +6363,7 @@ namespace
         static const unsigned char kDelayBytes[]  = { 0x0F, 0xAF, 0x04, 0x8D, 0xA0, 0xC4, 0x5C, 0x00 };
         static const unsigned char kActiveBytes[] = { 0x8B, 0x3C, 0x95, 0x80, 0xC4, 0x5C, 0x00 };
         const auto * game = reinterpret_cast<const std::int32_t *>(0x5CC4A0);
-        for (int i = 0; i <= 16; ++i)
+        for (int i = 0; i <= kMaxCarsLimit; ++i)
         {
             g_trafficDelay[i] = i < 12 ? game[i] : game[11] + 100 * (i - 11);
         }
@@ -6451,7 +6390,7 @@ namespace
         }
     }
 
-    // 12.7: Spurwahl (VERKEHR.md §4c). FUN_00401A00 zieht von der Wertung der Spuren auf der Gegenfahrbahn für
+    // 12.7: Spurwahl (VERKEHR.md §4c). AI_ScoreOncomingLane zieht von der Wertung der Spuren auf der Gegenfahrbahn für
     // Verkehrsautos nur 12 ab; ein langsameres Auto davor wiegt mehr, also schert der Verkehr aus, ohne schneller zu
     // sein. Mit Overtake = 0 wird der Abzug -1000: Verkehr bleibt auf seiner Seite und kehrt sonst dorthin zurück.
     void InstallTrafficOvertake()
@@ -6643,8 +6582,8 @@ namespace
                   reinterpret_cast<void *>(&TrafficFollowDetour));
     }
 
-    // 12.8: Lacke des Verkehrs (VERKEHR.md §3). Die Verkehrsschleife von FUN_004ECF00 würfelt vier Zufallsbytes
-    // (FUN_00538040) und gibt sie als alle vier Farben (ARGB, wie car[N].colorconfig in fe_out.txt) an FUN_004EE3B0
+    // 12.8: Lacke des Verkehrs (VERKEHR.md §3). Die Verkehrsschleife von kRaceSetup würfelt vier Zufallsbytes
+    // (Sys_Rand) und gibt sie als alle vier Farben (ARGB, wie car[N].colorconfig in fe_out.txt) an kCarInstance
     // (thiscall, ret 0x1C). LFSP leitet nur diesen Aufruf (0x4ED542) um und setzt eine Farbe aus [Traffic] Colours,
     // nach Gewicht gezogen und in der Helligkeit leicht gestreut.
     constexpr std::uintptr_t kCarInstance = 0x4EE3B0;
@@ -6735,13 +6674,14 @@ namespace
     }
 
     // ---- Auspuffrauch bei Motorschaden (doc/knowledge.md) ----
-    // Jedes Auto hat einen Partikel-Satz (FUN_0043ee10, car + 0x704) mit 11 fest verdrahteten Emittern (Reifenrauch,
-    // Funken, Wasser, Staub). Er wird je Bild in FUN_0043ef80 gefüllt und in eine Menge eingetragen; FUN_0043f6e0
-    // zeichnet (vtable +4), FUN_0043f660 rechnet weiter (vtable +8) und leert die Menge. LFSP legt je Satz einen
-    // zwölften Emitter mit dem System "VehicleExhaust" aus GameData/Render/particle.dat (Tag VEXH) an und hängt
-    // ihn an dieselben drei Stellen. Motorschaden = FUN_004938a0(car), 0..300 (Leistung x (1 - Schaden / 300)).
-    // Dazu Abgasdampf ohne Schaden (Wunsch 2026-12-07): leicht im Stand (Leerlauf, ausgeblendet bis kIdleFade m/s),
-    // dauerhaft bei Regen, mehr bei Schnee (kalte Luft, das Wasser im Abgas kondensiert). Regen/Schnee 0..1 aus
+    // Jedes Auto hat einen Partikel-Satz (R3DCarParticle__Ctor, car + 0x704) mit 11 fest verdrahteten Emittern
+    // (Reifenrauch, Funken, Wasser, Staub). Er wird je Bild in R3DCarParticle__Update gefüllt und in eine Menge
+    // eingetragen; Car_ParticlesDrawAll zeichnet (vtable +4), Car_ParticlesTickAll rechnet weiter (vtable +8) und leert
+    // die Menge. LFSP legt je Satz einen zwölften Emitter mit dem System "VehicleExhaust" aus
+    // GameData/Render/particle.dat (Tag VEXH) an und hängt ihn an dieselben drei Stellen. Motorschaden =
+    // kEngineDamage(car), 0..300 (Leistung x (1 - Schaden / 300)). Dazu Abgasdampf ohne Schaden (Wunsch 2026-12-07):
+    // leicht im Stand (Leerlauf, ausgeblendet bis kIdleFade m/s), dauerhaft bei Regen, mehr bei Schnee (kalte Luft, das
+    // Wasser im Abgas kondensiert). Regen/Schnee 0..1 aus
     // [Wet] (vor der Abdeckung), sonst aus dem Himmel des Spiels. Das System ist hellgrau (particle.ini color.0..2
     // 0x30AAAAAA/0x648C8C8C/0x696969), passt also auch als Dampf. Die Stärken addieren sich zum Schadensrauch.
     constexpr std::uintptr_t kPartSetUpdate = 0x43EF80; // thiscall(set, char an), ret 4
@@ -6749,12 +6689,8 @@ namespace
     constexpr std::uintptr_t kPartDrawAll   = 0x43F6E0;
     constexpr std::uintptr_t kPartTickAll   = 0x43F660;
     constexpr std::uintptr_t kEmitterCtor   = 0x454250; // thiscall(emitter, 0, record, prime), ret 0xC
-    constexpr std::uintptr_t kGameNew       = 0x59EF90; // cdecl(size)
     constexpr std::uintptr_t kEngineDamage  = 0x4938A0; // cdecl(car) -> float
     constexpr std::uint32_t kExhaustTag     = 0x48584556; // VEXH
-    constexpr std::uintptr_t kSkyCurrentFn  = 0x45DD80; // Sky_GetCurrent, cdecl
-    constexpr std::uintptr_t kSkyRainFn     = 0x45D000; // thiscall(Himmel) -> Regen
-    constexpr std::uintptr_t kSkySnowFn     = 0x45CFD0; // thiscall(Himmel) -> Schnee
     constexpr float kIdleFade = 2.0f;                   // m/s, ab hier kein Standdampf mehr (geschätzt)
 
     // Dampf ohne Schaden aus Wetter und Stand (Stärke wie ExhaustSmokeMin/Max)
@@ -6769,10 +6705,10 @@ namespace
             rain = state[0];
             snow = state[1];
         }
-        else if (void * sky = reinterpret_cast<void *(__cdecl *)()>(kSkyCurrentFn)())
+        else if (void * sky = reinterpret_cast<void *(__cdecl *)()>(kSkyCurrent)())
         {
-            rain = reinterpret_cast<float (__fastcall *)(void *)>(kSkyRainFn)(sky);
-            snow = reinterpret_cast<float (__fastcall *)(void *)>(kSkySnowFn)(sky);
+            rain = reinterpret_cast<float (__fastcall *)(void *)>(kSkyRain)(sky);
+            snow = reinterpret_cast<float (__fastcall *)(void *)>(kSkySnow)(sky);
         }
         rain = std::fmin(1.0f, std::fmax(0.0f, rain));
         snow = std::fmin(1.0f, std::fmax(0.0f, snow));
@@ -7032,7 +6968,8 @@ namespace
                 using CtorFn = void *(__fastcall *)(void *, void *, unsigned, void *, int);
                 reinterpret_cast<CtorFn>(kEmitterCtor)(mem, nullptr, 0, p.record, 1);
                 p.emitter = static_cast<unsigned char *>(mem);
-                // Fehlt das System, nimmt FUN_00454250 irgendeins; der Schlüssel steht 4 Byte vor der Definition.
+                // Fehlt das System, nimmt RParticleEmitter__Ctor irgendeins; der Schlüssel steht 4 Byte vor der
+                // Definition.
                 const auto * def = *reinterpret_cast<unsigned char **>(p.emitter + 0x24);
                 if (*reinterpret_cast<const std::uint32_t *>(def - 4) != kExhaustTag)
                 {
@@ -7072,7 +7009,7 @@ namespace
         }
         e.live = true;
 
-        if (car == *reinterpret_cast<unsigned char **>(CarAddr(0x5E8B34)) &&
+        if (car == *reinterpret_cast<unsigned char **>(CarAddr(kCarList)) &&
             (std::fabs(damage - g_exhaustLogged) >= 10.0f || std::fabs(steam - g_exhaustSteamLogged) >= 0.05f))
         {
             g_exhaustLogged = damage;
@@ -7564,12 +7501,11 @@ namespace
     // Veranstaltungen. ForceCops setzt Cheat 5 in RaceSetupBefore und zur Sicherheit COPS = 1 am Anfang von
     // Sim_RaceInit (0x414DB0, vor AI_LoadCopFile).
     constexpr std::uintptr_t kSimRaceInit = 0x414DB0;
-    constexpr std::uintptr_t kGameCops    = 0x657414;
     void * g_origSimRaceInit = nullptr;
 
     void __cdecl ForceCopsBefore()
     {
-        int & cops = *reinterpret_cast<int *>(kGameCops);
+        int & cops = *reinterpret_cast<int *>(kCops);
         Log("ForceCops: Rennstart, COPS %d -> 1", cops);
         cops = 1;
     }
@@ -7696,9 +7632,16 @@ namespace
         auto * exe = reinterpret_cast<unsigned char *>(GetModuleHandleA(nullptr));
         const auto * dos = reinterpret_cast<IMAGE_DOS_HEADER *>(exe);
         const auto * nt = reinterpret_cast<IMAGE_NT_HEADERS32 *>(exe + dos->e_lfanew);
-        if (reinterpret_cast<std::uintptr_t>(exe) != 0x400000 || nt->FileHeader.TimeDateStamp != kExpectedTimestamp)
+        if (nt->FileHeader.TimeDateStamp != kExpectedTimestamp)
         {
             Log("Falsche Porsche.exe (TimeDateStamp 0x%08X), keine Hooks", nt->FileHeader.TimeDateStamp);
+            return;
+        }
+        // LFSP nimmt alle Adressen so, wie sie in der Datei stehen (nfs5_enhanced rechnet sie um)
+        if (reinterpret_cast<std::uintptr_t>(exe) != 0x400000)
+        {
+            Log("Porsche.exe liegt an %08X statt 00400000 (erzwungenes ASLR), keine Hooks",
+                static_cast<unsigned>(reinterpret_cast<std::uintptr_t>(exe)));
             return;
         }
 
@@ -7718,14 +7661,11 @@ namespace
 
         static const unsigned char kLoadBytes[]    = { 0x81, 0xEC, 0xB4, 0x00, 0x00, 0x00 };
         static const unsigned char kUpdateBytes[]  = { 0x55, 0x8B, 0xEC, 0x81, 0xEC, 0x8C, 0x00, 0x00, 0x00 };
-        static const unsigned char kSetRoofBytes[] = { 0x56, 0x8B, 0xF1, 0x33, 0xD2 };
         InstallHook("Modell-Laden", kModelLoad, kLoadBytes, sizeof(kLoadBytes),
                     reinterpret_cast<void *>(&HookLoad), reinterpret_cast<void **>(&g_origLoad));
         InstallHook("Modell-Update", kModelUpdate, kUpdateBytes, sizeof(kUpdateBytes),
                     reinterpret_cast<void *>(&HookUpdate), reinterpret_cast<void **>(&g_origUpdate));
         InstallExhaustSmoke();
-        InstallHook("Car.Roof-Menue", kFeSetRoof, kSetRoofBytes, sizeof(kSetRoofBytes),
-                    reinterpret_cast<void *>(&HookSetRoof), reinterpret_cast<void **>(&g_origSetRoof));
         static const unsigned char kBuildGeoBytes[] = { 0x83, 0xEC, 0x1C, 0x53, 0x8B, 0xD9 };
         InstallHook("Geometrie-Aufbau", kBuildGeo, kBuildGeoBytes, sizeof(kBuildGeoBytes),
                     reinterpret_cast<void *>(&HookBuildGeo), reinterpret_cast<void **>(&g_origBuildGeo));
@@ -7766,9 +7706,9 @@ namespace
             InstallTrafficModels();
         }
 
-        // Motorgeräusch bei TV-Kamera (Typ 12): FUN_004aa050 nimmt die weit reichende Abschwächung der
+        // Motorgeräusch bei TV-Kamera (Typ 12): Snd_UpdateCarEngine nimmt die weit reichende Abschwächung der
         // Wiederholung nur bei Modus [0x5E99F4] >= 2; im Rennen (Cinematic) fällt der Motor sonst mit
-        // 2048 / (Abstand + 2) ab, die Reifen (FUN_004a93c0) mit 8192 / (Abstand + 1). Typ 12 gibt es im
+        // 2048 / (Abstand + 2) ab, die Reifen (Snd_PlayCollision) mit 8192 / (Abstand + 1). Typ 12 gibt es im
         // Rennen nur durch Cinematic, daher fällt die Moduspruefung (jl) ganz weg.
         if (g_engineRoofBoost > 0.0f || g_engineWindowBoost > 0.0f)
         {
@@ -7832,7 +7772,7 @@ namespace
                         reinterpret_cast<void *>(&HookCamCycle), reinterpret_cast<void **>(&g_origCamCycle));
         }
 
-        // Menükamera: Zeichnen des Menüs (FUN_004d2f30, fastcall FRONT_END)
+        // Menükamera: Zeichnen des Menüs (FE_DrawDebugInfo, fastcall FRONT_END)
         if (g_menuCam)
         {
             static const unsigned char kFeDrawBytes[] = { 0x83, 0xEC, 0x0C, 0x53, 0x56 };
@@ -7991,7 +7931,7 @@ namespace
             PatchJump("Warteschlange Ende (B15)", 0x467293, kDrain, sizeof(kDrain), reinterpret_cast<void *>(&QueueDrainDetour));
         }
 
-        // B15: Mit Guard-Band (dx11z, [World] GuardBand) verwirft FUN_005408f0 Meshes und Dreiecke erst hinter den
+        // B15: Mit Guard-Band (dx11z, [World] GuardBand) verwirft EAGL_CullMesh Meshes und Dreiecke erst hinter den
         // Guard-Grenzen (Clip-Code Byte 0, 0x3C) statt schon hinter dem Bildrand (Byte 1, 0x3C00). Teile knapp außerhalb
         // des Bildes kommen so bei dx11z an und erscheinen in der Wasserspiegelung. near/far (0x03) bleiben.
         if (g_guardBand)
@@ -8027,12 +7967,12 @@ namespace
 }
 
 // 12.4: Liste aller Autos (Spiel: 0x5E8B34, Zähler 0x5E8B58) und ihre Kapazität (9 oder [Cars] MaxCars), für
-// dx11z und nfs5_enhanced, die die Liste selbst lesen. *list zeigt danach auf die aktuelle Liste.
+// dx11z und nfs5_enhanced (Interpolation), die die Liste selbst lesen. *list zeigt danach auf die aktuelle Liste.
 extern "C" __declspec(dllexport) int LfspCarList(void *** list)
 {
     if (list)
     {
-        *list = reinterpret_cast<void **>(CarAddr(0x5E8B34));
+        *list = reinterpret_cast<void **>(CarAddr(kCarList));
     }
     return g_maxCars;
 }

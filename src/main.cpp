@@ -145,6 +145,9 @@ namespace nfs5
             {
                 LOG_WARN( "'Porsche.exe' was loaded at {:08X} instead of {:08X}, game addresses are rebased by {}{:X}",
                     base, game::EXPECTED_IMAGE_BASE, game::g_ImageDelta < 0 ? "-" : "+", game::g_ImageDelta < 0 ? -game::g_ImageDelta : game::g_ImageDelta );
+                // nfs5_enhanced rebases its addresses, lfsp.asi and the dx11z driver use them as stored on disk.
+                LOG_WARN( "lfsp.asi and dx11z need 'Porsche.exe' at {:08X}, turn off 'Mandatory ASLR' for it in the "
+                    "Windows exploit protection", game::EXPECTED_IMAGE_BASE );
             }
 
             return true;
@@ -248,7 +251,7 @@ namespace nfs5
             Gamepad::GetInstance().Install( settings.m_Controller, directory );
             MenuScroll::GetInstance().Install( settings.m_Menu );
             MovieUpscale::GetInstance().Install( settings.m_Movie );
-            Gt1Camera::GetInstance().Install();
+            Gt1Camera::GetInstance().Install( settings.m_CarFixes.m_Gt1Camera );
             CarFixes::GetInstance().Install( settings.m_CarFixes );
             DamageCull::GetInstance().Install( settings.m_CarFixes.m_DamageCullFix );
 

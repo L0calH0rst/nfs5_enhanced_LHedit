@@ -7,7 +7,8 @@ Fehler (Rückgabe 1):
   - Wert in config/lfsp.ini liegt außerhalb min/max der Tabelle,
   - Wert an einer Lesestelle im Code weicht vom Tabellenwert ab (der Code nimmt zur Laufzeit den Tabellenwert,
     die Lesestelle soll nicht etwas anderes behaupten),
-  - Startwert einer Variablen, die eine Lesestelle direkt belegt (`float g_x = 1.5f;` zu `g_x = readDamage("X", ...)`),
+  - Startwert einer Variablen, die eine Lesestelle direkt belegt (`float g_x = 1.5f;` zu `g_x = readDamage("X", ...)`,
+    auch Array-Elemente: `int g_a[4] = { 0, 2, 5, 12 };` zu `g_a[3] = IniInt(...)`),
     weicht vom Tabellenwert ab.
 Hinweise (Rückgabe 0): Schlüssel in der INI, die die Tabelle nicht kennt.
 Läuft bei jedem Build von lfsp.asi und dx11z (CMake-Ziel lfsp_check_defaults) und im Release-Workflow.
@@ -118,7 +119,7 @@ def code_sites():
                     sec, key, d = fn(m)
                     if key != '\\x01':
                         # Variable, die die Lesestelle direkt belegt: "g_x = read(...);" (auch static_cast, + 0.5f)
-                        a = re.match(r'\s*(?:[\w:<>]+\s+)?([A-Za-z_]\w*)\s*=\s*(?:static_cast<\w+>\()?\s*$',
+                        a = re.match(r'\s*(?:[\w:<>]+\s+)?([A-Za-z_]\w*(?:\[\d+\])?)\s*=\s*(?:static_cast<\w+>\()?\s*$',
                                      line[:m.start()])
                         tail = line[m.end():]
                         direct = a and re.match(r'[^;]*\)\s*(?:\+\s*0\.5f\s*\))?\s*;', tail) and \
@@ -147,6 +148,19 @@ def initializer_sites(sites):
             if len({(s.lower(), k.lower()) for s, k, _ in keys}) != 1:
                 continue
             sec, key, read_at = next(iter(keys))
+            # Element eines Arrays: "g_a[3] = read(...)" gegen "int g_a[4] = { 0, 2, 5, 12 };"
+            el = re.fullmatch(r'(\w+)\[(\d+)\]', var)
+            if el:
+                rx = re.compile(r'\b(?:float|double|int|unsigned|bool|DWORD|UINT|BYTE)\b[^;=()]*?\b' + re.escape(el[1])
+                                + r'\s*\[[^\]]*\]\s*=\s*\{([^}]*)\}')
+                for i, line in enumerate(lines, 1):
+                    m = rx.search(line)
+                    if m and not line.lstrip().startswith('//'):
+                        items = [x.strip() for x in m[1].split(',')]
+                        n = re.fullmatch(NUM, items[int(el[2])]) if int(el[2]) < len(items) else None
+                        if n:
+                            yield sec, key, n[1], f'{f}:{i}', read_at
+                continue
             # Deklaration mit Typ davor, auch in Listen: "float g_a = 1.0f, g_b = 2.0f;"
             rx = re.compile(r'(?:\b(?:float|double|int|unsigned|bool|DWORD|UINT|BYTE|auto)\b[^;=()]*?|,\s*)\b'
                             + re.escape(var) + r'\s*=\s*' + NUM + r'\s*[,;]')

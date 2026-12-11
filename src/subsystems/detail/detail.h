@@ -1,9 +1,9 @@
 #pragma once
 
 // Draw distance and level of detail.
-// The race draw distance is the per track position visibility from 'sub_44FCB0' times the
-// view distance option [0.5 to 1.0], computed in 'sub_44F1A0' and stored at 6197CC. The
-// scene renderer [sub_47F550, sub_47F890] gathers the grid cells up to that distance and
+// The race draw distance is the per track position visibility from 'R_GetTrackRangeValue' times the
+// view distance option [0.5 to 1.0], computed in 'R_SetDrawDistance' and stored at 6197CC. The
+// scene renderer [R_WorldCullVolume, R_CullTrackObjects] gathers the grid cells up to that distance and
 // culls objects by it, apart from two object classes with fixed limits of 600 and 700.
 // Every view is created with a far clip plane of 700 from the render context, anything
 // beyond it is frustum culled or cut. All of them are raised together here.

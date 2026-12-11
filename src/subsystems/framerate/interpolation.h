@@ -13,6 +13,7 @@
 #include "../../core/config.h"
 
 #include "../../game/structs.h"
+#include "../../../lfsp/lfsp_api.h"
 
 namespace nfs5
 {
@@ -75,6 +76,10 @@ namespace nfs5
         std::unique_ptr<safetyhook::MidHook> m_RenderCheckHook;
         std::unique_ptr<safetyhook::MidHook> m_AfterRenderHook;
         FramerateSettings m_Settings;
+
+        // 'LfspCarList' of lfsp.asi, nullptr without it.
+        LfspCarListFn m_LfspCarList = nullptr;
+        bool m_LfspLookedUp = false;
         std::unordered_map< const void *, Track > m_Tracks;
         std::vector<AppliedEntry> m_Applied;
 

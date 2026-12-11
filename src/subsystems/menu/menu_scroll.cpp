@@ -78,7 +78,7 @@ namespace nfs5
             return IsList( list ) && !IsHidden( list ) && (At<char>( list, menu::LIST_ALWAYS_OPEN ) != 0 || IsOpen( list ));
         }
 
-        // The hover test at the end of 'sub_4C6F60': selection box, closed box or scroll bar.
+        // The hover test at the end of 'LIST_MOVE': selection box, closed box or scroll bar.
         bool ListUnder(
             void * list,
             int x,
@@ -253,7 +253,7 @@ namespace nfs5
         {
             Virtual<ThisSetFn>( scroll, 0x2C )(scroll, want);
 
-            // Moves the knob along ['sub_4DB220'].
+            // Moves the knob along ['FEEmbossedVerticalSlider_MainFunctionality__UpdateKnobPos'].
             Virtual<ThisVoidFn>( slider, 0x2C )(slider);
 
             // The highlight under the mouse is picked again.
@@ -268,7 +268,7 @@ namespace nfs5
     }
 
 
-    // Moves the selection by 'steps' entries like a click on the entry ['sub_4C6AF0': data +2Ch].
+    // Moves the selection by 'steps' entries like a click on the entry ['FEComboBox__OnMouseUp': data +2Ch].
     // Colour lists [+1DEh] skip the 'own colour' entry, a click on it opens the colour picker.
     void MenuScroll::StepSelection(
         void * list,
@@ -321,7 +321,7 @@ namespace nfs5
 
 
     // Wheel over a closed drop down list: the closed box is under the mouse and the list can be
-    // opened [+110h bit 40h, the condition of 'sub_4C7D70'].
+    // opened [+110h bit 40h, the condition of 'FEControl__SetOpen'].
     void * MenuScroll::ClosedTarget() const
     {
         void * list = m_ListHover;

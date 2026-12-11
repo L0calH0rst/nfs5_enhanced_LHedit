@@ -252,8 +252,12 @@ namespace nfs5
 
         // Faces of dented body parts vanish by camera angle, the game culls them with the planes of
         // the undamaged model. 0 original, 1 the game's menu rule also in races, 2 every deformable
-        // part of a damaged car. Independent of 'm_Enabled'.
+        // part of a damaged car, 3 every car (test, B42). Independent of 'm_Enabled'.
         int m_DamageCullFix = 2;
+
+        // The original first-person camera (type 0) of the GT1, v3.5 shows the bumper camera there.
+        // Independent of 'm_Enabled'.
+        bool m_Gt1Camera = true;
     };
   
     // Sound.

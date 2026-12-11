@@ -9,7 +9,7 @@ namespace nfs5::game
 {
     #pragma pack( push, 1 )
 
-    // EAGL camera, 548 bytes, constructed by 'sub_538D10'.
+    // EAGL camera, 548 bytes, constructed by 'EAGL_View_Ctor'.
     // 'SetPerspective' writes the projection at +0x148 and the cull planes at +0xF8.
     struct EaglCamera
     {
@@ -38,7 +38,7 @@ namespace nfs5::game
         std::int32_t m_ProjectionType; // +0x220, 544, '0' = perspective, '1' = ortho.
     };
 
-    // One slot of the EA file layer table, 32 bytes, see sub_5919A0
+    // One slot of the EA file layer table, 32 bytes, see FILE_LAYER_OPEN
     struct FileEntry
     {
         std::uint8_t m_InUse; // +0x00
@@ -54,7 +54,7 @@ namespace nfs5::game
         std::uint32_t m_Size; // +0x1C
     };
 
-    // EA file open flags as decoded from 'sub_5919A0'.
+    // EA file open flags as decoded from 'FILE_LAYER_OPEN'.
     namespace file_flag
     {
         inline constexpr std::uint32_t READ = 0x001;
@@ -86,7 +86,7 @@ namespace nfs5::game
     };
 
     // Car object, only the transform is mapped.
-    // 'R3DObject' draw methods [sub_4432B0 and sub_443490] and the camera code [sub_464F80]
+    // 'R3DObject' draw methods [R3DObject__Render and R3DObject__RenderShadowMap] and the camera code [Game_CamView]
     // read both fields at render time, so a value written before the frame is what is drawn.
     struct CarObject
     {
@@ -111,7 +111,7 @@ namespace nfs5::game
         std::uint8_t m_PadA0[268 - 0xA0];
     };
 
-    // Font texture object of the THRASH font driver, 156 bytes [sub_571B90].
+    // Font texture object of the THRASH font driver, 156 bytes [Tex_FontCacheCtor].
     // The glyph sheet is split into square power of two tiles stacked vertically,
     // glyph UVs are texels and are normalised by the tile size when drawn.
     struct FontTexture

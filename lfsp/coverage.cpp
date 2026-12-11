@@ -14,6 +14,7 @@
 #include <string>
 #include <vector>
 
+#include "lfsp_addr.h"
 #include "lfsp_ini.h"
 
 namespace lfsp_coverage
@@ -24,15 +25,13 @@ namespace lfsp_coverage
 
 namespace
 {
+    using namespace lfsp_addr;
     lfsp_coverage::LogFn Log = nullptr;
 
     // ---- Spielzustand (Porsche.exe v3.5, doc/re/07-SPIELABLAUF.md, 08-FRONTEND.md) ----
-    constexpr std::uintptr_t kFeGlobal   = 0x65B928; // != 0 im Frontend
-    constexpr std::uintptr_t kGameMode   = 0x5E99F4; // < 2 Rennen, >= 2 Wiederholung
     constexpr std::uintptr_t kFeGameType = 0x6573E8; // FEGAME_TYPE
     constexpr std::uintptr_t kRaceType   = 0x6573EC; // RACE_TYPE
-    constexpr std::uintptr_t kCops       = 0x657414; // COPS
-    constexpr std::uintptr_t kReplay     = 0x657424; // Game_gReplayState (REPLAY)
+    constexpr std::uintptr_t kReplay     = 0x657424; // Game_gReplayRequest (REPLAY)
 
     struct Entry
     {

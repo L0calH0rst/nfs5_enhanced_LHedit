@@ -494,13 +494,12 @@ namespace nfs5
     )
     {
         const auto capture_list = [this, step](
-            game::GameAddr list,
+            game::CarObject * const * cars,
             game::GameAddr count_address,
             std::int32_t capacity
             )
         {
             const std::int32_t count = std::clamp( hook::Ref<std::int32_t>( count_address ), 0, capacity );
-            auto * const * cars = hook::Ptr<game::CarObject *>( list );
 
             for (std::int32_t i = 0; i < count; ++i)
             {
@@ -513,9 +512,31 @@ namespace nfs5
             }
         };
 
-        capture_list( game::var::CAR_LIST_RACERS, game::var::CAR_LIST_RACERS_COUNT, 9 );
-        capture_list( game::var::CAR_LIST_POLICE, game::var::CAR_LIST_POLICE_COUNT, 9 );
-        capture_list( game::var::CAR_LIST_TRAFFIC, game::var::CAR_LIST_TRAFFIC_COUNT, 128 );
+        // With lfsp.asi '[Cars] MaxCars' above 9 the racer list is moved and longer, the count stays at
+        // 'CAR_LIST_RACERS_COUNT'. Looked up on the first step, when every plugin is loaded.
+        if (!m_LfspLookedUp)
+        {
+            m_LfspLookedUp = true;
+
+            if (HMODULE lfsp = ::GetModuleHandleA( "lfsp.asi" ))
+                m_LfspCarList = reinterpret_cast<LfspCarListFn>(reinterpret_cast<void *>(::GetProcAddress( lfsp, "LfspCarList" )));
+
+            LOG_INFO( "Interpolation racer list: {}", m_LfspCarList != nullptr ? "from lfsp.asi" : "game list, 9 slots" );
+        }
+
+        auto * racers = hook::Ptr<game::CarObject *>( game::var::CAR_LIST_RACERS );
+        std::int32_t racer_slots = 9;
+
+        if (m_LfspCarList != nullptr)
+        {
+            void ** list = reinterpret_cast<void **>(racers);
+            racer_slots = m_LfspCarList( &list );
+            racers = reinterpret_cast<game::CarObject **>(list);
+        }
+
+        capture_list( racers, game::var::CAR_LIST_RACERS_COUNT, racer_slots );
+        capture_list( hook::Ptr<game::CarObject *>( game::var::CAR_LIST_POLICE ), game::var::CAR_LIST_POLICE_COUNT, 9 );
+        capture_list( hook::Ptr<game::CarObject *>( game::var::CAR_LIST_TRAFFIC ), game::var::CAR_LIST_TRAFFIC_COUNT, 128 );
 
         if (m_Settings.m_InterpolateCamera)
         {
