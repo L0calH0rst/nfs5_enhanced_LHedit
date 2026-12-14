@@ -1198,7 +1198,9 @@ cbuffer CarReflectConstants : register( b0 )
     float4 g_EnvY; // view -> world y (height)
     float4 g_EnvZ; // view -> world z
     float4 g_CarFront; // xyz front of the car in view space (-z of the part), w snow on faces pointing forward ('[Weather] CarSnowFront')
-    float4 g_CarDrop; // 15.3k: x least radius of a drop in pixels ('[Weather] CarDropMinPixels', 0 = off), yzw unused
+    float4 g_CarDrop; // 15.3k: x least radius of a drop in pixels ('[Weather] CarDropMinPixels', 0 = off),
+                      // B47: yzw factor of the sky panorama (night 'SkyDarken', storm; 1 by day)
+    float4 g_CarDropFar; // 15.3m: x faded drops roughen the mirror ('[Weather] CarDropFar', 0 = off), y glints ('CarDropGlints'), zw unused
 };
 
 // Weather on the car: a hash per cell of the position in the space of the part (w3; stable on the car, not mirrored like
@@ -1407,7 +1409,8 @@ float4 MainPS( PixelIn input ) : SV_Target
             // B36: the sky by its direction in the world, so it stays put when the camera moves.
             float3 d = normalize( float3( dot( g_EnvX.xyz, r_true ), dot( g_EnvY.xyz, r_true ), dot( g_EnvZ.xyz, r_true ) ) );
             float2 env_uv = float2( atan2( d.x, d.z ) / 6.2831853 + 0.5, 1.0 - saturate( ( d.y + 0.35 ) / 1.35 ) );
-            sky_colour = g_SkyImage.SampleLevel( g_EnvSampler, env_uv, 1.5 ).rgb;
+            // B47: the panorama is built from the raw band of the game, the night and storm factor of the sky comes here.
+            sky_colour = g_SkyImage.SampleLevel( g_EnvSampler, env_uv, 1.5 ).rgb * g_CarDrop.yzw;
         }
         else if ( g_SkyColour.w > 1.001 )
         {
@@ -1530,7 +1533,7 @@ float4 MainPS( PixelIn input ) : SV_Target
             m2 = lerp( m2, m2B, levelF );
         }
         // Test view '[Weather] SnowDebug = 4': red small drops, green large drops, blue alpha of the reflection.
-        if ( g_CarWeather3.y > 3.5 )
+        if ( g_CarWeather3.y > 3.5 && g_CarWeather3.y < 4.5 )
             return float4( m1, m2, a, 1.0 );
         if ( m > 0.0 )
         {
@@ -1576,6 +1579,79 @@ float4 MainPS( PixelIn input ) : SV_Target
             colour = ( colour * a * ( 1.0 - g ) + g_CarWeather.y * g ) / max( glintA, 1e-4 );
             a = glintA;
         }
+        // 15.3m: far away the drops keep their real size (as in current racing games). Where DropLayer fades them out
+        // (radius under 2.5 px) their effect stays as on real wet paint, instead of plain smooth gloss: the beads break up
+        // the mirror ('[Weather] CarDropFar': softer, a little brighter, their round caps see more sky), and now and then
+        // one catches a bright light ('[Weather] CarDropGlints'): a point of about one pixel, fixed to the drops, only
+        // where the reflection in its tilted direction is bright for the light of the world (sky, sun, lamps; at night the
+        // threshold drops with the world light, so lamps still glint), in the colour of what it reflects (15.3o). Its
+        // strength follows the area of a drop on the screen: a drop of a fraction of a pixel gives only a faint glint,
+        // far away none (15.3o: before, every glint was a full pixel at any distance, far cars looked spotted).
+        float hidS = 1.0 - smoothstep( 1.0, 2.5, 0.17 / dropAa ); // small drops: mean radius 0.17 cells
+        float hidL = 1.0 - smoothstep( 1.0, 2.5, 0.34 / dropAa ); // large drops: twice the cell
+        float dbgRough = 0.0, dbgGlint = 0.0; // test view '[Weather] SnowDebug = 5': red roughening, green glints
+        if ( g_CarDropFar.x > 0.0 && hidL > 0.0 )
+        {
+            // Share of the paint under faded beads: area per cell 0.09 (small) and 0.027 (large, 0.3 of the chance).
+            float area = density * 0.9 * ( 0.09 * hidS + 0.027 * hidL );
+            float rough = min( area * 3.0 * g_CarDropFar.x, 0.6 );
+            float soft = max( g_Params.z, 0.0 ) + 2.5; // blur level of the frame (the name 'level' is the drop grid here)
+            float3 blurColour;
+            if ( g_Shape.z > 0.5 )
+                blurColour = g_Chain.SampleLevel( g_SceneSampler, p * 0.5 + 0.5, clamp( soft - 1.0, 0.0, g_Shape.w ) ).rgb;
+            else
+                blurColour = g_Scene.SampleLevel( g_SceneSampler, p * 0.5 + 0.5, max( soft - g_Shape.y, 0.0 ) ).rgb;
+            blurColour = lerp( blurColour, sky_seen, has_up ? max( sky_amount, 0.3 ) : sky_amount );
+            colour = lerp( colour, blurColour, rough );
+            float k = saturate( rough * 0.25 * shine );
+            float outA = 1.0 - ( 1.0 - a ) * ( 1.0 - k );
+            colour = ( colour * a * ( 1.0 - k ) + saturate( blurColour * 1.3 ) * k ) / max( outA, 1e-4 );
+            a = outA;
+            dbgRough = rough / 0.6;
+        }
+        if ( g_CarDropFar.y > 0.0 && hidS > 0.0 )
+        {
+            // A grid of the drop space whose cell is about two pixels (two neighbouring levels blended); one cell holds
+            // 4^level drop cells, so its chance of a glint grows with it. Renewed with the drops (every 5 to 12 s).
+            float gLevel = clamp( log2( 2.0 * dropAa ), 0.0, 8.0 );
+            float gI = floor( gLevel );
+            float gF = gLevel - gI;
+            float sparkle = 0.0;
+            float3 glintColour = float3( 0.0, 0.0, 0.0 );
+            float threshold = 0.45 * max( g_CarWeather.y, 0.1 );
+            float dropPx = 0.17 / dropAa; // radius of a small drop in pixels
+            for ( int i = 0; i < 2; ++i )
+            {
+                float lv = gI + i;
+                float2 qg = dropQ * exp2( -lv );
+                float2 gc = floor( qg );
+                float cyc = floor( g_CarWeather.w * 0.12 + CarHash( gc + 5.3 + lv ) );
+                float2 seed = gc + lv * 17.1 + cyc * 3.37;
+                float chance = min( density * exp2( 2.0 * lv ) * 0.002 * g_CarDropFar.y, 0.25 );
+                if ( CarHash( seed + 0.7 ) < chance )
+                {
+                    float2 at = float2( CarHash( seed + 2.9 ), CarHash( seed + 8.3 ) ) * 0.6 + 0.2;
+                    float dotR = length( ( frac( qg ) - at ) / ( 0.35 * max( exp2( -lv ) * 2.0 * dropAa, 0.5 ) ) );
+                    // The bead's cap reflects a tilted direction: a random shift of the lookup on the frame.
+                    float2 tilt = float2( CarHash( seed + 4.1 ), CarHash( seed + 6.7 ) ) - 0.5;
+                    float2 pg = clamp( p + tilt * 0.5, -0.99, 0.99 );
+                    float3 seen = g_Scene.SampleLevel( g_SceneSampler, pg * 0.5 + 0.5, max( g_Params.z + 1.0 - g_Shape.y, 0.0 ) ).rgb;
+                    seen = lerp( seen, sky_seen, has_up && tilt.y > 0.0 ? sky_amount : 0.0 );
+                    float bright = saturate( ( dot( seen, float3( 0.2126, 0.7152, 0.0722 ) ) - threshold ) / threshold * 1.2 );
+                    float one = ( 1.0 - smoothstep( 0.6, 1.0, dotR ) ) * bright * ( i == 0 ? 1.0 - gF : gF );
+                    sparkle += one;
+                    glintColour += one * seen / max( max( seen.r, max( seen.g, seen.b ) ), 1e-3 );
+                }
+            }
+            glintColour /= max( sparkle, 1e-4 );
+            float g = saturate( sparkle * hidS * shine * 0.35 * saturate( dropPx * dropPx * 1.5 ) );
+            dbgGlint = g;
+            float glintA = 1.0 - ( 1.0 - a ) * ( 1.0 - g );
+            colour = ( colour * a * ( 1.0 - g ) + glintColour * g ) / max( glintA, 1e-4 );
+            a = glintA;
+        }
+        if ( g_CarWeather3.y > 4.5 )
+            return float4( dbgRough, dbgGlint, 0.0, 1.0 );
     }
 
     // Test view '[Weather] SnowDebug = 3': red = face points up (gets snow), blue = points down, black = up unknown.

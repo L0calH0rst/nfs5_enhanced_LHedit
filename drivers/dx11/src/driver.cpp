@@ -617,7 +617,7 @@ namespace dx11z
         m_Device->CreateBuffer( &desc, nullptr, m_ClearConstants.Put() );
         desc.ByteWidth = 368; // MirrorConstants of the scene shader, also the constants of the reflection composite (9.14b: 368)
         m_Device->CreateBuffer( &desc, nullptr, m_MirrorConstants.Put() );
-        desc.ByteWidth = 464; // CarReflectConstants (B43: + front of the car, 15.3: + weather on the car, w5: + flow of the drops, 9.15b: + highlight, clearcoat, B36: + sky by direction, 15.3k: + least drop size)
+        desc.ByteWidth = 480; // CarReflectConstants (B43: + front of the car, 15.3: + weather on the car, w5: + flow of the drops, 9.15b: + highlight, clearcoat, B36: + sky by direction, 15.3k: + least drop size, 15.3m: + far drops)
         m_Device->CreateBuffer( &desc, nullptr, m_CarReflConstants.Put() );
         desc.ByteWidth = 1296; // AoConstants (shaders::AO; 9zd: + method, apply, fog, last camera, fog table)
         m_Device->CreateBuffer( &desc, nullptr, m_AoConstants.Put() );
@@ -1849,8 +1849,14 @@ namespace dx11z
             ini_string( "Weather", "CarDropShine", "1.6", shine, sizeof( shine ), lights_ini.c_str() );
             m_ConfigCarDropShine = std::clamp( static_cast<float>(std::atof( shine )), 0.0f, 5.0f );
             char least[32] = {};
-            ini_string( "Weather", "CarDropMinPixels", "3", least, sizeof( least ), lights_ini.c_str() );
+            ini_string( "Weather", "CarDropMinPixels", "0", least, sizeof( least ), lights_ini.c_str() );
             m_ConfigCarDropMinPixels = std::clamp( static_cast<float>(std::atof( least )), 0.0f, 10.0f );
+            char far_drops[32] = {};
+            ini_string( "Weather", "CarDropFar", "1", far_drops, sizeof( far_drops ), lights_ini.c_str() );
+            m_ConfigCarDropFar = std::clamp( static_cast<float>(std::atof( far_drops )), 0.0f, 3.0f );
+            char glints[32] = {};
+            ini_string( "Weather", "CarDropGlints", "1", glints, sizeof( glints ), lights_ini.c_str() );
+            m_ConfigCarDropGlints = std::clamp( static_cast<float>(std::atof( glints )), 0.0f, 3.0f );
             {
                 char value[32] = {};
                 m_ConfigPrecip = ini_int( "Weather", "Precip", 1, lights_ini.c_str() );
@@ -5759,6 +5765,12 @@ namespace dx11z
                 }
                 if (m_WeatherFx[6] > 1.0f && !flat_draw)
                     constants.m_Weather2[0] = m_WeatherFx[6];
+            }
+            // B47: the factors of world and sky for the car reflections (their sky panorama and fog colour are not drawn).
+            for (int c = 0; c < 3; ++c)
+            {
+                m_CarReflWorldGrade[c] = (m_NightGradeSeen || weather_grade) ? grade[c] : 1.0f;
+                m_CarReflSkyGrade[c] = (m_NightGradeSeen || weather_grade) ? grade[3 + c] : 1.0f;
             }
             if (m_NightGradeSeen || weather_grade || weather_snow)
             {
@@ -10666,7 +10678,7 @@ namespace dx11z
         // Layout of 'CarReflectConstants' in shaders::CAR_REFLECT.
         if (SUCCEEDED( m_Context->Map( m_CarReflConstants.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped ) ))
         {
-            float constants[116] = {};
+            float constants[120] = {};
             // B36: view -> world for the sky by direction (x right + y up - z forward).
             if (sky_panorama)
             {
@@ -10707,12 +10719,22 @@ namespace dx11z
             for (int j = 0; j < 3; ++j)
                 constants[52 + j] = pending.m_Up[j];
             constants[55] = m_ConfigCarReflGround;
-            // The fog colour of the world stands in for the sky.
+            // The fog colour of the world stands in for the sky. B47: graded like the fog of the scene shader (world factor).
             float fog[4] = {};
             ColorToFloat4( pending.m_Fog, fog );
-            constants[56] = fog[0];
-            constants[57] = fog[1];
-            constants[58] = fog[2];
+            constants[56] = fog[0] * m_CarReflWorldGrade[0];
+            constants[57] = fog[1] * m_CarReflWorldGrade[1];
+            constants[58] = fog[2] * m_CarReflWorldGrade[2];
+            // B47: factor of the sky for the panorama (g_CarDrop.yzw), 1 by day.
+            for (int j = 0; j < 3; ++j)
+                constants[113 + j] = m_CarReflSkyGrade[j];
+            if (!m_CarReflGradeLogged && (m_CarReflSkyGrade[0] != 1.0f || m_CarReflSkyGrade[1] != 1.0f || m_CarReflSkyGrade[2] != 1.0f))
+            {
+                m_CarReflGradeLogged = true;
+                Log( "Car reflections: sky graded %.3f %.3f %.3f, fog %.3f %.3f %.3f (B47, panorama %s)",
+                    m_CarReflSkyGrade[0], m_CarReflSkyGrade[1], m_CarReflSkyGrade[2],
+                    m_CarReflWorldGrade[0], m_CarReflWorldGrade[1], m_CarReflWorldGrade[2], sky_panorama ? "on" : "off" );
+            }
             constants[59] = sky_image ? 1.0f + sky_blend : 1.0f; // above 1: share of the sky image at t3 (9.15a, B36)
             constants[60] = m_ConfigCarReflFresnel;
             constants[61] = m_CarReflLevelOffset;
@@ -10741,6 +10763,8 @@ namespace dx11z
                     constants[108 + j] = pending.m_Front[j];
                 constants[111] = m_ConfigCarSnowFront;
                 constants[112] = m_ConfigCarDropMinPixels; // 15.3k: least radius of a drop in pixels
+                constants[116] = m_ConfigCarDropFar; // 15.3m: faded drops roughen the mirror
+                constants[117] = m_ConfigCarDropGlints; // 15.3m: glints of faded drops
                 // w5: flow of the drops of this car: crept distance (space of the part), speed, direction of travel in the
                 // space of the part and in view space.
                 if (pending.m_CarFlow >= 0 && pending.m_CarFlow < static_cast<int>(std::size( m_CarFlowTracks )))

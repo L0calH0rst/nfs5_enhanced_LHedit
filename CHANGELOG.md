@@ -1,5 +1,44 @@
 # Changelog
 
+## 1.4.0-LH.3 (draft, not released)
+
+LHedit build on top of upstream 1.4.0.
+
+- Exhaust (LFSP, `[Particles]` in `lfsp.ini`): the smoke of a damaged engine now comes out of the tailpipes of the
+  car model, `ExhaustPipes`/`ExhaustSide` only where the model has none. LFSP drives the particle system
+  `VehicleExhaust` itself: fixed rate, the damage sets the opacity; its look is set by `ExhaustSpeed`, `ExhaustRise`,
+  `ExhaustLifetime`, `ExhaustStartSize` and `ExhaustEndSize`.
+- Exhaust steam without damage: a little with the car standing (`ExhaustIdle`), all the time in rain (`ExhaustRain`),
+  more in snow (`ExhaustSnow`).
+- Soft particles (dx11z, `[Particles] SoftDistance`): smoke, dust and spray fade out where they meet the road, a car
+  or a wall, instead of a hard line.
+- Wet cars (dx11z, `[Weather]`): drops keep their real size at any distance (`CarDropMinPixels` now 0). Drops too
+  small to draw roughen the mirror of the paint (`CarDropFar`), and now and then one of them glints in a bright light
+  (`CarDropGlints`).
+- Snow on cars also lies on faces pointing forward, bumper and front, no more hard edge to the bonnet
+  (`[Weather] CarSnowFront`, B43).
+- Opponents: the rear window is no longer partly see-through (`[Dx11] CarGlassLast`, glass after the other parts of
+  a car, B42); coupés no longer get the convertible top.
+- Car reflections at dusk, at night and in storms: the sky and the fog colour in the reflection are darkened like
+  the world, cars are no longer too bright (B47).
+- Car simulation, two sign errors of the original game (`[CarFixes]` in `nfs5_enhanced.ini`):
+  - `ObjectDamageSideFix` (on): a diagonal hit on a round obstacle (pole, lamp) dents the corner that hit it, not
+    the opposite one (B44).
+  - `YawTorqueFix` (off): unequal braking or drive forces left and right turn the car the right way; braking with
+    two wheels on grass no longer pulls it towards the grass (B45). Changes the handling at the limit, the game was
+    tuned with the error, so it stays opt-in.
+- More than 9 cars (`[Cars] MaxCars` in `lfsp.ini`): the interpolation of `nfs5_enhanced` now moves all race cars.
+- GT1 camera: works in every view of a split screen and can be turned off (`[CarFixes] Gt1Camera`).
+- Fixes: the gamepad enumeration stops at a full device table (the original wrote past it); a late old timer thread
+  no longer runs beside the new one; null check in the menu list; on errors `hud_scaling` undoes only the HUD
+  redirection, loading screen and speedometer style stay; the crash log names the real dump path.
+- A warning in the log when `Porsche.exe` is loaded at another address (`lfsp.asi` and dx11z need the fixed load address), with
+  separate messages for a wrong `Porsche.exe` and forced ASLR.
+- LFSP: removed the experiments `RebuildMode`/`RebuildMethod` 2; `[Traffic] Heavy` default 12; `TvSoundDistance` 3.
+  Every build checks the defaults of `lfsp.ini` against the code and stops on a difference.
+- Diagnostics (off by default): `[Dx11] LampGlowMeasure` logs how much of the lamp glows is hidden,
+  `[CarFixes] DamageCullFix = 3` skips the plane test for all cars, `[Weather] SnowDebug = 5` shows the far drops.
+
 ## 1.4.0-LH.2 (2026-12-06)
 
 LHedit build on top of upstream 1.4.0.

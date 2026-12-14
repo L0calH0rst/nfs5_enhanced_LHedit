@@ -32,6 +32,7 @@
 #include "subsystems/camera/gt1_camera.h"
 #include "subsystems/car_fixes/car_fixes.h"
 #include "subsystems/car_fixes/damage_cull.h"
+#include "subsystems/car_fixes/sim_fixes.h"
 
 namespace nfs5
 {
@@ -254,6 +255,7 @@ namespace nfs5
             Gt1Camera::GetInstance().Install( settings.m_CarFixes.m_Gt1Camera );
             CarFixes::GetInstance().Install( settings.m_CarFixes );
             DamageCull::GetInstance().Install( settings.m_CarFixes.m_DamageCullFix );
+            SimFixes::GetInstance().Install( settings.m_CarFixes.m_ObjectDamageSideFix, settings.m_CarFixes.m_YawTorqueFix );
 
             LOG_INFO( "Initialization finished" );
         }
@@ -288,6 +290,7 @@ extern "C" BOOL WINAPI DllMain(
     {
         if (reserved == nullptr && nfs5::s_Hooked.load())
         {
+            nfs5::SimFixes::GetInstance().Uninstall();
             nfs5::DamageCull::GetInstance().Uninstall();
             nfs5::CarFixes::GetInstance().Uninstall();
             nfs5::Gt1Camera::GetInstance().Uninstall();

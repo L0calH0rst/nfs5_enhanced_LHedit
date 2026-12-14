@@ -603,6 +603,11 @@ namespace dx11z
         void CarSkyBuildPanorama();
         bool CarSkyPanoramaUsable() const;
         bool CarSkyImageUsable() const;
+        // B47: night and weather factors of the last draw (LFSP NightGrade, storm): the sky panorama and the fog colour of
+        // the car reflections are built from raw game data and get them here, the frame copy is already graded.
+        std::array<float, 3> m_CarReflWorldGrade = { 1.0f, 1.0f, 1.0f };
+        std::array<float, 3> m_CarReflSkyGrade = { 1.0f, 1.0f, 1.0f };
+        bool m_CarReflGradeLogged = false;
         ComPtr<ID3D11Texture2D> m_BlurDown;
         ComPtr<ID3D11Texture2D> m_BlurChain;
         std::array<ComPtr<ID3D11RenderTargetView>, BLUR_DOWN_LEVELS> m_BlurDownRtv;
@@ -1458,7 +1463,9 @@ namespace dx11z
         int CarFlowTrackFor( const float model_view[16], bool mirrored );
         float m_ConfigCarDropCells = 110.0f; // '[Weather] CarDropCells' of lfsp.ini: drop cells per metre on the car (larger = smaller drops)
         float m_ConfigCarDropShine = 1.0f; // '[Weather] CarDropShine' of lfsp.ini: brightness of glint and bead (w7)
-        float m_ConfigCarDropMinPixels = 3.0f; // '[Weather] CarDropMinPixels': least radius of a drop on the screen (15.3k, 0 = off)
+        float m_ConfigCarDropMinPixels = 0.0f; // '[Weather] CarDropMinPixels': least radius of a drop on the screen (15.3k, 0 = off)
+        float m_ConfigCarDropFar = 1.0f; // '[Weather] CarDropFar': drops too small to draw roughen the mirror (15.3m, 0 = off)
+        float m_ConfigCarDropGlints = 1.0f; // '[Weather] CarDropGlints': glints of drops too small to draw (15.3m, 0 = off)
         float m_ConfigCarSnowSoft = 1.0f; // '[Weather] CarSnowSoft' of lfsp.ini: evenness of the car snow (w9; w8: width of its edge)
         float m_ConfigCarSnowFront = 0.8f; // '[Weather] CarSnowFront' of lfsp.ini: snow on faces pointing forward (B43)
         float m_ConfigCarSnowBright = 0.5f; // '[Weather] CarSnowBright' of lfsp.ini: brightness of the car snow (w8)

@@ -296,6 +296,8 @@ namespace nfs5
         s.m_CarFixes.m_FixWetTireTable = ReadBool( L"CarFixes", L"FixWetTireTable", true );
         s.m_CarFixes.m_DamageCullFix = std::clamp( ReadInt( L"CarFixes", L"DamageCullFix", 2 ), 0, 3 );
         s.m_CarFixes.m_Gt1Camera = ReadBool( L"CarFixes", L"Gt1Camera", true );
+        s.m_CarFixes.m_ObjectDamageSideFix = ReadBool( L"CarFixes", L"ObjectDamageSideFix", true );
+        s.m_CarFixes.m_YawTorqueFix = ReadBool( L"CarFixes", L"YawTorqueFix", false );
         s.m_Audio.m_MirrorPanFix = ReadBool( L"Audio", L"MirrorPanFix", true );
     }
 
@@ -343,7 +345,8 @@ namespace nfs5
             s.m_CarFixes.m_Enabled, s.m_CarFixes.m_FixCarDatabase, s.m_CarFixes.m_FixPartBugs,
             s.m_CarFixes.m_FixPartQuirks, s.m_CarFixes.m_FixSuperchargerFlag, s.m_CarFixes.m_FixEngineSwaps,
             s.m_CarFixes.m_FixSpringLowering, s.m_CarFixes.m_FixWetTireTable );
-        LOG_INFO( "  CarFixes DamageCullFix={} Gt1Camera={}", s.m_CarFixes.m_DamageCullFix, s.m_CarFixes.m_Gt1Camera );
+        LOG_INFO( "  CarFixes DamageCullFix={} Gt1Camera={} ObjectDamageSideFix={} YawTorqueFix={}", s.m_CarFixes.m_DamageCullFix,
+            s.m_CarFixes.m_Gt1Camera, s.m_CarFixes.m_ObjectDamageSideFix, s.m_CarFixes.m_YawTorqueFix );
         LOG_INFO( "  Audio MirrorPanFix={}", s.m_Audio.m_MirrorPanFix );
     }
 }

@@ -258,6 +258,13 @@ namespace nfs5
         // The original first-person camera (type 0) of the GT1, v3.5 shows the bumper camera there.
         // Independent of 'm_Enabled'.
         bool m_Gt1Camera = true;
+
+        // A diagonal hit on a round obstacle damages the opposite corner. Independent of 'm_Enabled'.
+        bool m_ObjectDamageSideFix = true;
+
+        // Yaw torque of unequal longitudinal wheel forces has the wrong sign. Changes the handling,
+        // off by default. Independent of 'm_Enabled'.
+        bool m_YawTorqueFix = false;
     };
   
     // Sound.

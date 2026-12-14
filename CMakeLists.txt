@@ -47,6 +47,7 @@ add_library( nfs5_enhanced SHARED
     src/subsystems/camera/gt1_camera.cpp
     src/subsystems/car_fixes/car_fixes.cpp
     src/subsystems/car_fixes/damage_cull.cpp
+    src/subsystems/car_fixes/sim_fixes.cpp
     src/resources/version.rc
 )
 

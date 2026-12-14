@@ -99,6 +99,27 @@ namespace nfs5::game
         // 'mov eax, [FRONT_END]', the menu check of the site above.
         inline constexpr std::size_t DAMAGE_CULL_MENU = 8;
 
+        // Sim_DriveStep, yaw torque from the wheel forces: 'fmul [ebx + 0x1B8]' of the longitudinal
+        // term up to the 'fsubp st(1)' that subtracts it from the lateral term, 'fstp [ebp - 0x30]'.
+        inline constexpr Site YAW_TORQUE =
+        {
+            0x0049F9CD, "D8 8B B8 01 00 00 C7 45 CC 00 00 00 00 C7 45 D4 00 00 00 00 DE E9 D9 5D D0"
+        };
+
+        // 'fsubp st(1)' of the site above.
+        inline constexpr std::size_t YAW_TORQUE_SUB = 0x14;
+
+        // Sim_ApplyObjectImpulse, damage zone of a diagonal hit on a round obstacle: front
+        // 'test ah, 1 / je' (right component), zone 0 / 2, rear 'test ah, 1 / mov eax, 6 / jne', zone 4.
+        inline constexpr Site OBJECT_HIT_ZONE =
+        {
+            0x0049864B, "F6 C4 01 DF E0 74 10 F6 C4 01 74 04 33 C0 EB 16 B8 02 00 00 00 EB 0F F6 C4 01 B8 06 00 00 00 75 05 B8 04 00 00 00"
+        };
+
+        // 'je' to zone 2 (front right) and 'jne' to zone 6 (rear left) of the site above.
+        inline constexpr std::size_t OBJECT_HIT_ZONE_FRONT = 0x0A;
+        inline constexpr std::size_t OBJECT_HIT_ZONE_REAR = 0x1F;
+
         // 'THRASH_opendll' returns nonzero on success.
         inline constexpr Site THRASH_OPEN_DLL =
         {
