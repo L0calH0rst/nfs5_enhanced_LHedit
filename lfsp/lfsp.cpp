@@ -280,6 +280,10 @@ namespace
     // [World] TrackRange: Faktor auf die Reichweite je Abschnitt (nur TrackDetail = 1); als 1/Faktor² auf die Entfernung²
     float g_trackRange = 1.5f;
     float g_trackDistScale = 1.0f;
+    // [World] TrackRangeFollowsView (3C.4 F2, doc/BUGS.md §2.1): Reichweite je Abschnitt mit der Sichtweite D der
+    // gerade gezeichneten Ansicht mitziehen, Faktor f = max(Basis, D / 600); Basis = TrackRange (TrackDetail = 1)
+    // bzw. 1 (TrackDetail = 0). Die Reichweiten in den Daten sind auf D <= 600 m (Original) bemessen.
+    int g_trackFollowView = 1;
     // [World] TrackDiag (B21, doc/BUGS.md §18): 1 = vom Spiel verworfene Strecken-Objekte auf Taste protokollieren,
     // 2 = zusätzlich zeichnen (wie deckende Objekte)
     int g_trackDiag = 0;
@@ -331,6 +335,11 @@ namespace
     int g_thirdBrakeOnly = 1; // 11.5i: mittiges 3. Bremslicht nur beim Bremsen, nicht als Rücklicht bei Licht an
     float g_highGlow = 1.6f;      // 9.10f: Glow der Scheinwerfer am Spielerauto bei Fernlicht × diesen Faktor
     float g_lampBoost = 1.0f;     // Faktor für die gerade geprüfte Leuchte (LampTest → Glow 0x43CDD0)
+    // 9.11e: kleinste Größe des Scheinwerfer-Glows auf dem Bild (Pixel bei 1440 Zeilen, 0 = wie das Spiel)
+    float g_glowMinSize = 2.0f;
+    bool g_lampHeadGlow = false;  // die gerade geprüfte Leuchte ist ein Scheinwerfer (LampTest → Glow 0x43CDD0)
+    float g_glowSize = 1.0f;      // Größenfaktor des laufenden Glows (0x43D26D, gilt auch für 0x43D284)
+    int g_glowMinLogged = 0;
     bool g_highBroken = false; // 11.5i: beide Scheinwerfer des Spielerautos kaputt, kein Fernlicht
     int g_gaugesFollowLights = 1; // HUD-Instrumente folgen dem Lichtschalter (11.3)
     unsigned char * g_flashCar = nullptr; // Auto, dessen Klappen LFSP gerade für die Lichthupe geöffnet hat
@@ -711,7 +720,8 @@ namespace
         IniString("World", "TrackRange", "1.6", range, sizeof(range), ini);
         g_trackRange = std::clamp(static_cast<float>(std::atof(range)), 1.0f, 8.0f);
         g_trackDistScale = 1.0f / (g_trackRange * g_trackRange);
-        g_trackDiag = lfsp_ini::IntMoved("Debug", "TrackDiag", "World", "TrackDiag", 0, ini);
+        g_trackFollowView = IniInt("World", "TrackRangeFollowsView", 1, ini) != 0 ? 1 : 0;
+        g_trackDiag =lfsp_ini::IntMoved("Debug", "TrackDiag", "World", "TrackDiag", 0, ini);
         {
             const char * sec = lfsp_ini::Has("Debug", "TrackDiagKey", ini) || !lfsp_ini::Has("World", "TrackDiagKey", ini)
                                    ? "Debug" : "World";
@@ -736,8 +746,8 @@ namespace
             IniString("World", "ClipMargin", "1", margin, sizeof(margin), ini);
             g_clipMargin = std::min(std::max(static_cast<float>(std::atof(margin)), 0.0f), 2.0f);
         }
-        Log("Strecke: TrackDetail %d, TrackRange %.2f, TrackDiag %d (Taste 0x%02X), ClipDiag %d",
-            g_trackDetail, g_trackRange, g_trackDiag, g_trackDiagKey, g_clipDiag);
+        Log("Strecke: TrackDetail %d, TrackRange %.2f, TrackRangeFollowsView %d, TrackDiag %d (Taste 0x%02X), ClipDiag %d",
+            g_trackDetail, g_trackRange, g_trackFollowView, g_trackDiag, g_trackDiagKey, g_clipDiag);
 
         auto readFloat = [ini](const char * name, const char * fallback, float lo, float hi) {
             char text[32] = {};
@@ -829,6 +839,13 @@ namespace
             char glow[32] = {};
             IniString("Lights", "HeadlightsHighGlow", "1.6", glow, sizeof(glow), ini);
             g_highGlow = std::fmin(4.0f, std::fmax(1.0f, static_cast<float>(std::atof(glow))));
+        }
+        {
+            char size[32] = {};
+            IniString("Lights", "LampGlowMinSize", "2", size, sizeof(size), ini);
+            g_glowMinSize = std::fmin(8.0f, std::fmax(0.0f, static_cast<float>(std::atof(size))));
+            Log("Licht: Scheinwerfer-Glow mindestens %.1f px (bei 1440 Zeilen)%s", g_glowMinSize,
+                g_glowMinSize > 0.0f ? "" : ", aus (wie das Spiel)");
         }
         g_gaugesFollowLights = IniInt("Lights", "InstrumentsFollowLights", 1, ini);
         Log("Licht: Fernlicht-Taste 0x%02X, Ueberblenden %d ms", g_highKey, g_highFadeMs);
@@ -3334,15 +3351,112 @@ namespace
         }
     }
 
+    // 3C.4 F2 (doc/BUGS.md §2.1, M2): Faktor auf die Entfernung² für den Reichweiten-Vergleich in QueueChunk.
+    // D ist die Sichtweite der Ansicht, die gerade gezeichnet wird: R_ViewBegin legt sie in [Kontext + 0x10] ab,
+    // R_DrawMainView setzt dort +0x124 = [0x6197CC], R_DrawMirrorView +0x124 = max([0x6197CC] / 3, 50).
+    // [0x6197CC] selbst bleibt im Spiegel gleich, deshalb gilt der Wert der Ansicht. ctx = [0x628130] (QueueChunk [EBP-4]).
+    constexpr float kStockViewMax = 600.0f; // höchste Sichtweite im Original (.key-Werte 149..600 m, ohne Datei 600)
+    float g_trackScaleD = -1.0f;            // D der letzten Berechnung (Zwischenspeicher)
+    float g_trackScaleOut = 1.0f;           // 1/f² dazu
+    DWORD g_trackScaleLogTick = 0;
+    float g_trackLogD[2] = {};              // je Ansicht (0 Haupt, 1 Spiegel, Kontext +0x64): letztes D und f fürs Log
+    float g_trackLogF[2] = {};
+
+    float __cdecl TrackDistScaleNow(const std::uint8_t * ctx)
+    {
+        const float base = g_trackDetail == 1 ? g_trackRange : 1.0f;
+        if (!g_trackFollowView || ctx == nullptr)
+        {
+            return 1.0f / (base * base);
+        }
+        float d = 0.0f;
+        const auto * view = *reinterpret_cast<const std::uint8_t * const *>(ctx + 0x10);
+        if (view != nullptr)
+        {
+            d = *reinterpret_cast<const float *>(view + 0x124);
+        }
+        if (!(d > 0.0f))
+        {
+            d = *reinterpret_cast<const volatile float *>(0x6197CC);
+        }
+        if (d != g_trackScaleD)
+        {
+            const float f = std::max(base, d / kStockViewMax);
+            g_trackScaleD = d;
+            g_trackScaleOut = 1.0f / (f * f);
+        }
+        if (g_measure)
+        {
+            const int kind = *reinterpret_cast<const std::int32_t *>(ctx + 0x64) == 1 ? 1 : 0;
+            g_trackLogD[kind] = d;
+            g_trackLogF[kind] = std::max(base, d / kStockViewMax);
+            const DWORD now = GetTickCount();
+            if (now - g_trackScaleLogTick >= 10000)
+            {
+                g_trackScaleLogTick = now;
+                Log("3C.4 F2: TrackDetail %d, TrackRange %.2f; Haupt D %.0f m, f %.2f; Spiegel D %.0f m, f %.2f", g_trackDetail,
+                    g_trackRange, g_trackLogD[0], g_trackLogF[0], g_trackLogD[1], g_trackLogF[1]);
+            }
+        }
+        return g_trackScaleOut;
+    }
+
+    // TrackDetail = 1: ersetzt 0x450E48..0x450E50 (FILD qword [EBP-0x10]; LEA EAX,[ESI+ESI*2]; FSTP float [EBP-0xC]).
+    // EAX, ECX, EDX werden danach neu gesetzt (0x450E4B/0x450E51/0x450E55), der FPU-Stapel ist hier leer; der
+    // cdecl-Aufruf darf sie also verbrauchen. Weil die Stufe ohnehin auf 0 steht, wirkt f nur auf die Grenze hinter
+    // der letzten Stufe.
     __declspec(naked) void TrackDistDetour()
     {
         __asm
         {
+            push dword ptr [ebp - 4]
+            call TrackDistScaleNow
+            add esp, 4
             fild qword ptr [ebp - 0x10]
-            fmul dword ptr [g_trackDistScale]
+            fmulp st(1), st
             lea eax, [esi + esi * 2]
             fstp dword ptr [ebp - 0x0C]
             push 0x450E51
+            ret
+        }
+    }
+
+    // TrackDetail = 0: Die Stufenwahl bleibt wie im Spiel, nur die Grenze hinter der letzten Stufe zieht mit D mit.
+    // (Der Detour oben würde alle Stufenwechsel um f nach außen schieben, bei DDS 5 die feinste Stufe fünfmal so weit.)
+    // Ersetzt 0x450E7D..0x450E81 (POP EDI; POP ESI; POP EBX; MOV ESP,EBP), erreicht nur nach der Schleife, wenn keine
+    // Stufe die Entfernung abdeckt (ESI = Stufenzahl >= 1). Rückgabe 1 = letzte Stufe zeichnen.
+    int __cdecl TrackCutoffKeep(const std::uint8_t * header, float dist2, const std::uint8_t * ctx)
+    {
+        const unsigned count = *reinterpret_cast<const std::uint32_t *>(header + 0x0C);
+        if (count == 0)
+        {
+            return 0;
+        }
+        const float range = *reinterpret_cast<const std::uint16_t *>(header + 0x6E + (count - 1) * 12);
+        return dist2 * TrackDistScaleNow(ctx) < range * range ? 1 : 0;
+    }
+
+    __declspec(naked) void TrackCutoffDetour()
+    {
+        __asm
+        {
+            push dword ptr [ebp - 4]
+            push dword ptr [ebp + 0x0C]
+            push edi
+            call TrackCutoffKeep
+            add esp, 12
+            test eax, eax
+            jz cut
+            mov esi, dword ptr [edi + 0x0C]
+            dec esi
+            push 0x450E86
+            ret
+        cut:
+            pop edi
+            pop esi
+            pop ebx
+            mov esp, ebp
+            push 0x450E82
             ret
         }
     }
@@ -3643,6 +3757,8 @@ namespace
         const std::uint32_t on = reinterpret_cast<std::uint32_t (__thiscall *)(void *, unsigned)>(kLampTest)(model, number);
         // 9.10f: Der Glow dieser Leuchte folgt gleich (0x43DA77 → 0x43CDD0); Scheinwerfer des Spielerautos bei Fernlicht heller
         g_lampBoost = 1.0f;
+        // 9.11e: Mindestgröße nur für die Scheinwerfer (vorderste Leuchten 0/1) aller Autos, nicht im Menü
+        g_lampHeadGlow = headlight && g_glowMinSize > 0.0f && !InFrontend();
         if (headlight && g_highBeam > 0.0f && g_highGlow > 1.0f && !InFrontend())
         {
             auto * car = CarAt(*reinterpret_cast<const std::uint32_t *>(0x65741C));
@@ -3749,6 +3865,86 @@ namespace
             fstp st(0)
             fld dword ptr [kLampAlphaMax]
         done:
+            ret
+        }
+    }
+
+    // ---- Mindestgröße des Scheinwerfer-Glows (9.11e, doc/LICHT.md §8.4c) ----
+    // Car_DrawLampGlow skaliert ein Viereck mit den Ecken ±1 (Startwert −1.0 bei 0x43CDDE) mit b × L (0x43D26D, L =
+    // Länge von lamp + 0x10, 0x43CF77–0x43CFB7, in [EBP + 8]); b = [EBP + 0x10]. Ein Abstandsglied gibt es nicht, der Glow
+    // ist weltfest und schrumpft auf dem Bild mit 1/d. [EBP − 0x10/−0xC/−8] ist der Weg Kamera → Leuchte (sein Quadrat
+    // nimmt das Spiel bei 0x43D39F für den Tiefenversatz). Unterschreitet der Durchmesser 2 × b × L × fx / d (Renderer
+    // [0x69E0D4] + 0x2C = fx, + 0x3C = cy, auf 1440 Zeilen umgerechnet) die Mindestgröße, wird nur die Größe angehoben;
+    // Helligkeit, Alpha und Tiefenversatz bleiben beim Wert des Spiels.
+    float __cdecl GlowSizeFactor(const unsigned char * ebp)
+    {
+        if (!g_lampHeadGlow || g_glowMinSize <= 0.0f)
+        {
+            return 1.0f;
+        }
+        __try
+        {
+            const float b = *reinterpret_cast<const float *>(ebp + 0x10);
+            const float size = *reinterpret_cast<const float *>(ebp + 8);
+            const auto * to = reinterpret_cast<const float *>(ebp - 0x10);
+            const float d = std::sqrt(to[0] * to[0] + to[1] * to[1] + to[2] * to[2]);
+            const auto renderer = *reinterpret_cast<const std::uintptr_t *>(0x69E0D4);
+            if (renderer == 0 || !(b > 0.0f) || !(size > 0.0f) || !(d > 1.0f))
+            {
+                return 1.0f;
+            }
+            const float fx = std::fabs(*reinterpret_cast<const float *>(renderer + 0x2C));
+            const float cy = *reinterpret_cast<const float *>(renderer + 0x3C);
+            if (!(fx > 1.0f) || !(cy > 1.0f))
+            {
+                return 1.0f;
+            }
+            const float pixels = 2.0f * b * size * fx / d * (1440.0f / (2.0f * cy));
+            if (pixels >= g_glowMinSize)
+            {
+                return 1.0f;
+            }
+            const float factor = std::fmin(64.0f, g_glowMinSize / std::fmax(pixels, 1e-3f));
+            if (g_glowMinLogged < 3)
+            {
+                ++g_glowMinLogged;
+                Log("Licht: Scheinwerfer-Glow bei %.0f m: b %.2f, Groesse %.2f m, %.2f px (1440) -> x %.2f (fx %.0f, cy %.0f)", d, b,
+                    size, pixels, factor, fx, cy);
+            }
+            return factor;
+        }
+        __except (EXCEPTION_EXECUTE_HANDLER)
+        {
+            return 1.0f;
+        }
+    }
+
+    // 0x43D26D: FLD [EBP+0x10]; FMUL [EBP+8] → b × L × Größenfaktor (Breite des Vierecks)
+    __declspec(naked) void LampGlowSizeDetour()
+    {
+        __asm
+        {
+            pushad
+            push ebp
+            call GlowSizeFactor
+            add esp, 4
+            fstp dword ptr [g_glowSize]
+            popad
+            fld dword ptr [ebp + 0x10]
+            fmul dword ptr [ebp + 8]
+            fmul dword ptr [g_glowSize]
+            ret
+        }
+    }
+
+    // 0x43D284: FADD [EBP+8]; FMUL [EBP+0x10] → Höhe des Vierecks, derselbe Größenfaktor
+    __declspec(naked) void LampGlowSizeHeightDetour()
+    {
+        __asm
+        {
+            fadd dword ptr [ebp + 8]
+            fmul dword ptr [ebp + 0x10]
+            fmul dword ptr [g_glowSize]
             ret
         }
     }
@@ -4076,6 +4272,7 @@ namespace
             { "[Camera] MenuCam", b(g_menuCam != 0) },
             { "[Lights] InstrumentsFollowLights", b(g_gaugesFollowLights != 0) },
             { "[Lights] HeadlightsHighGlow", b(g_highGlow > 1.0f) },
+            { "[Lights] LampGlowMinSize", b(g_glowMinSize > 0.0f) },
             { "[Lights] SignalsInSync", b(g_signalsInSync != 0) },
             { "[World] TrackDetail/TrackRange",
               b(g_trackDetail >= 1 || g_trackDiag >= 1) + b(g_trackDiag >= 1 || g_trackDetail == 3) +
@@ -7627,7 +7824,7 @@ namespace
         std::string base = path;
         base.erase(base.find_last_of('.'));
         g_log = std::fopen((base + ".log").c_str(), "w");
-        Log("LFSP v9w gestartet");
+        Log("LFSP v9z gestartet");
 
         auto * exe = reinterpret_cast<unsigned char *>(GetModuleHandleA(nullptr));
         const auto * dos = reinterpret_cast<IMAGE_DOS_HEADER *>(exe);
@@ -7852,6 +8049,25 @@ namespace
             }
         }
 
+        // 9.11e: Mindestgröße des Scheinwerfer-Glows. Je 6 Bytes → CALL + NOP.
+        if (g_glowMinSize > 0.0f)
+        {
+            struct SizeSite { const char * name; std::uintptr_t at; unsigned char orig[6]; void * hook; };
+            const SizeSite sites[] = {
+                { "Leuchten-Glow Groesse", 0x43D26D, { 0xD9, 0x45, 0x10, 0xD8, 0x4D, 0x08 },
+                  reinterpret_cast<void *>(&LampGlowSizeDetour) },
+                { "Leuchten-Glow Groesse Hoehe", 0x43D284, { 0xD8, 0x45, 0x08, 0xD8, 0x4D, 0x10 },
+                  reinterpret_cast<void *>(&LampGlowSizeHeightDetour) },
+            };
+            for (const auto & s : sites)
+            {
+                unsigned char replacement[6] = { 0xE8, 0, 0, 0, 0, 0x90 };
+                const auto rel = static_cast<std::int32_t>(reinterpret_cast<std::uintptr_t>(s.hook) - (s.at + 5));
+                std::memcpy(replacement + 1, &rel, 4);
+                PatchBytes(s.name, s.at, s.orig, replacement, sizeof(replacement));
+            }
+        }
+
         // 11.5f: Die Leuchten-Logik (0x439360) setzt die Blinker vorn (4/5) auf den Takt P, hinten (6/7) auf "nicht P"
         // (MOV EAX,EDI; NOT EAX; AND EAX,1). Ohne das NOT blinken alle Leuchten einer Seite gleichzeitig.
         if (g_signalsInSync)
@@ -7891,12 +8107,23 @@ namespace
             // TrackDetail = 1 mit TrackRange > 1: Die Grenze je Abschnitt bleibt, liegt aber um den Faktor weiter.
             // Fängt Abschnitte, die knapp vor ihren Nachbarn wegfallen (fehlendes Dreieck), ohne alles Ausgewählte
             // ungefiltert zu zeichnen wie TrackDetail = 2.
-            if (g_trackDetail == 1 && lod && g_trackRange > 1.0f)
+            // 3C.4 F2: Mit TrackRangeFollowsView = 1 ist der Faktor max(TrackRange, D / 600) und wird je Aufruf aus der
+            // Sichtweite der Ansicht berechnet; der Detour läuft dann auch bei TrackRange = 1.
+            if (g_trackDetail == 1 && lod && (g_trackRange > 1.0f || g_trackFollowView))
             {
                 static const unsigned char kDistBytes[] = { 0xDF, 0x6D, 0xF0, 0x8D, 0x04, 0x76, 0xD9, 0x5D, 0xF4 };
-                PatchJump("Strecke Reichweite x TrackRange", kTrackDist, kDistBytes, sizeof(kDistBytes),
-                          reinterpret_cast<void *>(&TrackDistDetour));
+                PatchJump(g_trackFollowView ? "Strecke Reichweite x max(TrackRange, D/600)" : "Strecke Reichweite x TrackRange",
+                          kTrackDist, kDistBytes, sizeof(kDistBytes), reinterpret_cast<void *>(&TrackDistDetour));
             }
+        }
+
+        // 3C.4 F2 bei TrackDetail = 0: nur die Grenze hinter der letzten Stufe mit max(1, D / 600) mitziehen, die
+        // Stufenwahl bleibt wie im Spiel. Gleiche Stelle wie TrackDetail = 2, das sich mit 0 ausschließt.
+        if (g_trackDetail == 0 && g_trackFollowView)
+        {
+            static const unsigned char kCutBytes0[] = { 0x5F, 0x5E, 0x5B, 0x8B, 0xE5 };
+            PatchJump("Strecke letzte Stufe bis D/600 (TrackDetail 0)", kTrackCutoff, kCutBytes0, sizeof(kCutBytes0),
+                      reinterpret_cast<void *>(&TrackCutoffDetour));
         }
 
         // B21-Diagnose: Dreieck-Clipper von EAGL gegenprüfen.
@@ -8066,7 +8293,110 @@ extern "C" __declspec(dllexport) int LfspModelLamps(const void * model, LfspLamp
     return count;
 }
 
+namespace
+{
+    // B49: Verdeck des Modells für den Niederschlag im Cockpit, 0 zu … 1 offen. Reihenfolge: Verdeck-Animation von LFSP
+    // (Slot 1, Wert / max wie beim Motorgeräusch), noroof der .tpg (Modell + 0x2BC, R3DCar::IsOpenTop, 550 Spyder),
+    // starres Verdeck Teil 41 der Rennvariante (offen = nicht die geschlossene Variante, wie ApplyMenuParts), sonst zu.
+    float CabinRoof(void * model, int & source)
+    {
+        source = 0;
+        const float max = SlotMax(model, kAnimSlotRoof);
+        if (max > 0.0f)
+        {
+            source = 1;
+            return std::fmin(std::fmax(SlotValue(model, kAnimSlotRoof) / max, 0.0f), 1.0f);
+        }
+        if (At<unsigned char>(model, 0x2BC) != 0)
+        {
+            source = 2;
+            return 1.0f;
+        }
+        auto * car = At<unsigned char *>(model, kModelCar);
+        const auto it = g_models.find(model);
+        if (car && it != g_models.end())
+        {
+            const int race41 = reinterpret_cast<const int *>(car + kCarPartTable)[kPartStaticRoof];
+            if (race41 != 0)
+            {
+                const int style = *reinterpret_cast<const int *>(car + kCarStyle) + 1;
+                const int closed41 = TpgStyleValue(it->second.name, style, kPartStaticRoof);
+                source = 3;
+                return race41 != (closed41 > 0 ? closed41 : 1) ? 1.0f : 0.0f;
+            }
+        }
+        return 0.0f;
+    }
+}
+
+// B49 (BUGS.md §41): Blick vom Fahrersitz für den Niederschlag von dx11z, bei jedem Niederschlags-Draw gefragt.
+// Fahrersitz = Kameratyp 0/1 (beide an drivercampos, Game_CamInitRace → 0x5CF620, KAMERA.md §1), nicht im
+// Rückspiegel-Durchgang (Bit 0x10 in [0x627F43], R_DrawMirrorView), nicht Freecam oder Cinematic. Auch in der
+// Wiederholung (Kamera-Liste 0, 2, 5). Lage und Achsen vom Zielauto der Kamera (CAMERA_BLOCKS[0] + 0).
+extern "C" __declspec(dllexport) int LfspCabin(LfspCabinData * out)
+{
+    if (!out)
+    {
+        return 0;
+    }
+    *out = LfspCabinData{};
+    out->version = 1;
+    unsigned char * state = CamState(0);
+    out->cameraType = CamType(0);
+    unsigned reasons = 0;
+    if (InFrontend())
+    {
+        out->reasons = 1;
+        return 0;
+    }
+    if (out->cameraType < 0 || out->cameraType > 1)
+    {
+        reasons |= 2;
+    }
+    if ((At<unsigned char>(state, 0xC3) & 0x10) != 0)
+    {
+        reasons |= 4;
+    }
+    if (g_free.on)
+    {
+        reasons |= 8;
+    }
+    if (g_cineActive)
+    {
+        reasons |= 16;
+    }
+    unsigned char * car = At<unsigned char *>(state, 0);
+    void * model = car ? At<void *>(car, 0x74C) : nullptr;
+    if (!car || !model)
+    {
+        out->reasons = reasons | 32;
+        return 0;
+    }
+    const float * pos = reinterpret_cast<const float *>(car + kCarPos);
+    const float * vel = reinterpret_cast<const float *>(car + kCarVel);
+    const float * axes[3] = { reinterpret_cast<const float *>(car + kCarRight), reinterpret_cast<const float *>(car + kCarUp),
+                              reinterpret_cast<const float *>(car + kCarFwd) };
+    float * outAxes[3] = { out->right, out->up, out->forward };
+    const float * cam = reinterpret_cast<const float *>(state + 0x24);
+    const float d[3] = { cam[0] - pos[0], cam[1] - pos[1], cam[2] - pos[2] };
+    for (int a = 0; a < 3; ++a)
+    {
+        for (int j = 0; j < 3; ++j)
+        {
+            outAxes[a][j] = axes[a][j];
+        }
+        out->eye[a] = d[0] * axes[a][0] + d[1] * axes[a][1] + d[2] * axes[a][2];
+        out->half[a] = At<float>(car, 0x3A8 + 4 * a);
+    }
+    out->speed = vel[0] * axes[2][0] + vel[1] * axes[2][1] + vel[2] * axes[2][2];
+    out->roof = CabinRoof(model, out->roofSource);
+    out->reasons = reasons;
+    out->cockpit = reasons == 0 ? 1 : 0;
+    return out->cockpit;
+}
+
 // Die Exporte müssen zu den Typen in lfsp_api.h passen, die dx11z benutzt.
+static_assert(std::is_same_v<decltype(&LfspCabin), LfspCabinFn>);
 static_assert(std::is_same_v<decltype(&LfspCarList), LfspCarListFn>);
 static_assert(std::is_same_v<decltype(&LfspConfigGeneration), LfspConfigGenerationFn>);
 static_assert(std::is_same_v<decltype(&LfspQueueList), LfspQueueListFn>);

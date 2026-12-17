@@ -63,3 +63,29 @@ static_assert(sizeof(LfspSmokeWheel) == 44 && sizeof(LfspSmokeInfoData) == 200,
 
 // Returns 1 and fills out while the panel is switched on and the player's car is driving, else 0.
 using LfspSmokeInfoFn = int(__cdecl *)(LfspSmokeInfoData * out);
+
+// LfspCabin (B49, BUGS.md §41): the view from the driver's seat for dx11z's rain and snow. Asked at each precipitation
+// draw, so the rear view mirror pass (R_DrawMirrorView sets bit 0x10 of [0x627F43] around its R_DrawScene) is told apart.
+// Axes and half extents are those of the camera's target car (Car_tObj + 0x364/0x370/0x37C, + 0x3A8/0x3AC/0x3B0);
+// eye = camera (CAMERA_BLOCKS[0] + 0x24) in the space of the car. A new field means a new version at the end.
+struct LfspCabinData
+{
+    int version;      // 1
+    int cameraType;   // CAMERA_BLOCKS[0] + 0xBC: 0 BumperCam, 1 BumperCam2 (both at drivercampos, KAMERA.md)
+    int cockpit;      // 1 = this draw is the driver's view (type 0/1, not the mirror, Freecam or Cinematic)
+    int roofSource;   // where roof comes from: 0 nothing known (closed), 1 roof animation, 2 noroof, 3 race part 41
+    float roof;       // 0 closed ... 1 open
+    float right[3];   // axes of the car in the world
+    float up[3];
+    float forward[3];
+    float eye[3];     // camera in the space of the car: x right, y up, z forward (m)
+    float half[3];    // half extents of the car's box: width, height, length (m)
+    float speed;      // forward speed of the car (m/s)
+    unsigned reasons; // not the driver's view because: 1 menu, 2 camera type, 4 mirror, 8 Freecam, 16 Cinematic, 32 no car
+};
+
+static_assert(sizeof(LfspCabinData) == 88 && offsetof(LfspCabinData, right) == 20 && offsetof(LfspCabinData, speed) == 80,
+              "LfspCabinData is shared between lfsp.asi and dx11z, its layout must not change");
+
+// Fills out (always, version 1) and returns out->cockpit.
+using LfspCabinFn = int(__cdecl *)(LfspCabinData * out);

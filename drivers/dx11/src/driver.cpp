@@ -548,6 +548,22 @@ namespace dx11z
     }
 
 
+    // Text of several lines, one log line each (Log takes up to 1023 characters).
+    void Driver::LogLines(
+        const std::string & text
+    )
+    {
+        for (std::size_t from = 0; from < text.size();)
+        {
+            std::size_t to = text.find( '\n', from );
+            if (to == std::string::npos)
+                to = text.size();
+            Log( "%s", text.substr( from, to - from ).c_str() );
+            from = to + 1;
+        }
+    }
+
+
     void Driver::Trace(
         const char * format,
         ...
@@ -617,7 +633,7 @@ namespace dx11z
         m_Device->CreateBuffer( &desc, nullptr, m_ClearConstants.Put() );
         desc.ByteWidth = 368; // MirrorConstants of the scene shader, also the constants of the reflection composite (9.14b: 368)
         m_Device->CreateBuffer( &desc, nullptr, m_MirrorConstants.Put() );
-        desc.ByteWidth = 480; // CarReflectConstants (B43: + front of the car, 15.3: + weather on the car, w5: + flow of the drops, 9.15b: + highlight, clearcoat, B36: + sky by direction, 15.3k: + least drop size, 15.3m: + far drops)
+        desc.ByteWidth = 512; // CarReflectConstants (Paket B2: + g_CarDrop2, B50: + world up, B43: + front of the car, 15.3: + weather on the car, w5: + flow of the drops, 9.15b: + highlight, clearcoat, B36: + sky by direction, 15.3k: + least drop size, 15.3m: + far drops)
         m_Device->CreateBuffer( &desc, nullptr, m_CarReflConstants.Put() );
         desc.ByteWidth = 1296; // AoConstants (shaders::AO; 9zd: + method, apply, fog, last camera, fog table)
         m_Device->CreateBuffer( &desc, nullptr, m_AoConstants.Put() );
@@ -830,6 +846,13 @@ namespace dx11z
         {
             m_Device->CreateVertexShader( vs->GetBufferPointer(), vs->GetBufferSize(), nullptr, m_PrecipVs.Put() );
             m_Device->CreatePixelShader( ps->GetBufferPointer(), ps->GetBufferSize(), nullptr, m_PrecipPs.Put() );
+        }
+        // Cloud layers in front of the sky dome (16.8, Paket F).
+        if (build( shaders::CLOUDS, sizeof( shaders::CLOUDS ) - 1, "CloudVS", "vs_4_0", vs ) &&
+            build( shaders::CLOUDS, sizeof( shaders::CLOUDS ) - 1, "CloudPS", "ps_4_0", ps ))
+        {
+            m_Device->CreateVertexShader( vs->GetBufferPointer(), vs->GetBufferSize(), nullptr, m_CloudVs.Put() );
+            m_Device->CreatePixelShader( ps->GetBufferPointer(), ps->GetBufferSize(), nullptr, m_CloudPs.Put() );
         }
         if (build( shaders::CAR_DOWN, sizeof( shaders::CAR_DOWN ) - 1, "MainPS", "ps_4_0", ps ))
         {
@@ -1341,9 +1364,9 @@ namespace dx11z
         m_Clip = { 0, 0, width, height };
 
         const float black[4] = { 0, 0, 0, 1 };
-        m_Context->ClearRenderTargetView( m_FrameView.Get(), black );
-        m_Context->ClearRenderTargetView( m_FrontTarget.Get(), black );
-        m_Context->ClearDepthStencilView( m_DepthView.Get(), D3D11_CLEAR_DEPTH | D3D11_CLEAR_STENCIL, 1.0f, 0 );
+        GpuContext()->ClearRenderTargetView( m_FrameView.Get(), black );
+        GpuContext()->ClearRenderTargetView( m_FrontTarget.Get(), black );
+        GpuContext()->ClearDepthStencilView( m_DepthView.Get(), D3D11_CLEAR_DEPTH | D3D11_CLEAR_STENCIL, 1.0f, 0 );
 
         Log( "Frame %dx%d rendered at %dx%d with %u samples", width, height, m_RenderWidth, m_RenderHeight, m_Samples );
         return m_FrameView && m_DepthView && m_ResolvedView && m_FrontView && m_GameFrameView && m_UploadView && m_Staging;
@@ -1432,7 +1455,7 @@ namespace dx11z
     {
         if (m_Resolve && m_Frame && m_Resolved)
         {
-            m_Context->ResolveSubresource( m_Resolved.Get(), 0, m_Frame.Get(), 0, DXGI_FORMAT_B8G8R8A8_UNORM );
+            GpuContext()->ResolveSubresource( m_Resolved.Get(), 0, m_Frame.Get(), 0, DXGI_FORMAT_B8G8R8A8_UNORM );
         }
     }
 
@@ -1504,7 +1527,7 @@ namespace dx11z
         m_Context->PSSetConstantBuffers( 0, 1, &buffer );
         m_Context->PSSetShaderResources( 0, 1, &source );
         m_Context->PSSetSamplers( 0, 1, &sampler );
-        m_Context->Draw( 4, 0 );
+        GpuContext()->Draw( 4, 0 );
         m_Context->PSSetShaderResources( 0, MAX_STAGES, none );
     }
 
@@ -1835,6 +1858,21 @@ namespace dx11z
 
         m_ConfigNightEdgeLight = ini_int( "Weather", "NightEdgeLight", 1, lights_ini.c_str() ) != 0;
         Log( "Config NightEdgeLight %d", m_ConfigNightEdgeLight ? 1 : 0 );
+        // Wet surfaces darker (16.2a): '[Wet]' of lfsp.ini; the wetness comes from LFSP (LfspWeatherState).
+        {
+            char value[32] = {};
+            ini_string( "Wet", "WetDarken", "0.65", value, sizeof( value ), lights_ini.c_str() );
+            m_ConfigWetDarken = std::clamp( static_cast<float>(std::atof( value )), 0.2f, 1.0f );
+            ini_string( "Wet", "WetDarkenRough", "0.75", value, sizeof( value ), lights_ini.c_str() );
+            m_ConfigWetDarkenRough = std::clamp( static_cast<float>(std::atof( value )), 0.2f, 1.0f );
+            ini_string( "Wet", "WetRoofDry", "1", value, sizeof( value ), lights_ini.c_str() );
+            m_ConfigWetRoofDry = std::clamp( static_cast<float>(std::atof( value )), 0.0f, 1.0f );
+            m_ConfigWetDebug = std::clamp( static_cast<int>(ini_int( "Wet", "WetDebug", 0, lights_ini.c_str() )), 0, 2 );
+            m_ConfigWetHook = ini_int( "Wet", "Enabled", 1, lights_ini.c_str() ) != 0 &&
+                (m_ConfigWetDarken < 0.999f || m_ConfigWetDarkenRough < 0.999f || m_ConfigWetDebug > 0);
+            Log( "Wet surfaces (16.2a): %s, darken road %.2f, rough %.2f, roof keeps dry %.2f, test view %d", m_ConfigWetHook ? "on" : "off",
+                m_ConfigWetDarken, m_ConfigWetDarkenRough, m_ConfigWetRoofDry, m_ConfigWetDebug );
+        }
         {
             char snow[32] = {};
             ini_string( "Weather", "SnowWhite", "0.25", snow, sizeof( snow ), lights_ini.c_str() );
@@ -1848,15 +1886,36 @@ namespace dx11z
             char shine[32] = {};
             ini_string( "Weather", "CarDropShine", "1.6", shine, sizeof( shine ), lights_ini.c_str() );
             m_ConfigCarDropShine = std::clamp( static_cast<float>(std::atof( shine )), 0.0f, 5.0f );
-            char least[32] = {};
-            ini_string( "Weather", "CarDropMinPixels", "0", least, sizeof( least ), lights_ini.c_str() );
-            m_ConfigCarDropMinPixels = std::clamp( static_cast<float>(std::atof( least )), 0.0f, 10.0f );
+            // Paket B (15.3q): 'CarDropMinPixels' (15.3k) is gone, the beads keep their real size (15.3m).
+            char edge[32] = {};
+            ini_string( "Weather", "CarDropEdge", "1", edge, sizeof( edge ), lights_ini.c_str() );
+            m_ConfigCarDropEdge = std::clamp( static_cast<float>(std::atof( edge )), 0.0f, 3.0f );
+            char film[32] = {};
+            ini_string( "Weather", "CarDropFilm", "0.5", film, sizeof( film ), lights_ini.c_str() );
+            m_ConfigCarDropFilm = std::clamp( static_cast<float>(std::atof( film )), 0.0f, 2.0f );
+            m_ConfigCarDropGlass = ini_int( "Weather", "CarDropGlass", 1, lights_ini.c_str() ) != 0;
             char far_drops[32] = {};
             ini_string( "Weather", "CarDropFar", "1", far_drops, sizeof( far_drops ), lights_ini.c_str() );
             m_ConfigCarDropFar = std::clamp( static_cast<float>(std::atof( far_drops )), 0.0f, 3.0f );
             char glints[32] = {};
             ini_string( "Weather", "CarDropGlints", "1", glints, sizeof( glints ), lights_ini.c_str() );
             m_ConfigCarDropGlints = std::clamp( static_cast<float>(std::atof( glints )), 0.0f, 3.0f );
+            // Paket B2 (15.3s): beads on paint, contrast, far specks, a less even grid, beads in the cockpit.
+            {
+                char value[32] = {};
+                ini_string( "Weather", "CarDropPaintShine", "0.4", value, sizeof( value ), lights_ini.c_str() );
+                m_ConfigCarDropPaintShine = std::clamp( static_cast<float>(std::atof( value )), 0.0f, 2.0f );
+                ini_string( "Weather", "CarDropContrast", "1", value, sizeof( value ), lights_ini.c_str() );
+                m_ConfigCarDropContrast = std::clamp( static_cast<float>(std::atof( value )), 0.0f, 2.0f );
+                ini_string( "Weather", "CarDropSpecks", "1", value, sizeof( value ), lights_ini.c_str() );
+                m_ConfigCarDropSpecks = std::clamp( static_cast<float>(std::atof( value )), 0.0f, 3.0f );
+                ini_string( "Weather", "CarDropRandom", "1", value, sizeof( value ), lights_ini.c_str() );
+                m_ConfigCarDropRandom = std::clamp( static_cast<float>(std::atof( value )), 0.0f, 1.5f );
+                m_ConfigCarDropCockpit = ini_int( "Weather", "CarDropCockpit", 1, lights_ini.c_str() ) != 0 ? 1 : 0;
+                Log( "Car drops (Paket B2): paint shine %.2f, contrast %.2f, specks %.2f, random %.2f, cockpit %d",
+                    m_ConfigCarDropPaintShine, m_ConfigCarDropContrast, m_ConfigCarDropSpecks, m_ConfigCarDropRandom,
+                    m_ConfigCarDropCockpit );
+            }
             {
                 char value[32] = {};
                 m_ConfigPrecip = ini_int( "Weather", "Precip", 1, lights_ini.c_str() );
@@ -1866,8 +1925,87 @@ namespace dx11z
                 m_ConfigPrecipSnow = std::clamp( static_cast<float>(std::atof( value )), 0.0f, 60000.0f );
                 ini_string( "Weather", "PrecipBright", "0.9", value, sizeof( value ), lights_ini.c_str() );
                 m_ConfigPrecipBright = std::clamp( static_cast<float>(std::atof( value )), 0.0f, 4.0f );
-                Log( "Precipitation (dx11z p2): %s, rain %.0f streaks, snow %.0f flakes, bright %.2f", m_ConfigPrecip > 0 ? "own" : "the game's",
-                    m_ConfigPrecipRain, m_ConfigPrecipSnow, m_ConfigPrecipBright );
+                // Soft rain streaks (16.4e).
+                ini_string( "Weather", "PrecipOpacity", "0.35", value, sizeof( value ), lights_ini.c_str() );
+                m_ConfigPrecipOpacity = std::clamp( static_cast<float>(std::atof( value )), 0.0f, 1.0f );
+                ini_string( "Weather", "PrecipNearBlur", "4", value, sizeof( value ), lights_ini.c_str() );
+                m_ConfigPrecipNearBlur = std::clamp( static_cast<float>(std::atof( value )), 0.0f, 20.0f );
+                ini_string( "Weather", "PrecipFocus", "1.5", value, sizeof( value ), lights_ini.c_str() );
+                m_ConfigPrecipFocus = std::clamp( static_cast<float>(std::atof( value )), 0.3f, 10.0f );
+                ini_string( "Weather", "PrecipFarBlur", "1", value, sizeof( value ), lights_ini.c_str() );
+                m_ConfigPrecipFarBlur = std::clamp( static_cast<float>(std::atof( value )), 0.0f, 10.0f );
+                ini_string( "Weather", "PrecipFarFade", "0.5", value, sizeof( value ), lights_ini.c_str() );
+                m_ConfigPrecipFarFade = std::clamp( static_cast<float>(std::atof( value )), 0.0f, 1.0f );
+                m_ConfigPrecipRefract = ini_int( "Weather", "PrecipRefract", 1, lights_ini.c_str() );
+                ini_string( "Weather", "PrecipRefractLift", "0.5", value, sizeof( value ), lights_ini.c_str() );
+                m_ConfigPrecipRefractLift = std::clamp( static_cast<float>(std::atof( value )), 0.0f, 2.0f );
+                ini_string( "Weather", "PrecipRefractLight", "0.25", value, sizeof( value ), lights_ini.c_str() );
+                m_ConfigPrecipRefractLight = std::clamp( static_cast<float>(std::atof( value )), 0.0f, 1.0f );
+                // Rain in the light of the cars (16.4f).
+                ini_string( "Weather", "PrecipHeadlights", "1", value, sizeof( value ), lights_ini.c_str() );
+                m_ConfigPrecipHeadlights = std::clamp( static_cast<float>(std::atof( value )), 0.0f, 5.0f );
+                ini_string( "Weather", "PrecipHeadForward", "3", value, sizeof( value ), lights_ini.c_str() );
+                m_ConfigPrecipHeadForward = std::clamp( static_cast<float>(std::atof( value )), 0.0f, 10.0f );
+                ini_string( "Weather", "PrecipTailLights", "0.5", value, sizeof( value ), lights_ini.c_str() );
+                m_ConfigPrecipTailLights = std::clamp( static_cast<float>(std::atof( value )), 0.0f, 3.0f );
+                ini_string( "Weather", "PrecipNightMin", "0.06", value, sizeof( value ), lights_ini.c_str() );
+                m_ConfigPrecipNightMin = std::clamp( static_cast<float>(std::atof( value )), 0.0f, 0.5f );
+                m_ConfigPrecipCabin = std::clamp( static_cast<int>(ini_int( "Weather", "PrecipCabin", 1, lights_ini.c_str() )), 0, 2 );
+                Log( "Precipitation (dx11z p2): %s, rain %.0f streaks, snow %.0f flakes, bright %.2f, cabin (B49) %d", m_ConfigPrecip > 0 ? "own" : "the game's",
+                    m_ConfigPrecipRain, m_ConfigPrecipSnow, m_ConfigPrecipBright, m_ConfigPrecipCabin );
+                Log( "Precipitation rain (16.4e): opacity %.2f, blur near %.1f px (focus %.2f m), far %.1f px, far fade %.2f, "
+                    "refract %d (lift %.2f, light %.2f)", m_ConfigPrecipOpacity, m_ConfigPrecipNearBlur, m_ConfigPrecipFocus,
+                    m_ConfigPrecipFarBlur, m_ConfigPrecipFarFade, m_ConfigPrecipRefract, m_ConfigPrecipRefractLift, m_ConfigPrecipRefractLight );
+                Log( "Precipitation rain (16.4f): headlights %.2f, forward %.2f, tail lights %.2f, night least %.3f",
+                    m_ConfigPrecipHeadlights, m_ConfigPrecipHeadForward, m_ConfigPrecipTailLights, m_ConfigPrecipNightMin );
+            }
+            // Cloud layers in front of the sky dome (16.8, Paket F).
+            {
+                char value[96] = {};
+                // Up to 'count' numbers separated by commas; missing ones keep the value before.
+                const auto read_list = [&]( const char * text, float * out, int count, float low, float high ) {
+                    const char * at = text;
+                    for (int i = 0; i < count && at != nullptr && *at != 0; ++i)
+                    {
+                        char * end = nullptr;
+                        const double number = std::strtod( at, &end );
+                        if (end == at)
+                            break;
+                        out[i] = std::clamp( static_cast<float>(number), low, high );
+                        for (int j = i + 1; j < count; ++j)
+                            out[j] = out[i];
+                        at = std::strchr( end, ',' );
+                        if (at != nullptr)
+                            ++at;
+                    }
+                };
+                m_ConfigClouds = std::clamp( static_cast<int>(ini_int( "Weather", "Clouds", 1, lights_ini.c_str() )), 0, 2 );
+                ini_string( "Weather", "CloudCover", "0.15,0.8,0.75,0.95,0.97", value, sizeof( value ), lights_ini.c_str() );
+                read_list( value, m_ConfigCloudCover, 5, 0.0f, 1.0f );
+                ini_string( "Weather", "CloudShade", "1,0.62,0.85,0.45,0.38", value, sizeof( value ), lights_ini.c_str() );
+                read_list( value, m_ConfigCloudShade, 5, 0.0f, 2.0f );
+                ini_string( "Weather", "CloudColour", "D8DCE2", value, sizeof( value ), lights_ini.c_str() );
+                m_ConfigCloudColour = static_cast<std::uint32_t>(std::strtoul( value, nullptr, 16 )) & 0xFFFFFFu;
+                ini_string( "Weather", "CloudHeight", "600,1500,3000", value, sizeof( value ), lights_ini.c_str() );
+                read_list( value, m_ConfigCloudHeight, 3, 0.0f, 20000.0f );
+                ini_string( "Weather", "CloudSpeed", "1", value, sizeof( value ), lights_ini.c_str() );
+                m_ConfigCloudSpeed = std::clamp( static_cast<float>(std::atof( value )), 0.0f, 10.0f );
+                ini_string( "Weather", "CloudHorizon", "2", value, sizeof( value ), lights_ini.c_str() );
+                m_ConfigCloudHorizon = std::clamp( static_cast<float>(std::atof( value )), -5.0f, 30.0f );
+                m_ConfigCloudDebug = std::clamp( static_cast<int>(ini_int( "Weather", "CloudDebug", 0, lights_ini.c_str() )), 0, 2 );
+                ini_string( "Weather", "CloudScud", "0,0.5,0.3,0.9,1", value, sizeof( value ), lights_ini.c_str() );
+                read_list( value, m_ConfigCloudScud, 5, 0.0f, 1.0f );
+                ini_string( "Weather", "CloudThickness", "0.35", value, sizeof( value ), lights_ini.c_str() );
+                m_ConfigCloudThickness = std::clamp( static_cast<float>(std::atof( value )), 0.0f, 1.0f );
+                ini_string( "Weather", "CloudSoftness", "1", value, sizeof( value ), lights_ini.c_str() );
+                m_ConfigCloudSoftness = std::clamp( static_cast<float>(std::atof( value )), 0.0f, 3.0f );
+                Log( "Clouds (16.8): %d, cover %.2f %.2f %.2f %.2f %.2f, shade %.2f %.2f %.2f %.2f %.2f, colour %06X, heights %.0f %.0f %.0f m, "
+                    "speed %.2f, horizon %.1f deg, test view %d, scud %.2f %.2f %.2f %.2f %.2f, thickness %.2f, softness %.2f", m_ConfigClouds, m_ConfigCloudCover[0], m_ConfigCloudCover[1],
+                    m_ConfigCloudCover[2], m_ConfigCloudCover[3], m_ConfigCloudCover[4], m_ConfigCloudShade[0], m_ConfigCloudShade[1],
+                    m_ConfigCloudShade[2], m_ConfigCloudShade[3], m_ConfigCloudShade[4], m_ConfigCloudColour, m_ConfigCloudHeight[0],
+                    m_ConfigCloudHeight[1], m_ConfigCloudHeight[2], m_ConfigCloudSpeed, m_ConfigCloudHorizon, m_ConfigCloudDebug,
+                    m_ConfigCloudScud[0], m_ConfigCloudScud[1], m_ConfigCloudScud[2], m_ConfigCloudScud[3], m_ConfigCloudScud[4],
+                    m_ConfigCloudThickness, m_ConfigCloudSoftness );
             }
             char snow_soft[32] = {};
             ini_string( "Weather", "CarSnowSoft", "1.0", snow_soft, sizeof( snow_soft ), lights_ini.c_str() );
@@ -2015,15 +2153,17 @@ namespace dx11z
         m_ConfigTrafficGlow = std::clamp( static_cast<float>(std::atof( light_value( "TrafficHeadlightGlow", "0.35" ).c_str() )), 0.0f, 4.0f );
         m_ConfigTrafficRange = std::clamp( static_cast<float>(std::atof( light_value( "TrafficHeadlightRange", "1.0" ).c_str() )), 0.1f, 2.0f );
         m_ConfigOpponentsRange = std::clamp( static_cast<float>(std::atof( light_value( "HeadlightsOpponentsRange", "1.5" ).c_str() )), 0.25f, 4.0f );
-        m_ConfigCarLightRadius = std::clamp( static_cast<float>(std::atof( light_value( "CarLightRadius", "250" ).c_str() )), 50.0f, 1000.0f );
+        m_ConfigCarLightRadius = std::clamp( static_cast<float>(std::atof( light_value( "CarLightRadius", "300" ).c_str() )), 50.0f, 1000.0f );
+        m_ConfigCarLightFadeStart = std::clamp( static_cast<float>(std::atof( light_value( "CarLightFadeStart", "150" ).c_str() )), 0.0f, 1000.0f );
         m_ConfigMaxCarLights = std::clamp( std::atoi( light_value( "MaxCarLights", "16" ).c_str() ), 1, MAX_CAR_LIGHTS );
         m_ConfigCoverageMid = std::clamp( static_cast<float>(std::atof( light_value( "AlphaCoverageMid", "0.12" ).c_str() )), 0.0f, 1.0f );
         m_ConfigEarlyZ = std::clamp( std::atoi( light_value( "EarlyZ", "2" ).c_str() ), 0, 2 );
         m_ConfigLightCulling = std::clamp( std::atoi( light_value( "LightCulling", "1" ).c_str() ), 0, 1 );
         m_ConfigNightGradeBlended = std::clamp( std::atoi( light_value( "NightGradeBlended", "1" ).c_str() ), 0, 1 );
         Log( "Config lights from '%s' [Lights] (missing keys from [Dx11]): HeadlightsOpponents %d strength %.2f range %.2f, traffic range %.2f, "
-            "CarLightRadius %.0f", lights_ini.c_str(), m_ConfigOpponents, m_ConfigOpponentsStrength, m_ConfigOpponentsRange, m_ConfigTrafficRange,
-            m_ConfigCarLightRadius );
+            "CarLightRadius %.0f, fade from %.0f%s", lights_ini.c_str(), m_ConfigOpponents, m_ConfigOpponentsStrength, m_ConfigOpponentsRange,
+            m_ConfigTrafficRange, m_ConfigCarLightRadius, m_ConfigCarLightFadeStart,
+            m_ConfigCarLightFadeStart < m_ConfigCarLightRadius ? "" : " (no fade, hard cut at the radius)" );
 
         // Stage 2 (PLAN.md 9.12b): own reflection pass over the car bodies.
         {
@@ -2050,6 +2190,8 @@ namespace dx11z
             // '[CarReflections] MatteKeep' (B28): the paint/cloth split of a matte part decided once per car and kept.
             m_ConfigCarReflMatteKeep = std::clamp( std::atoi( car_value( "MatteKeep", "1" ).c_str() ), 0, 1 );
             m_ConfigCarReflMatteGrey = std::clamp( std::atoi( car_value( "MatteGrey", "0" ).c_str() ), 0, 1 );
+            m_ConfigCarReflMatteDark = std::clamp( std::atoi( car_value( "MatteDarkDistance", "0" ).c_str() ), 0, 64 );
+            m_ConfigCarReflPaintMask = std::clamp( std::atoi( car_value( "PaintMask", "1" ).c_str() ), 0, 1 );
             m_ConfigCarReflSkipAlphaMid = std::clamp( static_cast<float>(std::atof( car_value( "SkipAlphaMid", "0.3" ).c_str() )), 0.0f, 1.0f );
             {
                 const std::string glass = car_value( "GlassParts", "35,47,48,50,54" );
@@ -2229,8 +2371,8 @@ namespace dx11z
                     }
                     at = end + 1;
                 }
-                Log( "Config car reflections: matte solid '%s', keep %d, grey %d", solid.c_str(), m_ConfigCarReflMatteKeep,
-                    m_ConfigCarReflMatteGrey );
+                Log( "Config car reflections: matte solid '%s', keep %d, grey %d, dark distance %d, paint mask %d", solid.c_str(),
+                    m_ConfigCarReflMatteKeep, m_ConfigCarReflMatteGrey, m_ConfigCarReflMatteDark, m_ConfigCarReflPaintMask );
             }
             Log( "Config car reflections: Reflections %d strength %.2f reflectance %.2f fresnel %.1f blur %.1f ground %.2f debug %d, skip '%s', "
                 "matte '%s'", m_ConfigCarRefl, m_ConfigCarReflStrength, m_ConfigCarReflF0, m_ConfigCarReflFresnel, m_ConfigCarReflBlur, m_ConfigCarReflGround,
@@ -2254,6 +2396,10 @@ namespace dx11z
             ini_string( "World", "DistanceKey", "INSERT", key, sizeof( key ), lights_ini.c_str() );
             m_ProbeKey = LfspParseKey( key );
             Log( "Config DistanceKey '%s' (0x%02X)", key, m_ProbeKey );
+            ini_string( "Debug", "FrameLogKey", "", key, sizeof( key ), lights_ini.c_str() );
+            m_FrameLogKey = LfspParseKey( key );
+            m_ConfigFrameLogSeconds = std::clamp( static_cast<int>(ini_int( "Debug", "FrameLogSeconds", 0, lights_ini.c_str() )), 0, 3600 );
+            Log( "Config FrameLogKey '%s' (0x%02X), FrameLogSeconds %d", key, m_FrameLogKey, m_ConfigFrameLogSeconds );
         }
 
         Log( "Config Headlights %d HeadlightsDay %d, day strength %.2f colour %06X range %.2f, map '%s'", m_ConfigHeadlights,
@@ -2289,6 +2435,7 @@ namespace dx11z
         X( m_ConfigAoFogFade ) X( m_ConfigAoDebug ) \
         X( m_ConfigCarRefl ) X( m_ConfigCarReflBlurChain ) X( m_ConfigCarReflClearCoat ) X( m_ConfigCarReflDebug ) \
         X( m_ConfigCarReflInterval ) X( m_ConfigCarReflMatteGrey ) X( m_ConfigCarReflMatteKeep ) X( m_ConfigCarReflObjectNormals ) \
+        X( m_ConfigCarReflPaintMask ) \
         X( m_ConfigCarReflSeamFix ) X( m_ConfigCarReflSky ) X( m_ConfigCarReflSkyPanorama ) X( m_ConfigCarReflSourceScale ) \
         X( m_ConfigCarReflCreaseCos ) X( m_ConfigCarReflCreaseDeg ) \
         X( m_ConfigEarlyZ ) X( m_ConfigForceMips ) X( m_ConfigGuardBand ) X( m_ConfigHeadMapFile ) X( m_ConfigHeadlights ) \
@@ -2523,6 +2670,9 @@ namespace dx11z
 
     void Driver::ReleaseAll()
     {
+        if (m_FrameLog.Recording())
+            Log( "Frame log: stopped, the device is released" );
+        LogLines( m_FrameLog.Release() );
         if (m_Context)
         {
             m_Context->ClearState();
@@ -2585,6 +2735,13 @@ namespace dx11z
         m_ReflCompositeVs.Reset();
         m_SkyEdgeCopyView.Reset();
         m_SkyEdgeCopy.Reset();
+        m_PrecipBackView.Reset();
+        m_PrecipBack.Reset();
+        m_PrecipBackValid = false;
+        m_PrecipBackFlip = 0xFFFFFFFFu;
+        m_CloudNoiseView.Reset();
+        m_CloudNoise.Reset();
+        m_CloudNoiseTried = false;
         m_SkyEdgeTableRtv.Reset();
         m_SkyEdgeTableView.Reset();
         m_SkyEdgeTable.Reset();
@@ -2718,6 +2875,12 @@ namespace dx11z
 
         float color[4];
         ColorToFloat4( m_BackgroundColor, color );
+        // B46: the clear colour is the sky of the rear view mirror wherever its sky dome does not reach (corners, a plain
+        // light blue). Night and storm darken it as the sky (the factor of the last graded draw of this frame, 1 at the
+        // frame start and in the menus).
+        if (!depth_only)
+            for (int c = 0; c < 3; ++c)
+                color[c] *= m_CarReflSkyGrade[static_cast<std::size_t>(c)];
 
         if (full)
         {
@@ -2730,10 +2893,10 @@ namespace dx11z
                     std::memcpy( m_SkyEdgeClear, color, sizeof( color ) );
                     m_SkyEdgeState = 1;
                 }
-                m_Context->ClearRenderTargetView( m_FrameView.Get(), color );
+                GpuContext()->ClearRenderTargetView( m_FrameView.Get(), color );
             }
 
-            m_Context->ClearDepthStencilView( m_DepthView.Get(), D3D11_CLEAR_DEPTH | D3D11_CLEAR_STENCIL, m_ClearDepthValue, 0 );
+            GpuContext()->ClearDepthStencilView( m_DepthView.Get(), D3D11_CLEAR_DEPTH | D3D11_CLEAR_STENCIL, m_ClearDepthValue, 0 );
             return;
         }
 
@@ -2774,7 +2937,7 @@ namespace dx11z
         ID3D11Buffer * buffer = m_ClearConstants.Get();
         m_Context->VSSetConstantBuffers( 0, 1, &buffer );
         m_Context->PSSetConstantBuffers( 0, 1, &buffer );
-        m_Context->Draw( 4, 0 );
+        GpuContext()->Draw( 4, 0 );
     }
 
 
@@ -2828,6 +2991,8 @@ namespace dx11z
                 DrawAmbientOcclusion();
             m_QueueList = 0;
         }
+        // B46: the sky factor for the clear colour is set again by the graded draws of the next frame.
+        m_CarReflSkyGrade = { 1.0f, 1.0f, 1.0f };
         LogLampGlows();
         // Glows not tested in this frame belong to its depth, not the next one.
         m_GlowProbes.clear();
@@ -2840,6 +3005,7 @@ namespace dx11z
         if (m_ConfigCarRefl > 0)
             CarReflReport();
         ProbeFlip();
+        PollFrameLog();
 
 
         if (m_Locked)
@@ -2855,8 +3021,11 @@ namespace dx11z
             EnterFullscreen();
         }
 
-        ResolveFrame();
-        m_Context->CopyResource( m_Front.Get(), m_Resolved.Get() );
+        {
+            FrameLog::Scope frame_section( m_FrameLog, kFramePresent );
+            ResolveFrame();
+            GpuContext()->CopyResource( m_Front.Get(), m_Resolved.Get() );
+        }
         PresentFront();
 
         // Follow the window when something else resized it, the next frame renders at the new size.
@@ -3299,6 +3468,7 @@ namespace dx11z
 
     void Driver::PresentFront()
     {
+        FrameLog::Scope frame_section( m_FrameLog, kFramePresent );
         if (!m_SwapChain || !m_FrontView)
             return;
 
@@ -3315,7 +3485,7 @@ namespace dx11z
         ID3D11RenderTargetView * target = m_BackBufferView.Get();
 
         const float black[4] = { 0, 0, 0, 1 };
-        m_Context->ClearRenderTargetView( target, black );
+        GpuContext()->ClearRenderTargetView( target, black );
         Blit( m_FrontView.Get(), target, m_BackBufferWidth, m_BackBufferHeight, destination, source, m_Brightness, m_PresentSampler.Get() );
         PresentBackBuffer();
     }
@@ -3340,10 +3510,60 @@ namespace dx11z
             return;
         }
 
+        // Frame log: a red square at the top left while it records.
+        if (m_FrameLog.Recording())
+        {
+            ID3D11DeviceContext1 * context = nullptr;
+            if (SUCCEEDED( m_Context->QueryInterface( __uuidof(ID3D11DeviceContext1), reinterpret_cast<void **>(&context) ) ) && context)
+            {
+                const int u = std::max( 1, static_cast<int>(m_BackBufferHeight) / 720 );
+                const D3D11_RECT rect = { 8 * u, 8 * u, 20 * u, 20 * u };
+                const float red[4] = { 0.9f, 0.05f, 0.05f, 1.0f };
+                context->ClearView( m_BackBufferView.Get(), red, &rect, 1 );
+                context->Release();
+            }
+        }
+
         BOOL fullscreen = FALSE;
         m_SwapChain->GetFullscreenState( &fullscreen, nullptr );
         const UINT flags = !m_ConfigVsync && m_AllowTearing && !fullscreen ? static_cast<UINT>(DXGI_PRESENT_ALLOW_TEARING) : 0u;
+        m_FrameLog.BeforePresent();
         m_SwapChain->Present( m_ConfigVsync ? 1 : 0, flags );
+        m_FrameLog.AfterPresent( *reinterpret_cast<const std::int32_t *>(0x0065B928) == 0 );
+
+        if (m_FrameLogToggle)
+        {
+            m_FrameLogToggle = false;
+            if (m_FrameLog.Recording())
+            {
+                LogLines( m_FrameLog.Stop() );
+            }
+            else
+            {
+                const std::size_t slash = m_LogPath.find_last_of( "\\/" );
+                const std::string folder = slash != std::string::npos ? m_LogPath.substr( 0, slash + 1 ) : std::string();
+                if (m_FrameLog.Start( m_Device.Get(), m_Context.Get(), folder ))
+                    Log( "Frame log: recording to %s%s", m_FrameLog.Path().c_str(),
+                        m_ConfigFrameLogSeconds > 0 ? " (stops by itself)" : "" );
+                else
+                    Log( "Frame log: could not start (%s)", m_FrameLog.Path().c_str() );
+            }
+        }
+    }
+
+
+    // '[Debug] FrameLogKey': the key starts and stops the frame log, at the next Present.
+    void Driver::PollFrameLog()
+    {
+        if (m_FrameLogKey != 0)
+        {
+            const bool down = ::GetForegroundWindow() == m_Window && (::GetAsyncKeyState( m_FrameLogKey ) & 0x8000) != 0;
+            if (down && !m_FrameLogKeyDown)
+                m_FrameLogToggle = true;
+            m_FrameLogKeyDown = down;
+        }
+        if (m_FrameLog.Recording() && m_ConfigFrameLogSeconds > 0 && m_FrameLog.Seconds() >= static_cast<double>(m_ConfigFrameLogSeconds))
+            m_FrameLogToggle = true;
     }
 
 
@@ -3382,12 +3602,12 @@ namespace dx11z
 
         if (IsDirect())
         {
-            m_Context->CopyResource( m_Staging.Get(), m_Frame.Get() );
+            GpuContext()->CopyResource( m_Staging.Get(), m_Frame.Get() );
         }
         else
         {
             DownsampleFrame( IsFrontSelected() );
-            m_Context->CopyResource( m_Staging.Get(), m_GameFrame.Get() );
+            GpuContext()->CopyResource( m_Staging.Get(), m_GameFrame.Get() );
         }
 
         D3D11_MAPPED_SUBRESOURCE mapped = {};
@@ -3493,7 +3713,7 @@ namespace dx11z
 
         m_MoviePixels.resize( static_cast<std::size_t>(width) * static_cast<std::size_t>(height) * 4 );
         FromMovieYuv( static_cast<const std::uint8_t *>(pixels), static_cast<std::uint32_t>(pitch), m_MoviePixels.data(), static_cast<std::uint32_t>(width) * 4, width, height );
-        m_Context->UpdateSubresource( m_MovieTexture.Get(), 0, nullptr, m_MoviePixels.data(), static_cast<UINT>(width) * 4, 0 );
+        GpuContext()->UpdateSubresource( m_MovieTexture.Get(), 0, nullptr, m_MoviePixels.data(), static_cast<UINT>(width) * 4, 0 );
 
         // A movie as wide as the screen fills the window, in the aspect ratio of what is left
         // after the black bars of the frame, the smallest bars seen so far.
@@ -3538,7 +3758,7 @@ namespace dx11z
             const float place[4] = { std::floor( (target_width - fitted_width) * 0.5f ), std::floor( (target_height - fitted_height) * 0.5f ), fitted_width, fitted_height };
 
             const float black[4] = { 0, 0, 0, 1 };
-            m_Context->ClearRenderTargetView( m_BackBufferView.Get(), black );
+            GpuContext()->ClearRenderTargetView( m_BackBufferView.Get(), black );
             Blit( m_MovieView.Get(), m_BackBufferView.Get(), m_BackBufferWidth, m_BackBufferHeight, place, region, m_Brightness, m_PointSampler.Get(), m_MoviePs.Get(),
                 m_MovieSharpness );
             PresentBackBuffer();
@@ -3590,12 +3810,12 @@ namespace dx11z
 
         if (IsDirect())
         {
-            m_Context->CopyResource( m_Frame.Get(), m_Staging.Get() );
+            GpuContext()->CopyResource( m_Frame.Get(), m_Staging.Get() );
         }
         else
         {
             // Scale the game image back over the frame or the front buffer.
-            m_Context->CopyResource( m_Upload.Get(), m_Staging.Get() );
+            GpuContext()->CopyResource( m_Upload.Get(), m_Staging.Get() );
             const float destination[4] = { 0, 0, static_cast<float>(m_RenderWidth), static_cast<float>(m_RenderHeight) };
             const float source[4] = { 0, 0, 1, 1 };
             const bool front = IsFrontSelected();
@@ -3665,7 +3885,7 @@ namespace dx11z
         }
 
         D3D11_BOX box = { static_cast<UINT>(x0), static_cast<UINT>(y0), 0, static_cast<UINT>(x1), static_cast<UINT>(y1), 1 };
-        m_Context->CopySubresourceRegion( m_Staging.Get(), 0, static_cast<UINT>(x0), static_cast<UINT>(y0), 0, source_texture, 0, &box );
+        GpuContext()->CopySubresourceRegion( m_Staging.Get(), 0, static_cast<UINT>(x0), static_cast<UINT>(y0), 0, source_texture, 0, &box );
         D3D11_MAPPED_SUBRESOURCE mapped = {};
 
         if (FAILED( m_Context->Map( m_Staging.Get(), 0, D3D11_MAP_READ, 0, &mapped ) ))
@@ -3760,7 +3980,7 @@ namespace dx11z
 
         const D3D11_BOX box = { static_cast<UINT>(request.m_RenderX0), static_cast<UINT>(request.m_RenderY0), 0,
             static_cast<UINT>(request.m_RenderX1), static_cast<UINT>(request.m_RenderY1), 1 };
-        m_Context->CopySubresourceRegion( m_Probes[slot].Get(), 0, 0, 0, 0, m_Resolved.Get(), 0, &box );
+        GpuContext()->CopySubresourceRegion( m_Probes[slot].Get(), 0, 0, 0, 0, m_Resolved.Get(), 0, &box );
 
         request.m_Time = std::chrono::steady_clock::now();
         request.m_Valid = true;
@@ -3890,11 +4110,11 @@ namespace dx11z
 
         if (IsDirect())
         {
-            m_Context->UpdateSubresource( m_Frame.Get(), 0, &box, in, static_cast<UINT>(width) * 4, 0 );
+            GpuContext()->UpdateSubresource( m_Frame.Get(), 0, &box, in, static_cast<UINT>(width) * 4, 0 );
             return 1;
         }
 
-        m_Context->UpdateSubresource( m_Upload.Get(), 0, &box, in, static_cast<UINT>(width) * 4, 0 );
+        GpuContext()->UpdateSubresource( m_Upload.Get(), 0, &box, in, static_cast<UINT>(width) * 4, 0 );
 
         const float destination[4] = { static_cast<float>(x) * m_ScaleX, static_cast<float>(y) * m_ScaleY, static_cast<float>(width) * m_ScaleX,
             static_cast<float>(height) * m_ScaleY };
@@ -4035,6 +4255,24 @@ namespace dx11z
 
                 texture->m_Hash = hash;
 
+                // B42: the paint mask of a car page, found by the pool pixels the game passes (paint_mask.h).
+                if (m_ConfigCarReflPaintMask != 0)
+                {
+                    std::shared_ptr<const paint_mask::Mask> paint = paint_mask::Find( pixels );
+                    if (paint && paint != texture->m_PaintMask)
+                    {
+                        texture->m_PaintMask = std::move( paint );
+                        if (m_PaintMaskLines < 200)
+                        {
+                            ++m_PaintMaskLines;
+                            Log( "Paint mask (B42): texture %08X %dx%d takes the mask of a %dx%d page (paint %.1f %%)", hash,
+                                texture->m_Width, texture->m_Height, texture->m_PaintMask->m_PageWidth, texture->m_PaintMask->m_PageHeight,
+                                100.0 * texture->m_PaintMask->m_Paint /
+                                    std::max( 1.0, static_cast<double>(texture->m_PaintMask->m_PageWidth) * texture->m_PaintMask->m_PageHeight ) );
+                        }
+                    }
+                }
+
                 if (formats::IsBlockCompressed( texture->m_Format ))
                 {
                     // DXT1 may punch through and DXT3 carries alpha, not worth decoding here.
@@ -4098,7 +4336,7 @@ namespace dx11z
                     texture->m_GlassPage = count > 0 && half * 100 >= count * 45 && clear * 100 < count * 2;
                 }
             }
-            m_Context->UpdateSubresource( texture->m_Texture.Get(), static_cast<UINT>( level ), nullptr, converted.data(), static_cast<UINT>( pitch ), 0 );
+            GpuContext()->UpdateSubresource( texture->m_Texture.Get(), static_cast<UINT>( level ), nullptr, converted.data(), static_cast<UINT>( pitch ), 0 );
 
             source += formats::LevelSize( texture->m_Format, width, height );
             width = std::max( width / 2, 1 );
@@ -5677,6 +5915,9 @@ namespace dx11z
 
         ColorToFloat4( render[rs::TEXTUREFACTOR], constants.m_Factor );
         ColorToFloat4( render[rs::FOGCOLOR] | 0xFF000000u, constants.m_FogColor );
+        // Horizon colour of the clouds (16.8): fog of the world draws, not of the sky or the HUD (depth func ALWAYS).
+        if (render[rs::FOGENABLE] != 0 && render[rs::ZFUNC] != 8 && m_QueueList > 0)
+            m_CloudFog = render[rs::FOGCOLOR] & 0xFFFFFFu;
 
         constants.m_FogParams[0] = AsFloat( render[rs::FOGSTART] );
         constants.m_FogParams[1] = AsFloat( render[rs::FOGEND] );
@@ -5730,7 +5971,15 @@ namespace dx11z
         }
         // The HUD phase (Hud_Draw) runs R_SetZFunc 7 = depth func ALWAYS, the world uses LESSEQUAL; rhw 1 and up is screen space. A batch of
         // one camera facing quad (billboard foliage) also has one depth for all its vertices: that alone is no HUD.
-        const bool flat_draw = !m_BatchVertices.empty() && (flat_rhw[0] >= 0.999f || render[rs::ZFUNC] == 8);
+        // B2c (2026-12-17): not for car parts. In the driver's view whole batches of the cockpit (pillar, headliner, dashboard,
+        // wheel) lie within a metre of the eye, rhw >= 1: they were taken as HUD, kept out of the night and storm grade and
+        // the headlight light, and switched from one frame to the next as the head moved (interior flickering bright/dark;
+        // log: interior page 604B335A, door 834C2F0D, wheel 45994E3E in 'Night grade textures (HUD/2D)').
+        static std::uint64_t car_near_flat = 0;
+        const bool car_near = !m_BatchVertices.empty() && m_CarLodMask != 0 && flat_rhw[0] >= 0.999f && render[rs::ZFUNC] != 8;
+        if (car_near)
+            ++car_near_flat;
+        const bool flat_draw = !m_BatchVertices.empty() && ((flat_rhw[0] >= 0.999f && m_CarLodMask == 0) || render[rs::ZFUNC] == 8);
 
         // Night over a day track (LFSP 'NightGrade'), per draw one of:
         //  1 world: opaque or normally blended draws with depth writing, factor on the world without its lights;
@@ -5775,6 +6024,22 @@ namespace dx11z
             if (m_NightGradeSeen || weather_grade || weather_snow)
             {
                 const bool sky = render[rs::ZFUNC] == 8 && !m_BatchVertices.empty() && flat_z[0] >= 0.99f && flat_rhw[1] < 0.05f;
+                // B46 measurement: depth func ALWAYS draws inside a part of the screen (rear view mirror) that are not taken
+                // as sky, the first 24 of the session with their depth range.
+                if (render[rs::ZFUNC] == 8 && !sky && !m_BatchVertices.empty() &&
+                    (m_Clip.left > 0 || m_Clip.top > 0 || m_Clip.right < m_Width || m_Clip.bottom < m_Height))
+                {
+                    static int b46_logged = 0;
+                    if (b46_logged < 24)
+                    {
+                        ++b46_logged;
+                        Log( "B46 mirror: ALWAYS draw not taken as sky, %zu vertices, z %g..%g, rhw %g..%g, blend %u src %u dst %u, "
+                            "texture %08X, clip %ld %ld %ld %ld",
+                            m_BatchVertices.size(), flat_z[0], flat_z[1], flat_rhw[0], flat_rhw[1], render[rs::ALPHABLENDENABLE],
+                            night_source, night_destination, m_Bound[0] != nullptr ? static_cast<std::uint32_t>(m_Bound[0]->m_Hash) : 0u,
+                            m_Clip.left, m_Clip.top, m_Clip.right, m_Clip.bottom );
+                    }
+                }
                 if (sky)
                     mode = (render[rs::ALPHABLENDENABLE] == 0 || night_normal) ? 2 : 0;
                 else if (flat_draw)
@@ -5807,6 +6072,8 @@ namespace dx11z
                         static_cast<unsigned long long>(night_counts[0]), static_cast<unsigned long long>(night_counts[1]),
                         static_cast<unsigned long long>(night_counts[2]), static_cast<unsigned long long>(night_counts[4]),
                         static_cast<unsigned long long>(night_counts[5]), m_FlipCount, m_ConfigNightGradeBlended != 0 ? "graded" : "not graded" );
+                    Log( "Night grade (B2c): car part draws within 1 m of the eye, graded as world now: %llu",
+                        static_cast<unsigned long long>(car_near_flat) );
                     // The textures with the most draws since the last report: kept bright (column 0), graded and alpha tested (1), HUD (2).
                     for (int column = 0; column < 3; ++column)
                     {
@@ -5863,6 +6130,22 @@ namespace dx11z
             }
             else if (weather_snow && mode == 1)
                 ++m_WeatherStats[m_TrackDrawDepth > 0 ? 2 : 1];
+
+            // Wet surfaces darker (16.2a): opaque or normally blended, depth tested draws inside a track chunk with a surface class,
+            // not a car part, the water, a particle, the sky or the HUD. Constants in the compared head of the block (cache).
+            if (m_WetFrameOn && m_TrackDrawDepth > 0 && m_TrackClass > 0 && m_CarLodMask == 0 && !flat_draw && !m_ParticleDraw &&
+                render[rs::ZENABLE] != 0 && render[rs::ZFUNC] != 8 && (render[rs::ALPHABLENDENABLE] == 0 || night_normal) &&
+                !IsWaterTexture())
+            {
+                const float darken = m_TrackClass == 1 ? m_ConfigWetDarken : m_TrackClass == 2 ? m_ConfigWetDarkenRough : 1.0f;
+                constants.m_Wet[0] = m_WetAmount * (1.0f - darken);
+                constants.m_Wet[1] = static_cast<float>(m_TrackClass);
+                constants.m_Wet[2] = static_cast<float>(m_ConfigWetDebug);
+                constants.m_Wet[3] = m_TrackClass < 3 ? m_WetAmount : 0.0f;
+                if (m_TrackClass == 3 && m_ConfigWetDebug < 2)
+                    constants.m_Wet[1] = 0.0f;
+                ++m_WetDraws[m_TrackClass - 1];
+            }
         }
 
         // Other draws of the frame (cars, signs, objects) with the light of the last track mesh (PLAN.md 11.4, doc/LICHT.md 9.7):
@@ -6606,7 +6889,7 @@ namespace dx11z
         ComPtr<ID3D11Texture2D> staging;
         if (FAILED( m_Device->CreateTexture2D( &desc, nullptr, staging.Put() ) ))
             return;
-        m_Context->CopySubresourceRegion( staging.Get(), 0, 0, 0, 0, texture->m_Texture.Get(), 0, nullptr );
+        GpuContext()->CopySubresourceRegion( staging.Get(), 0, 0, 0, 0, texture->m_Texture.Get(), 0, nullptr );
         D3D11_MAPPED_SUBRESOURCE mapped = {};
         if (FAILED( m_Context->Map( staging.Get(), 0, D3D11_MAP_READ, 0, &mapped ) ))
             return;
@@ -6836,13 +7119,13 @@ namespace dx11z
         }
 
         m_Context->IASetPrimitiveTopology( topology );
-        m_Context->DrawIndexed( index_count, first_index, static_cast<INT>(base_vertex) );
+        GpuContext()->DrawIndexed( index_count, first_index, static_cast<INT>(base_vertex) );
 
         if (edge_split)
         {
             m_EdgePass = 2;
             ApplyPipeline();
-            m_Context->DrawIndexed( index_count, first_index, static_cast<INT>(base_vertex) );
+            GpuContext()->DrawIndexed( index_count, first_index, static_cast<INT>(base_vertex) );
         }
 
         // Water reflections (B15): the water part of a shore texture (alpha below the edge reference) joins the
@@ -6857,7 +7140,7 @@ namespace dx11z
             m_EdgePass = m_ReflWeightRtv ? 0 : 2;
             ++m_ReflShoreDraws;
             ApplyPipeline();
-            m_Context->DrawIndexed( index_count, first_index, static_cast<INT>(base_vertex) );
+            GpuContext()->DrawIndexed( index_count, first_index, static_cast<INT>(base_vertex) );
             m_ShorePass = false;
 
             if (m_ReflWeightRtv && m_ReflWeightBlend)
@@ -6866,7 +7149,7 @@ namespace dx11z
                 m_Context->OMSetRenderTargets( 1, &weight, nullptr );
                 const float factor[4] = {};
                 m_Context->OMSetBlendState( m_ReflWeightBlend.Get(), factor, 0xFFFFFFFF );
-                m_Context->DrawIndexed( index_count, first_index, static_cast<INT>(base_vertex) );
+                GpuContext()->DrawIndexed( index_count, first_index, static_cast<INT>(base_vertex) );
                 ID3D11RenderTargetView * frame = m_FrameView.Get();
                 m_Context->OMSetRenderTargets( 1, &frame, m_DepthView.Get() );
             }
@@ -6884,7 +7167,7 @@ namespace dx11z
             m_BackPass = true;
             m_EdgePass = 0;
             ApplyPipeline();
-            m_Context->DrawIndexed( index_count, first_index, static_cast<INT>(base_vertex) );
+            GpuContext()->DrawIndexed( index_count, first_index, static_cast<INT>(base_vertex) );
             m_BackPass = false;
         }
 
@@ -7068,6 +7351,34 @@ namespace dx11z
 
         using TrackDrawFn = void( __thiscall * )(void *, std::uint32_t, std::uint32_t);
 
+        // Surface of the chunk (16.0b/16.2a, knowledge.md "Belag je Strecken-Draw"): the same render method DrawChunk takes,
+        // method = (*(*(this + 4) + 0x2C))[chunk[1] & 0xFFFF] with chunk = *param_2 + 0xC (+ *param_2 when flag 2 at +4);
+        // the method (Trk_LoadRenderMethods 0x44A770, 0x1C bytes) keeps the pointer to its mt entry at +0x18, mt+0 bits 0-3
+        // are the surface. -1 when any pointer cannot be read.
+        int ChunkSurface(
+            const void * self,
+            std::uint32_t b
+        )
+        {
+            __try
+            {
+                const auto * head = *reinterpret_cast<const std::uint8_t * const *>(static_cast<std::uintptr_t>(b));
+                std::uintptr_t chunk = *reinterpret_cast<const std::uint32_t *>(head + 0xC);
+                if ((head[4] & 2) != 0)
+                    chunk += reinterpret_cast<std::uintptr_t>(head);
+                const std::uint32_t index = reinterpret_cast<const std::uint32_t *>(chunk)[1] & 0xFFFFu;
+                const auto * set = *reinterpret_cast<const std::uint8_t * const *>(static_cast<const std::uint8_t *>(self) + 4);
+                const auto * table = **reinterpret_cast<const std::uint8_t * const * const * const *>(set + 0x2C);
+                const auto * method = reinterpret_cast<const std::uint8_t * const *>(table)[index];
+                const auto * mt = *reinterpret_cast<const std::uint32_t * const *>(method + 0x18);
+                return static_cast<int>(*mt & 0xFu);
+            }
+            __except (EXCEPTION_EXECUTE_HANDLER)
+            {
+                return -1;
+            }
+        }
+
         void __fastcall TrackDrawHook(
             void * self,
             void *,
@@ -7076,7 +7387,7 @@ namespace dx11z
         )
         {
             Driver & driver = Driver::GetInstance();
-            driver.OnTrackChunk( true );
+            driver.OnTrackChunk( true, ChunkSurface( self, b ) );
             reinterpret_cast<TrackDrawFn>(TRACK_DRAW)(self, a, b);
             driver.OnTrackChunk( false );
         }
@@ -7095,6 +7406,8 @@ namespace dx11z
         )
         {
             Driver & driver = Driver::GetInstance();
+            driver.FlushForFrameLog();
+            FrameLog::Scope frame_section( driver.Frames(), kFramePrecip );
             if (!driver.OnPrecipDraw( 1, precipitation, true ))
                 reinterpret_cast<PrecipDrawFn>(PRECIP_DRAW)(precipitation);
             driver.OnPrecipDraw( 1, precipitation, false );
@@ -7105,6 +7418,8 @@ namespace dx11z
         )
         {
             Driver & driver = Driver::GetInstance();
+            driver.FlushForFrameLog();
+            FrameLog::Scope frame_section( driver.Frames(), kFramePrecip );
             if (!driver.OnPrecipDraw( 2, precipitation, true ))
                 reinterpret_cast<PrecipDrawFn>(PRECIP_DRAW)(precipitation);
             driver.OnPrecipDraw( 2, precipitation, false );
@@ -7149,6 +7464,8 @@ namespace dx11z
         )
         {
             Driver & driver = Driver::GetInstance();
+            driver.FlushForFrameLog();
+            FrameLog::Scope frame_section( driver.Frames(), kFrameCars );
             const std::uint32_t previous = driver.BeginCarLodDraw( mask & 0xFF, IsMenuRoom( self ), self );
             reinterpret_cast<void( __thiscall * )(void *, std::uint32_t, std::uint32_t, std::uint32_t)>(CAR_LOD_DRAW)(self, a, mask, inside);
             driver.EndCarLodDraw( previous );
@@ -7265,6 +7582,8 @@ namespace dx11z
         )
         {
             Driver & driver = Driver::GetInstance();
+            driver.FlushForFrameLog();
+            FrameLog::Scope frame_section( driver.Frames(), kFrameParticles );
             driver.OnParticleDraw( true );
             const std::uint32_t result = reinterpret_cast<ParticleDrawFn>(PARTICLE_DRAW)(system);
             driver.OnParticleDraw( false );
@@ -7445,6 +7764,20 @@ namespace dx11z
             Log( "Car reflections: part entry hooked at %08X", static_cast<unsigned>(CAR_PART_ENTRY_CALL) );
         else
             Log( "Car reflections: part entry not hooked, call at %08X does not match", static_cast<unsigned>(CAR_PART_ENTRY_CALL) );
+
+        // B42: the game's paint mask of the car pages (paint_mask.h): the blits of R3DObject::LoadMirror and the hand over of the
+        // page window to its texture in LoadTexPages / ReloadTexPages.
+        if (m_ConfigCarReflPaintMask != 0)
+        {
+            paint_mask::SetLog( []( const char * line ) { Driver::GetInstance().Log( "%s", line ); } );
+            int blits = 0;
+            for (const std::uintptr_t site : paint_mask::BLIT_CALLS)
+                blits += PatchCall( site, paint_mask::CAR_BLIT_SHAPE, paint_mask::BlitHook() ) ? 1 : 0;
+            const bool bind = blits == 2 && PatchCall( paint_mask::BIND_CALL, paint_mask::TEX_SLOT_BIND, paint_mask::BindHook() );
+            const bool upload = blits == 2 && PatchCall( paint_mask::UPLOAD_CALL, paint_mask::TEX_SLOT_UPLOAD, paint_mask::UploadHook() );
+            Log( "Car reflections: paint mask (B42) blits hooked at %d of 2 calls, page bind %s, page upload %s", blits,
+                bind ? "hooked" : "not hooked", upload ? "hooked" : "not hooked" );
+        }
     }
 
     void Driver::InstallLampGlowHooks()
@@ -7540,6 +7873,7 @@ namespace dx11z
 
     void Driver::TestLampGlows()
     {
+        FrameLog::Scope frame_section( m_FrameLog, kFrameLights );
         if (!m_ConfigLampGlowMeasure)
             return;
         PollLampGlows();
@@ -7663,7 +7997,7 @@ namespace dx11z
                 m_Context->Unmap( m_ClearConstants.Get(), 0 );
 
                 m_Context->Begin( query.Get() );
-                m_Context->Draw( 4, 0 );
+                GpuContext()->Draw( 4, 0 );
                 m_Context->End( query.Get() );
 
                 LampGlowPending pending;
@@ -7840,6 +8174,22 @@ namespace dx11z
                         static_cast<unsigned>(s.m_Diffuse), s.m_Box[0], s.m_Box[2], s.m_Box[1], s.m_Box[3], s.m_Rhw[0], s.m_Rhw[1],
                         s.m_Z[0], s.m_Z[1] );
                 }
+                if (m_PrecipBackCopies + m_PrecipBackSkipped > 0)
+                    Log( "Precipitation rain (16.4e): frame copies %llu, skipped %llu (another target bound: light grey streaks)",
+                        static_cast<unsigned long long>(m_PrecipBackCopies), static_cast<unsigned long long>(m_PrecipBackSkipped) );
+                m_PrecipBackCopies = m_PrecipBackSkipped = 0;
+                // 16.4f: rain draws with car light, the lights used on average, and the camera in the player's light space
+                // (check of the matrices: chase camera some metres behind the car, z < 0, cockpit about 0).
+                if (m_PrecipOwn[0] > 0)
+                {
+                    const double lit = static_cast<double>(std::max<std::uint64_t>( m_PrecipLitDraws, 1 ));
+                    Log( "Precipitation rain (16.4f): lit draws %llu of %llu, player light in %llu, others %.1f, tail glows %.1f on average; "
+                        "eye in the player's light space %.2f %.2f %.2f", static_cast<unsigned long long>(m_PrecipLitDraws),
+                        static_cast<unsigned long long>(m_PrecipOwn[0]), static_cast<unsigned long long>(m_PrecipLitPlayer),
+                        static_cast<double>(m_PrecipLitOthers) / lit, static_cast<double>(m_PrecipLitRear) / lit, m_PrecipLitEye[0],
+                        m_PrecipLitEye[1], m_PrecipLitEye[2] );
+                }
+                m_PrecipLitDraws = m_PrecipLitPlayer = m_PrecipLitOthers = m_PrecipLitRear = 0;
                 m_PrecipStats[0] = PrecipStats();
                 m_PrecipStats[1] = PrecipStats();
                 m_PrecipOwn[0] = m_PrecipOwn[1] = 0;
@@ -7848,6 +8198,15 @@ namespace dx11z
             return false;
         }
         m_PrecipMark = kind;
+        // Clouds (16.8): rain and snow of the track in 'Original' without '[Wet] Enabled'.
+        {
+            float strength = 0.0f;
+            if ((kind == 1 || kind == 2) && SafeCopy( precipitation, &strength, 4 ) && strength >= 0.0f && strength <= 1.0f)
+            {
+                m_CloudPrecipRaw[kind - 1] = strength;
+                m_CloudPrecipTick[kind - 1] = ::GetTickCount64();
+            }
+        }
         PrecipStats & s = m_PrecipStats[kind - 1];
         ++s.m_Marks;
         int particles = 0;
@@ -7862,6 +8221,137 @@ namespace dx11z
             return true;
         }
         return false;
+    }
+
+    namespace
+    {
+        // B49 (BUGS.md §41): the cabin of the driver's car for PrecipVS (constants 64..87, see CabinCut in shaders.h), in
+        // the space of the car (x right, y up, z forward, from its centre). From LfspCabin: eye = the camera in the car
+        // (types 0/1 sit at drivercampos of the .tpg, 356 Speedster -0.29, 0.39, -0.22) and the half extents of the car's
+        // box (Car_tObj + 0x3A8). The rest are fixed measures from the eye, chosen for the 356 Speedster of the report and
+        // typical Porsche cabins, not measured per model:
+        //   doors at the half width - 0.12 m (at least |eye x| + 0.25, at most + 0.6), floor at the bottom of the box,
+        //   windscreen top edge 0.45 m ahead of the eye and 0.15 m above it, raked 0.8 m forward per m down, at most 1.0 m
+        //   ahead of the eye (dashboard); closed: roof at the top of the box (at least eye + 0.2), rear 1.1 m behind the eye
+        //   (rear window); open: top at the screen's edge, seat back 0.35 m behind the eye; with the speed (full at 25 m/s)
+        //   the wind shadow rises 0.6 m per m behind the screen up to 0.45 m and reaches 1.2 m farther back.
+        //   During the roof animation everything goes linearly between closed and open. Soft edge 0.06 m.
+        // false: the eye lies outside the car's box (no driver's view, e.g. a changed camera), nothing is left out.
+        bool PrecipCabinShape( const LfspCabinData & cabin, const float * camera_pos, int mode, float * out )
+        {
+            const float * e = cabin.eye;
+            const float * h = cabin.half;
+            for (int a = 0; a < 3; ++a)
+                if (!(h[a] > 0.2f && h[a] < 5.0f))
+                    return false;
+            if (std::fabs( e[0] ) > h[0] || std::fabs( e[2] ) > h[2] || e[1] < -h[1] || e[1] > h[1] + 0.3f)
+                return false;
+            const float r = std::clamp( cabin.roof, 0.0f, 1.0f );
+            const float f = std::clamp( cabin.speed / 25.0f, 0.0f, 1.0f );
+            const auto lerp = []( float a, float b, float t ) { return a + (b - a) * t; };
+            // Centre of the car from the camera of this draw, so the cabin sits where the view is (no lag behind it).
+            for (int j = 0; j < 3; ++j)
+                out[j] = camera_pos[j] - (e[0] * cabin.right[j] + e[1] * cabin.up[j] + e[2] * cabin.forward[j]);
+            out[3] = static_cast<float>(mode);
+            const float side = std::fabs( e[0] );
+            std::memcpy( out + 4, cabin.right, sizeof( float ) * 3 );
+            out[7] = std::clamp( h[0] - 0.12f, side + 0.25f, side + 0.6f );
+            std::memcpy( out + 8, cabin.up, sizeof( float ) * 3 );
+            out[11] = std::min( -h[1], e[1] - 0.7f );
+            std::memcpy( out + 12, cabin.forward, sizeof( float ) * 3 );
+            const float rear_closed = std::max( -h[2], e[2] - 1.1f );
+            const float rear_open = std::max( -h[2], e[2] - 0.35f - 1.2f * f );
+            out[15] = lerp( rear_closed, rear_open, r );
+            const float shield_z = e[2] + 0.45f;
+            const float shield_y = e[1] + 0.15f;
+            out[16] = shield_z;
+            out[17] = shield_y;
+            out[18] = 0.8f;
+            out[19] = std::min( e[2] + 1.0f, h[2] );
+            const float roof_top = std::max( h[1], e[1] + 0.2f );
+            out[20] = lerp( roof_top, shield_y, r );
+            out[21] = r * 0.6f * f;
+            out[22] = lerp( roof_top, shield_y + 0.45f * f, r );
+            out[23] = 0.06f;
+            return true;
+        }
+
+        // The same as CabinCut in shaders.h.
+        float PrecipCabinCut( const float * k, const float * world )
+        {
+            float d[3], q[3];
+            for (int j = 0; j < 3; ++j)
+                d[j] = world[j] - k[j];
+            for (int a = 0; a < 3; ++a)
+                q[a] = d[0] * k[4 + a * 4] + d[1] * k[4 + a * 4 + 1] + d[2] * k[4 + a * 4 + 2];
+            const float top = std::min( k[20] + k[21] * std::max( k[16] - q[2], 0.0f ), k[22] );
+            const float front = std::min( k[16] + std::max( k[17] - q[1], 0.0f ) * k[18], k[19] );
+            const float inside = std::min( { k[7] - std::fabs( q[0] ), q[1] - k[11], top - q[1], front - q[2], q[2] - k[15] } );
+            return std::clamp( inside / k[23], 0.0f, 1.0f );
+        }
+
+        std::uint32_t PrecipHash( std::uint32_t x )
+        {
+            x ^= x >> 16;
+            x *= 0x7feb352du;
+            x ^= x >> 15;
+            x *= 0x846ca68bu;
+            x ^= x >> 16;
+            return x;
+        }
+
+        void PrecipRand3( std::uint32_t i, float * out )
+        {
+            for (std::uint32_t k = 0; k < 3; ++k)
+                out[k] = static_cast<float>(static_cast<double>(PrecipHash( i * 3u + 1u + k )) * (1.0 / 4294967296.0));
+        }
+
+        // B49 log: the particles of one draw placed like PrecipVS (c = its constants), counted on the CPU: how many lie
+        // fully in the cabin (left out), how many within 3 m of the camera and of those how many are left out.
+        void PrecipCabinCount( const float * c, UINT instances, int & left_out, int & near_count, int & near_left_out )
+        {
+            left_out = near_count = near_left_out = 0;
+            const bool snow = c[31] > 1.5f;
+            const float box = c[27];
+            const float t = c[39];
+            float centre[3];
+            for (int j = 0; j < 3; ++j)
+                centre[j] = c[24 + j] + c[36 + j] * box * 0.3f;
+            for (UINT i = 0; i < instances; ++i)
+            {
+                float r[3], r2[3];
+                PrecipRand3( i, r );
+                PrecipRand3( i + 7919u, r2 );
+                const float scale = snow ? 0.6f + 0.7f * r2[0] : 0.85f + 0.3f * r2[0];
+                float fall[3], p[3], tail[3];
+                for (int j = 0; j < 3; ++j)
+                {
+                    fall[j] = c[40 + j] * scale;
+                    const float x = (r[j] * box + fall[j] * t - centre[j]) / box;
+                    p[j] = centre[j] + (x - std::floor( x ) - 0.5f) * box;
+                }
+                if (snow)
+                {
+                    const float phase = r2[1] * 6.2832f;
+                    p[0] += std::sin( t * (0.7f + r2[2]) + phase ) * 0.3f;
+                    p[1] += 0.3f * std::sin( t * 1.3f + phase * 2.0f ) * 0.3f;
+                    p[2] += std::cos( t * (0.5f + r2[1]) + phase * 1.3f ) * 0.3f;
+                }
+                float dist2 = 0.0f;
+                for (int j = 0; j < 3; ++j)
+                {
+                    tail[j] = p[j] - (fall[j] - c[44 + j]) * c[43];
+                    dist2 += (p[j] - c[24 + j]) * (p[j] - c[24 + j]);
+                }
+                const bool gone = std::max( PrecipCabinCut( c + 64, p ), PrecipCabinCut( c + 64, tail ) ) >= 1.0f;
+                left_out += gone ? 1 : 0;
+                if (dist2 < 9.0f)
+                {
+                    ++near_count;
+                    near_left_out += gone ? 1 : 0;
+                }
+            }
+        }
     }
 
     // Own rain and snow (16.4 / 16.5). The view of the game is at the origin here (R_WeatherUpdateDraw); the precipitation
@@ -7924,7 +8414,7 @@ namespace dx11z
         if (!m_PrecipConstants)
         {
             D3D11_BUFFER_DESC desc = {};
-            desc.ByteWidth = 256;
+            desc.ByteWidth = 352; // 256 + the cabin (B49)
             desc.Usage = D3D11_USAGE_DYNAMIC;
             desc.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
             desc.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
@@ -7974,10 +8464,27 @@ namespace dx11z
         const float light = m_CarWeatherLight * m_ConfigPrecipBright;
         const float flash = m_WeatherFxOn ? m_WeatherFx[14] : 0.0f;
 
+        // B49: the cabin of the driver's car (LFSP LfspCabin), asked at each draw: the rear view mirror pass draws the
+        // precipitation with its own camera and stays as it was, like every camera outside the car.
+        LfspCabinData cabin = {};
+        bool cabin_on = false;
+        bool cabin_eye_outside = false;
+        if (m_ConfigPrecipCabin > 0)
+        {
+            static LfspExport<LfspCabinFn> cabin_export( "LfspCabin" );
+            LfspCabinFn cabin_fn = nullptr;
+            if (cabin_export.Get( cabin_fn ))
+                Log( "Precipitation cabin (B49): LFSP export LfspCabin %s", cabin_fn != nullptr ? "found" : "not available (lfsp.asi before v9x)" );
+            cabin_on = cabin_fn != nullptr && cabin_fn( &cabin ) != 0 && cabin.version >= 1;
+        }
+
+        // The frame behind the rain (16.4e): copied once per frame, only while it is the frame target that is drawn to.
+        const bool refract = rain && m_ConfigPrecipRefract > 0 && PrecipCopyBack();
+
         D3D11_MAPPED_SUBRESOURCE mapped = {};
         if (FAILED( m_Context->Map( m_PrecipConstants.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped ) ))
             return false;
-        float c[64] = {};
+        float c[88] = {};
         c[2] = 1.0f / static_cast<float>(std::max( m_Width, 1 ));
         c[3] = 1.0f / static_cast<float>(std::max( m_Height, 1 ));
         std::memcpy( c + 4, viewport, sizeof( viewport ) );
@@ -7997,17 +8504,74 @@ namespace dx11z
         std::memcpy( c + 44, m_PrecipCamVel, sizeof( m_PrecipCamVel ) );
         c[47] = rain ? 0.0035f : 0.018f; // width
         // Rain (16.4c, 2026-12-10): at 0.28 opacity and 1 px the streaks changed a pixel by about 1/255 and were not seen at
-        // PrecipBright 0.9; at PrecipBright 4 they were visible and soft. Now at the default 0.9 a little above that: light
-        // grey 0.9, opacity 0.54, at least 1.5 px per 1080 lines, far streaks less faint (snow unchanged).
+        // PrecipBright 0.9; at PrecipBright 4 they were visible and soft. Then light grey 0.9, opacity 0.6 x PrecipBright,
+        // at least 1.5 px per 1080 lines, far streaks less faint (snow unchanged).
+        // 16.4e (2026-12-15, "visible but very sharp"): opacity '[Weather] PrecipOpacity' (0.35) x PrecipBright, a soft
+        // cross section widened near and far with the same water, the colour from the frame behind (PrecipRefract).
+        const float lines = std::max( 1.0f, static_cast<float>(m_Height) / 1080.0f );
         c[48] = (rain ? 1.0f : 0.92f) * light;
         c[49] = (rain ? 1.02f : 0.94f) * light;
         c[50] = (rain ? 1.06f : 1.0f) * light;
-        c[51] = std::min( (rain ? 0.6f : 0.75f) * m_ConfigPrecipBright, 1.0f );
+        c[51] = std::min( (rain ? m_ConfigPrecipOpacity : 0.75f) * m_ConfigPrecipBright, 1.0f );
         c[52] = flash;
-        c[53] = rain ? 1.5f * std::max( 1.0f, static_cast<float>(m_Height) / 1080.0f ) : 1.5f; // least width in pixels
+        c[53] = rain ? 1.5f * lines : 1.5f; // least width in pixels
         c[54] = rain ? 2.5f : 0.6f; // longest streak
+        if (rain)
+        {
+            c[56] = m_ConfigPrecipNearBlur * lines;
+            c[57] = 1.0f / m_ConfigPrecipFocus;
+            c[58] = m_ConfigPrecipFarBlur * lines;
+            c[59] = m_ConfigPrecipFarFade;
+        }
+        if (refract)
+        {
+            D3D11_TEXTURE2D_DESC back = {};
+            m_PrecipBack->GetDesc( &back );
+            c[0] = 1.0f / static_cast<float>(std::max( back.Width, 1u ));
+            c[1] = 1.0f / static_cast<float>(std::max( back.Height, 1u ));
+            c[60] = 1.0f;
+            c[61] = m_ConfigPrecipRefractLift;
+            c[62] = m_ConfigPrecipRefractLight;
+        }
+        if (cabin_on && !PrecipCabinShape( cabin, camera + 9, m_ConfigPrecipCabin, c + 64 ))
+        {
+            cabin_on = false;
+            cabin_eye_outside = true;
+        }
         std::memcpy( mapped.pData, c, sizeof( c ) );
         m_Context->Unmap( m_PrecipConstants.Get(), 0 );
+
+        // B49 log every 10 s (not from the mirror pass): camera, roof and the share of the particles left out.
+        if (m_ConfigPrecipCabin > 0)
+        {
+            ++m_PrecipCabinPasses[cabin_on ? 0 : (cabin.reasons & 4u) ? 1 : 2];
+            const ULONGLONG now = ::GetTickCount64();
+            if ((cabin.reasons & 4u) == 0 && now - m_PrecipCabinLogTick >= 10000)
+            {
+                m_PrecipCabinLogTick = now;
+                int left_out = 0, near_count = 0, near_left_out = 0;
+                if (cabin_on)
+                    PrecipCabinCount( c, instances, left_out, near_count, near_left_out );
+                static const char * const roof_from[] = { "nothing known, closed", "roof animation", "noroof", "race part 41" };
+                char why[96] = {};
+                if (cabin_eye_outside)
+                    std::snprintf( why, sizeof( why ), "eye outside the car" );
+                else if (!cabin_on)
+                    std::snprintf( why, sizeof( why ), "%s%s%s%s%s%s", (cabin.reasons & 1u) ? "menu " : "",
+                        (cabin.reasons & 2u) ? "camera outside " : "", (cabin.reasons & 8u) ? "Freecam " : "",
+                        (cabin.reasons & 16u) ? "Cinematic " : "", (cabin.reasons & 32u) ? "no car " : "",
+                        cabin.version == 0 ? "no LfspCabin" : "" );
+                Log( "Precipitation cabin (B49): %s %s, camera type %d, roof %.2f (%s), %.0f km/h, eye %.2f %.2f %.2f, half %.2f %.2f %.2f; "
+                    "left out %d of %d particles (%.2f %%), within 3 m %d of %d; draws driver's view %llu, mirror %llu, other %llu",
+                    rain ? "rain" : "snow", cabin_on ? "driver's view" : why, cabin.cameraType, cabin.roof,
+                    roof_from[std::clamp( cabin.roofSource, 0, 3 )], cabin.speed * 3.6f, cabin.eye[0], cabin.eye[1], cabin.eye[2],
+                    cabin.half[0], cabin.half[1], cabin.half[2], left_out, static_cast<int>(instances),
+                    instances ? 100.0 * left_out / instances : 0.0, near_left_out, near_count,
+                    static_cast<unsigned long long>(m_PrecipCabinPasses[0]), static_cast<unsigned long long>(m_PrecipCabinPasses[1]),
+                    static_cast<unsigned long long>(m_PrecipCabinPasses[2]) );
+                m_PrecipCabinPasses[0] = m_PrecipCabinPasses[1] = m_PrecipCabinPasses[2] = 0;
+            }
+        }
 
         m_Context->IASetInputLayout( nullptr );
         m_Context->IASetPrimitiveTopology( D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST );
@@ -8020,7 +8584,37 @@ namespace dx11z
         m_Context->OMSetBlendState( m_PrecipBlend.Get(), factor, 0xFFFFFFFF );
         m_Context->OMSetDepthStencilState( m_PrecipDepth.Get(), 0 );
         m_Context->RSSetState( m_PrecipRaster.Get() );
-        m_Context->DrawInstanced( 6, instances, 0, 0 );
+        if (refract)
+        {
+            ID3D11ShaderResourceView * back = m_PrecipBackView.Get();
+            ID3D11SamplerState * sampler = m_PresentSampler.Get();
+            m_Context->PSSetShaderResources( 0, 1, &back );
+            m_Context->PSSetSamplers( 0, 1, &sampler );
+        }
+        // 16.4f: the light of the cars on the rain, read in PrecipVS (b1, light map t1 / s1).
+        const bool car_light = rain && PrecipLightsUpload( clip_of_view, c[27] );
+        if (car_light)
+        {
+            ID3D11Buffer * lights = m_PrecipLights.Get();
+            ID3D11ShaderResourceView * head_map = m_HeadMapView.Get();
+            ID3D11SamplerState * head_sampler = m_HeadSampler.Get();
+            m_Context->VSSetConstantBuffers( 1, 1, &lights );
+            m_Context->VSSetShaderResources( 1, 1, &head_map );
+            m_Context->VSSetSamplers( 1, 1, &head_sampler );
+        }
+        GpuContext()->DrawInstanced( 6, instances, 0, 0 );
+        if (refract)
+        {
+            ID3D11ShaderResourceView * none = nullptr;
+            m_Context->PSSetShaderResources( 0, 1, &none );
+        }
+        if (car_light)
+        {
+            ID3D11Buffer * no_buffer = nullptr;
+            ID3D11ShaderResourceView * no_view = nullptr;
+            m_Context->VSSetConstantBuffers( 1, 1, &no_buffer );
+            m_Context->VSSetShaderResources( 1, 1, &no_view );
+        }
         ++m_PrecipOwn[kind - 1];
         m_PrecipOwnInstances[kind - 1] += instances;
 
@@ -8033,6 +8627,720 @@ namespace dx11z
         m_Context->IASetIndexBuffer( m_IndexBuffer.Get(), DXGI_FORMAT_R16_UINT, 0 );
         InvalidatePipeline();
         return true;
+    }
+
+    namespace
+    {
+        // Constants b1 of PRECIP (cbuffer PrecipLights in shaders.h, 16.4f): keep both in step.
+        struct PrecipLightConstants
+        {
+            float m_Shape[4]; // strength x gain, forward gain, tail light share, night least
+            std::int32_t m_Count[4]; // car lights, tail glows
+            float m_RearShape[4];
+            float m_Unused[4];
+            float m_Colour[17][4];
+            float m_Scale[17][4];
+            float m_ViewToLight[17][16];
+            float m_RearLeft[16][4];
+            float m_RearRight[16][4];
+            float m_RearViewToLight[16][16];
+        };
+        static_assert( sizeof( PrecipLightConstants ) == 3232, "PrecipLights of shaders.h" );
+
+        // Light of a car on a rain drop against the light of the scene on the ground: the scene adds colour x factor to the
+        // vertex colour under the texture (asphalt about 0.3 to 0.5), a drop catches it as a glint. Chosen, not measured.
+        constexpr float PRECIP_LIGHT_GAIN = 3.0f;
+    }
+
+    // 16.4f (REFLEXION-WETTER.md 16.4g): the lights of this frame (PrepareHeadMesh at the last track mesh before the rain, which
+    // R_DrawScene draws last) for PrecipVS. Their matrices take the screen side (xc, yc, wc, 1) to light space; with the clip of
+    // the precipitation (ReadCamera, the same projection and w column) in front they take its metric view space there.
+    // Lights whose area does not touch the box of the streaks are left out (the tests of the scene's light culling).
+    // false: no constants (buffer missing), the shader then reads zeros.
+    bool Driver::PrecipLightsUpload(
+        const float * clip_of_view,
+        float box
+    )
+    {
+        if (!m_PrecipLights)
+        {
+            D3D11_BUFFER_DESC desc = {};
+            desc.ByteWidth = sizeof( PrecipLightConstants );
+            desc.Usage = D3D11_USAGE_DYNAMIC;
+            desc.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
+            desc.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
+            m_Device->CreateBuffer( &desc, nullptr, m_PrecipLights.Put() );
+            if (!m_PrecipLights)
+                return false;
+        }
+
+        PrecipLightConstants k = {};
+        // Night as the game has it (0x628A28, also LFSP's night on a day track, see NightNative).
+        const bool night = *reinterpret_cast<const std::uint16_t *>(0x00628A28) != 0;
+        k.m_Shape[0] = m_ConfigPrecipHeadlights * PRECIP_LIGHT_GAIN;
+        k.m_Shape[1] = m_ConfigPrecipHeadForward;
+        k.m_Shape[2] = m_ConfigPrecipTailLights;
+        k.m_Shape[3] = night ? m_ConfigPrecipNightMin : 0.0f;
+        k.m_RearShape[0] = m_ConfigTailOffset;
+        k.m_RearShape[1] = m_ConfigTailReach;
+        k.m_RearShape[2] = m_ConfigTailWidth;
+        k.m_RearShape[3] = m_ConfigTailSpread;
+
+        const bool lights = m_ConfigPrecipHeadlights > 0.0f && m_HeadFrameValid && m_HeadMapView && m_HeadSampler &&
+            m_HeadScale[0] > 1e-4f && m_HeadScale[1] > 1e-4f && m_HeadScale[2] > 1e-4f;
+        int cars = 0;
+        int rears = 0;
+        bool player = false;
+        if (lights)
+        {
+            // Box of the streaks in the view space (PrecipVS): centre box x 0.3 ahead, radius half its diagonal plus the
+            // longest streak.
+            const float centre[3] = { 0.0f, 0.0f, -box * 0.3f };
+            const float radius = box * 0.5f * 1.7321f + 2.5f;
+            float m[16] = {};
+            const auto at = [&]( int column ) {
+                return centre[0] * m[column] + centre[1] * m[4 + column] + centre[2] * m[8 + column] + m[12 + column];
+            };
+            const auto add_car = [&]( const float * clip_to_light, const float * colour, float sx, float sz, float sy ) {
+                if (cars >= 17 || colour[0] + colour[1] + colour[2] < 1e-4f)
+                    return false;
+                Multiply( clip_of_view, clip_to_light, m );
+                if (at( 2 ) + radius < 0.5f / sz || at( 2 ) - radius > 126.5f / sz || std::abs( at( 0 ) ) - radius > 62.5f / sx ||
+                    std::abs( at( 1 ) ) - radius > 255.0f / sy)
+                    return false;
+                std::memcpy( k.m_Colour[cars], colour, sizeof( k.m_Colour[cars] ) );
+                k.m_Scale[cars][0] = sx;
+                k.m_Scale[cars][1] = sz;
+                k.m_Scale[cars][2] = sy;
+                std::memcpy( k.m_ViewToLight[cars], m, sizeof( m ) );
+                ++cars;
+                return true;
+            };
+
+            // The player's light with the high beam factors (z, x, y as the scene); colour 0 when it is off (m_HeadPlayerOff).
+            {
+                float eye_matrix[16] = {};
+                Multiply( clip_of_view, m_HeadViewToLight.data(), eye_matrix );
+                std::memcpy( m_PrecipLitEye, eye_matrix + 12, sizeof( m_PrecipLitEye ) );
+            }
+            player = add_car( m_HeadViewToLight.data(), m_HeadColour.data(), m_HeadScale[0] * m_HeadHigh[1], m_HeadScale[1] * m_HeadHigh[0],
+                m_HeadScale[2] * m_HeadHigh[2] );
+
+            const int extra_all = std::min( m_HeadExtraCount, std::min( static_cast<int>(m_CarLights.size()), MAX_CAR_LIGHTS ) );
+            for (int i = 0; i < extra_all; ++i)
+                add_car( m_HeadExtraViewToLight.data() + i * 16, m_CarLights[static_cast<std::size_t>(i)].m_Colour.data(), m_HeadScale[0],
+                    m_HeadScale[1], m_HeadScale[2] );
+
+            const int rear_all = m_ConfigPrecipTailLights > 0.0f ?
+                std::min( m_HeadRearCount, std::min( static_cast<int>(m_RearLights.size()), MAX_REAR_LIGHTS ) ) : 0;
+            for (int i = 0; i < rear_all; ++i)
+            {
+                const RearLight & light = m_RearLights[static_cast<std::size_t>(i)];
+                Multiply( clip_of_view, m_HeadRearViewToLight.data() + i * 16, m );
+                const float offset = light.m_Left[3] > 0.0f ? light.m_Left[3] : m_ConfigTailOffset;
+                if (at( 2 ) - offset + radius < -0.3f || at( 2 ) - offset - radius > m_ConfigTailReach * 6.0f || std::abs( at( 1 ) ) - radius > 8.4f)
+                    continue;
+                std::memcpy( k.m_RearLeft[rears], light.m_Left.data(), sizeof( k.m_RearLeft[rears] ) );
+                std::memcpy( k.m_RearRight[rears], light.m_Right.data(), sizeof( k.m_RearRight[rears] ) );
+                std::memcpy( k.m_RearViewToLight[rears], m, sizeof( m ) );
+                ++rears;
+            }
+        }
+        k.m_Count[0] = cars;
+        k.m_Count[1] = rears;
+
+        D3D11_MAPPED_SUBRESOURCE mapped = {};
+        if (FAILED( m_Context->Map( m_PrecipLights.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped ) ))
+            return false;
+        std::memcpy( mapped.pData, &k, sizeof( k ) );
+        m_Context->Unmap( m_PrecipLights.Get(), 0 );
+
+        if (lights)
+        {
+            ++m_PrecipLitDraws;
+            m_PrecipLitPlayer += player ? 1u : 0u;
+            m_PrecipLitOthers += static_cast<std::uint64_t>(cars - (player ? 1 : 0));
+            m_PrecipLitRear += static_cast<std::uint64_t>(rears);
+        }
+        return true;
+    }
+
+    // The frame before the rain (16.4e): the rain is the last thing R_DrawScene draws (after the world, the cars and the
+    // particles), so a resolve here holds everything behind the streaks. Once per frame, and only while the frame target is
+    // bound (else the colour falls back to the light grey of 16.4c). Costs one resolve of the frame in rain.
+    bool Driver::PrecipCopyBack()
+    {
+        if (m_PrecipBackFlip == m_FlipCount)
+            return m_PrecipBackValid;
+        m_PrecipBackFlip = m_FlipCount;
+        m_PrecipBackValid = false;
+        if (!m_Frame || !m_FrameView || !m_PresentSampler)
+            return false;
+
+        ComPtr<ID3D11RenderTargetView> bound;
+        m_Context->OMGetRenderTargets( 1, bound.Put(), nullptr );
+        if (bound.Get() != m_FrameView.Get())
+        {
+            ++m_PrecipBackSkipped;
+            return false;
+        }
+
+        D3D11_TEXTURE2D_DESC desc = {};
+        m_Frame->GetDesc( &desc );
+        D3D11_TEXTURE2D_DESC have = {};
+        if (m_PrecipBack)
+            m_PrecipBack->GetDesc( &have );
+        if (!m_PrecipBack || have.Width != desc.Width || have.Height != desc.Height || have.Format != desc.Format)
+        {
+            m_PrecipBackView.Reset();
+            m_PrecipBack.Reset();
+            D3D11_TEXTURE2D_DESC copy = desc;
+            copy.MipLevels = 1;
+            copy.ArraySize = 1;
+            copy.SampleDesc.Count = 1;
+            copy.SampleDesc.Quality = 0;
+            copy.Usage = D3D11_USAGE_DEFAULT;
+            copy.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+            copy.CPUAccessFlags = 0;
+            copy.MiscFlags = 0;
+            if (FAILED( m_Device->CreateTexture2D( &copy, nullptr, m_PrecipBack.Put() ) ) ||
+                FAILED( m_Device->CreateShaderResourceView( m_PrecipBack.Get(), nullptr, m_PrecipBackView.Put() ) ))
+            {
+                m_PrecipBack.Reset();
+                m_PrecipBackView.Reset();
+                Log( "Precipitation rain (16.4e): frame copy %ux%u format %u failed, light grey streaks", desc.Width, desc.Height,
+                    static_cast<unsigned>(desc.Format) );
+                return false;
+            }
+            Log( "Precipitation rain (16.4e): frame copy %ux%u created (%u samples resolved)", desc.Width, desc.Height, desc.SampleDesc.Count );
+        }
+
+        if (desc.SampleDesc.Count > 1)
+            GpuContext()->ResolveSubresource( m_PrecipBack.Get(), 0, m_Frame.Get(), 0, desc.Format );
+        else
+            GpuContext()->CopyResource( m_PrecipBack.Get(), m_Frame.Get() );
+        ++m_PrecipBackCopies;
+        m_PrecipBackValid = true;
+        return true;
+    }
+
+    // ---- Cloud layers in front of the sky dome (REFLEXION-WETTER.md 16.8, Paket F) ----
+
+    static bool NightNative();
+
+    namespace
+    {
+        // Gradient noise that repeats every 'period' cells (x, y in cells).
+        float CloudGradient( int x, int y, int period, std::uint32_t seed, float dx, float dy )
+        {
+            x = ((x % period) + period) % period;
+            y = ((y % period) + period) % period;
+            const std::uint32_t h = PrecipHash( static_cast<std::uint32_t>(x) * 7919u + static_cast<std::uint32_t>(y) * 104729u + seed * 1000003u );
+            const float angle = static_cast<float>(static_cast<double>(h) * (6.283185307 / 4294967296.0));
+            return std::cos( angle ) * dx + std::sin( angle ) * dy;
+        }
+
+        float CloudNoise( float x, float y, int period, std::uint32_t seed )
+        {
+            const float fx = std::floor( x ), fy = std::floor( y );
+            const int ix = static_cast<int>(fx), iy = static_cast<int>(fy);
+            const float tx = x - fx, ty = y - fy;
+            const float u = tx * tx * tx * (tx * (tx * 6.0f - 15.0f) + 10.0f);
+            const float v = ty * ty * ty * (ty * (ty * 6.0f - 15.0f) + 10.0f);
+            const float n00 = CloudGradient( ix, iy, period, seed, tx, ty );
+            const float n10 = CloudGradient( ix + 1, iy, period, seed, tx - 1.0f, ty );
+            const float n01 = CloudGradient( ix, iy + 1, period, seed, tx, ty - 1.0f );
+            const float n11 = CloudGradient( ix + 1, iy + 1, period, seed, tx - 1.0f, ty - 1.0f );
+            const float a = n00 + (n10 - n00) * u;
+            const float b = n01 + (n11 - n01) * u;
+            return a + (b - a) * v;
+        }
+
+        // Layer 0 the scud at half the lowest height, layers 1..3 the cloud layers ('[Weather] CloudHeight', 0 = off).
+        float CloudLayerHeight( const float * heights, int layer )
+        {
+            return layer == 0 ? 0.5f * heights[0] : heights[layer - 1];
+        }
+
+        // Tile of the noise per layer: the scud 2.5 x its height (fragments of about 200 m), the higher cloud layers relatively
+        // finer (6.5, 4, 2.7 x height). With one ratio for all (Paket F first build: 8) every layer has the same angular size
+        // seen from below and they look like one layer at one height (feedback 2026-12-16).
+        double CloudTile( const float * heights, int layer )
+        {
+            // W1 (2026-12-16): scud 2.5 instead of 4 x its height, smaller fragments.
+            static const double per_height[4] = { 2.5, 6.5, 4.0, 2.7 };
+            return per_height[layer] * std::max( static_cast<double>(CloudLayerHeight( heights, layer )), 100.0 );
+        }
+
+        // Octaves of the noise over one tile (x, y 0..1), the coarsest with 'cells' cells per tile.
+        float CloudFbm( float x, float y, int cells, int octaves, std::uint32_t seed )
+        {
+            float sum = 0.0f, amplitude = 0.5f, norm = 0.0f;
+            for (int o = 0; o < octaves; ++o)
+            {
+                const int period = cells << o;
+                sum += amplitude * CloudNoise( x * static_cast<float>(period), y * static_cast<float>(period), period, seed + static_cast<std::uint32_t>(o) * 131u );
+                norm += amplitude;
+                amplitude *= 0.5f;
+            }
+            return sum / norm;
+        }
+    }
+
+    // The noise of the clouds, once: 256 x 256 RGBA8 with all mip levels, repeats per tile. r, b, a three base patterns
+    // (4, 3 and 5 cells per tile, 6 octaves) for the three layers, g finer detail (8 cells, 4 octaves). Each channel is
+    // spread to mean 0.5 and deviation 0.17, so the cover maps the same way on every layer.
+    bool Driver::MakeCloudNoise()
+    {
+        if (m_CloudNoiseView)
+            return true;
+        if (m_CloudNoiseTried || !m_Device)
+            return false;
+        m_CloudNoiseTried = true;
+
+        constexpr int SIZE = 256;
+        constexpr int LEVELS = 9;
+        const int cells[4] = { 4, 8, 3, 5 };
+        const int octaves[4] = { 6, 4, 6, 6 };
+        const std::uint32_t seeds[4] = { 11u, 23u, 37u, 51u };
+        std::vector<float> values( static_cast<std::size_t>(SIZE * SIZE * 4) );
+        for (int c = 0; c < 4; ++c)
+        {
+            double sum = 0.0, sum2 = 0.0;
+            for (int y = 0; y < SIZE; ++y)
+                for (int x = 0; x < SIZE; ++x)
+                {
+                    const float v = CloudFbm( (x + 0.5f) / SIZE, (y + 0.5f) / SIZE, cells[c], octaves[c], seeds[c] );
+                    values[static_cast<std::size_t>((y * SIZE + x) * 4 + c)] = v;
+                    sum += v;
+                    sum2 += static_cast<double>(v) * v;
+                }
+            const double mean = sum / (SIZE * SIZE);
+            const double deviation = std::sqrt( std::max( sum2 / (SIZE * SIZE) - mean * mean, 1e-12 ) );
+            for (int i = 0; i < SIZE * SIZE; ++i)
+            {
+                float & v = values[static_cast<std::size_t>(i * 4 + c)];
+                v = std::clamp( static_cast<float>(0.5 + (v - mean) / deviation * 0.17), 0.0f, 1.0f );
+            }
+        }
+
+        // Level 0 and the box filtered levels below (the size is a power of two, so the filter repeats like the tile).
+        std::vector<std::vector<std::uint8_t>> levels( LEVELS );
+        std::vector<float> level = values;
+        int size = SIZE;
+        for (int l = 0; l < LEVELS; ++l)
+        {
+            auto & bytes = levels[static_cast<std::size_t>(l)];
+            bytes.resize( static_cast<std::size_t>(size * size * 4) );
+            for (std::size_t i = 0; i < bytes.size(); ++i)
+                bytes[i] = static_cast<std::uint8_t>(std::lround( level[i] * 255.0f ));
+            if (size == 1)
+                break;
+            const int half = size / 2;
+            std::vector<float> next( static_cast<std::size_t>(half * half * 4) );
+            for (int y = 0; y < half; ++y)
+                for (int x = 0; x < half; ++x)
+                    for (int c = 0; c < 4; ++c)
+                    {
+                        const auto at = [&]( int xx, int yy ) { return level[static_cast<std::size_t>((yy * size + xx) * 4 + c)]; };
+                        next[static_cast<std::size_t>((y * half + x) * 4 + c)] =
+                            0.25f * (at( 2 * x, 2 * y ) + at( 2 * x + 1, 2 * y ) + at( 2 * x, 2 * y + 1 ) + at( 2 * x + 1, 2 * y + 1 ));
+                    }
+            level.swap( next );
+            size = half;
+        }
+
+        D3D11_TEXTURE2D_DESC desc = {};
+        desc.Width = SIZE;
+        desc.Height = SIZE;
+        desc.MipLevels = LEVELS;
+        desc.ArraySize = 1;
+        desc.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+        desc.SampleDesc.Count = 1;
+        desc.Usage = D3D11_USAGE_IMMUTABLE;
+        desc.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+        D3D11_SUBRESOURCE_DATA data[LEVELS] = {};
+        for (int l = 0; l < LEVELS; ++l)
+        {
+            data[l].pSysMem = levels[static_cast<std::size_t>(l)].data();
+            data[l].SysMemPitch = static_cast<UINT>(std::max( SIZE >> l, 1 ) * 4);
+        }
+        const bool made = SUCCEEDED( m_Device->CreateTexture2D( &desc, data, m_CloudNoise.Put() ) ) &&
+            SUCCEEDED( m_Device->CreateShaderResourceView( m_CloudNoise.Get(), nullptr, m_CloudNoiseView.Put() ) );
+        if (!made)
+        {
+            m_CloudNoiseView.Reset();
+            m_CloudNoise.Reset();
+        }
+        Log( "Clouds (16.8): noise %dx%d with %d levels %s", SIZE, SIZE, LEVELS, made ? "created" : "FAILED, no clouds" );
+        return made;
+    }
+
+    // Once per frame: the weather (LFSP mode, rain and snow), the colours and the wind drift of the layers.
+    void Driver::CloudFrame()
+    {
+        FrameLog::Scope frame_section( m_FrameLog, kFrameClouds );
+        if (m_CloudFlip == m_FlipCount)
+            return;
+        m_CloudFlip = m_FlipCount;
+        m_CloudDone = 0;
+
+        // Weather mode of LFSP: 0 Original, 1 rain, 2 snow, 4 storm, 5 thunderstorm (out[15] is set also when nothing is active).
+        WeatherFxFrame();
+        const int mode = static_cast<int>(std::lround( m_WeatherFx[15] ));
+        const bool storm = mode == 4 || mode == 5;
+
+        // Rain and snow of the precipitation objects: rise within 2 s, fall over 20 s (a bridge or a short tunnel cuts them).
+        const ULONGLONG now = ::GetTickCount64();
+        const float dt_real = m_CloudPrecipLast != 0 ? std::min( static_cast<float>(now - m_CloudPrecipLast) / 1000.0f, 0.5f ) : 0.0f;
+        m_CloudPrecipLast = now;
+        for (int k = 0; k < 2; ++k)
+        {
+            const float target = now - m_CloudPrecipTick[k] < 1000 ? m_CloudPrecipRaw[k] : 0.0f;
+            const float rate = (target > m_CloudPrecip[k] ? 0.5f : 0.05f) * dt_real;
+            m_CloudPrecip[k] += std::clamp( target - m_CloudPrecip[k], -rate, rate );
+        }
+        float rain = m_CloudPrecip[0], snow = m_CloudPrecip[1];
+        if (m_WeatherStateOn)
+        {
+            rain = std::max( rain, m_WeatherState[0] );
+            snow = std::max( snow, m_WeatherState[1] );
+        }
+
+        float * w = m_CloudWeights;
+        std::fill( w, w + 5, 0.0f );
+        switch (mode)
+        {
+        case 1: w[1] = 1.0f; break;
+        case 2: w[2] = 1.0f; break;
+        case 4: w[3] = 1.0f; break;
+        case 5: w[4] = 1.0f; break;
+        default:
+        {
+            // 'Original': the weather of the track, half rain counts as full.
+            const float wet = std::clamp( std::max( rain, snow ) * 2.0f, 0.0f, 1.0f );
+            const float total = rain + snow;
+            if (total > 1e-4f)
+            {
+                w[1] = wet * rain / total;
+                w[2] = wet * snow / total;
+            }
+            w[0] = 1.0f - w[1] - w[2];
+            break;
+        }
+        }
+        float cover = 0.0f, shade = 0.0f, scud = 0.0f;
+        for (int k = 0; k < 5; ++k)
+        {
+            cover += w[k] * m_ConfigCloudCover[k];
+            shade += w[k] * m_ConfigCloudShade[k];
+            scud += w[k] * m_ConfigCloudScud[k];
+        }
+        m_CloudCoverNow = cover;
+        m_CloudScudNow = scud;
+        m_CloudOn = (m_ConfigClouds == 2 || w[0] < 0.98f) && cover > 0.005f;
+
+        // Light: the night of LFSP (world factor, then darker still: clouds at night nearly black), the game's own night.
+        float night[3] = { 1.0f, 1.0f, 1.0f };
+        bool dark = false;
+        {
+            static LfspExport<LfspNightGradeExFn> night_export( "LfspNightGradeEx" );
+            LfspNightGradeExFn night_fn = nullptr;
+            night_export.Get( night_fn );
+            float grade[9] = {};
+            if (night_fn != nullptr && night_fn( grade ) != 0)
+            {
+                for (int c = 0; c < 3; ++c)
+                    night[c] = grade[c] * 0.6f;
+                dark = true;
+            }
+        }
+        if (NightNative())
+        {
+            for (float & n : night)
+                n *= 0.12f;
+            dark = true;
+        }
+        const float base[3] = { static_cast<float>((m_ConfigCloudColour >> 16) & 0xFF) / 255.0f,
+            static_cast<float>((m_ConfigCloudColour >> 8) & 0xFF) / 255.0f, static_cast<float>(m_ConfigCloudColour & 0xFF) / 255.0f };
+        for (int c = 0; c < 3; ++c)
+        {
+            m_CloudLit[c] = base[c] * shade * night[c];
+            m_CloudUnder[c] = m_CloudLit[c] * (0.75f - 0.3f * cover);
+        }
+        // Horizon: fog colour of the world draws with the factor of night and storm on them (B47), so far clouds meet the haze.
+        {
+            const float fog[3] = { static_cast<float>((m_CloudFog >> 16) & 0xFF) / 255.0f,
+                static_cast<float>((m_CloudFog >> 8) & 0xFF) / 255.0f, static_cast<float>(m_CloudFog & 0xFF) / 255.0f };
+            for (int c = 0; c < 3; ++c)
+                m_CloudHorizonColour[c] = fog[c] * m_CarReflWorldGrade[c];
+            m_CloudHorizonColour[3] = m_CloudFog != 0 ? 0.55f : 0.0f;
+        }
+        // Sun: by day only, above the horizon.
+        m_CloudSun[3] = 0.0f;
+        if (!dark && ReadSunDirection( m_CloudSun ) && m_CloudSun[1] > -0.02f)
+            m_CloudSun[3] = 1.0f;
+
+        // Lightning (thunderstorm): a new flash lights the clouds about a new direction.
+        const float flash = m_WeatherFxOn ? m_WeatherFx[14] : 0.0f;
+        if (flash > m_CloudFlash + 0.3f)
+        {
+            const std::uint32_t h = PrecipHash( m_FlipCount * 2654435761u );
+            const float azimuth = static_cast<float>(h & 0xFFFF) / 65536.0f * 6.2831853f;
+            const float elevation = (0.15f + 0.45f * static_cast<float>(h >> 16) / 65536.0f);
+            const float flat = std::sqrt( 1.0f - elevation * elevation );
+            m_CloudFlashDir[0] = flat * std::cos( azimuth );
+            m_CloudFlashDir[1] = elevation;
+            m_CloudFlashDir[2] = flat * std::sin( azimuth );
+        }
+        m_CloudFlash = flash;
+
+        // Wind drift in game steps (64 Hz, stands still in the pause), the direction of the rain (PrecipDrawOwn): a breeze,
+        // in the storm '[Weather] StormDropWind' x 3 m/s; clouds 6 + 3 x that, higher layers faster.
+        int step = 0;
+        SafeCopy( reinterpret_cast<const void *>(0x00606AC4), &step, 4 );
+        int steps = m_CloudStepHave ? step - m_CloudStep : 0;
+        if (steps < 0 || steps > 64)
+            steps = 0;
+        m_CloudStep = step;
+        m_CloudStepHave = true;
+        const float storm_wind = m_WeatherStateOn && m_WeatherState[5] > 0.0f ? m_WeatherState[5] : 1.8f;
+        const float wind = 0.8f + (storm ? storm_wind * 3.0f : 0.0f);
+        const float speed = m_ConfigCloudSpeed * (6.0f + 3.0f * wind);
+        const float layer_speed[4] = { 1.2f, 1.0f, 1.35f, 1.8f };
+        for (int l = 0; l < 4; ++l)
+        {
+            const double tile = CloudTile( m_ConfigCloudHeight, l );
+            const double move = static_cast<double>(speed * layer_speed[l]) * steps / 64.0;
+            m_CloudDrift[l][0] = std::fmod( m_CloudDrift[l][0] + 0.94 * move, tile );
+            m_CloudDrift[l][1] = std::fmod( m_CloudDrift[l][1] + 0.34 * move, tile );
+        }
+
+        if (now >= m_CloudNextReport)
+        {
+            m_CloudNextReport = now + 10000;
+            Log( "Clouds (16.8): mode %d, %s, weights clear %.2f rain %.2f snow %.2f storm %.2f thunder %.2f, scud %.2f (precipitation rain %.2f snow %.2f, "
+                "wet state %s), cover %.2f, lit %.2f %.2f %.2f, horizon %06X x %.2f %.2f %.2f, sun %s, wind %.1f m/s; drawn main %llu, mirror %llu, "
+                "left out: camera %llu, clear weather %llu, no shader/target %llu; sky edge fill before the clouds %llu",
+                mode, m_CloudOn ? "on" : "off", w[0], w[1], w[2], w[3], w[4], m_CloudScudNow, m_CloudPrecip[0], m_CloudPrecip[1], m_WeatherStateOn ? "on" : "off",
+                cover, m_CloudLit[0], m_CloudLit[1], m_CloudLit[2], m_CloudFog, m_CarReflWorldGrade[0], m_CarReflWorldGrade[1],
+                m_CarReflWorldGrade[2], m_CloudSun[3] > 0.5f ? "yes" : "no", speed,
+                static_cast<unsigned long long>(m_CloudDraws[0]), static_cast<unsigned long long>(m_CloudDraws[1]),
+                static_cast<unsigned long long>(m_CloudSkipped[0]), static_cast<unsigned long long>(m_CloudSkipped[1]),
+                static_cast<unsigned long long>(m_CloudSkipped[2]), static_cast<unsigned long long>(m_CloudEdgeFills) );
+            m_CloudDraws[0] = m_CloudDraws[1] = 0;
+            m_CloudEdgeFills = 0;
+            m_CloudSkipped[0] = m_CloudSkipped[1] = m_CloudSkipped[2] = 0;
+        }
+    }
+
+    // At the start of the first queue run of a view: the sky dome is drawn, the world not yet, so whatever the world draws
+    // covers the clouds. Main view once per frame; the rear view mirror (a part of the screen) once in its own rectangle.
+    void Driver::DrawClouds( bool main_view )
+    {
+        FrameLog::Scope frame_section( m_FrameLog, kFrameClouds );
+        if (*reinterpret_cast<const std::int32_t *>(0x0065B928) != 0)
+            return; // menus, garage
+        CloudFrame();
+        const unsigned bit = main_view ? 1u : 2u;
+        if ((m_CloudDone & bit) != 0)
+            return;
+        if (!main_view && !(m_Clip.left > 0 || m_Clip.top > 0 || m_Clip.right < m_Width || m_Clip.bottom < m_Height))
+            return; // a later run over the whole screen is no mirror
+        if (!m_CloudOn && m_ConfigCloudDebug == 0)
+        {
+            ++m_CloudSkipped[1];
+            return;
+        }
+        if (!m_CloudVs || !m_CloudPs || !m_FrameView || !m_DepthView || !MakeCloudNoise())
+        {
+            ++m_CloudSkipped[2];
+            return;
+        }
+        float clip_of_view[16] = {}, view_of_clip[16] = {}, viewport[4] = {};
+        const int v = main_view ? 0 : 1;
+        float rows[9] = {}, position[3] = {};
+        if (ReadWorldCamera( rows, position ))
+        {
+            std::memcpy( m_CloudRows[v], rows, sizeof( rows ) );
+            std::memcpy( m_CloudPosition[v], position, sizeof( position ) );
+            m_CloudCameraValid[v] = true;
+        }
+        if (!m_CloudCameraValid[v] || !ReadCamera( clip_of_view, view_of_clip, viewport ) || viewport[0] == 0.0f || viewport[1] == 0.0f)
+        {
+            ++m_CloudSkipped[0];
+            return;
+        }
+        m_CloudDone |= bit;
+        ++m_CloudDraws[v];
+        const float * r = m_CloudRows[v];
+        const float * p = m_CloudPosition[v];
+
+        if (!m_CloudConstants)
+        {
+            D3D11_BUFFER_DESC desc = {};
+            desc.ByteWidth = 384;
+            desc.Usage = D3D11_USAGE_DYNAMIC;
+            desc.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
+            desc.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
+            m_Device->CreateBuffer( &desc, nullptr, m_CloudConstants.Put() );
+        }
+        if (!m_CloudBlend)
+        {
+            // Premultiplied over the sky; the alpha of the frame stays.
+            D3D11_BLEND_DESC desc = {};
+            auto & target = desc.RenderTarget[0];
+            target.BlendEnable = TRUE;
+            target.SrcBlend = D3D11_BLEND_ONE;
+            target.DestBlend = D3D11_BLEND_INV_SRC_ALPHA;
+            target.BlendOp = D3D11_BLEND_OP_ADD;
+            target.SrcBlendAlpha = D3D11_BLEND_ZERO;
+            target.DestBlendAlpha = D3D11_BLEND_ONE;
+            target.BlendOpAlpha = D3D11_BLEND_OP_ADD;
+            target.RenderTargetWriteMask = D3D11_COLOR_WRITE_ENABLE_ALL;
+            m_Device->CreateBlendState( &desc, m_CloudBlend.Put() );
+        }
+        if (!m_CloudDepth)
+        {
+            // Only the sky is drawn before: no depth test, depth and stencil untouched.
+            D3D11_DEPTH_STENCIL_DESC desc = {};
+            desc.DepthEnable = FALSE;
+            desc.DepthWriteMask = D3D11_DEPTH_WRITE_MASK_ZERO;
+            desc.DepthFunc = D3D11_COMPARISON_ALWAYS;
+            m_Device->CreateDepthStencilState( &desc, m_CloudDepth.Put() );
+        }
+        if (!m_CloudRaster)
+        {
+            D3D11_RASTERIZER_DESC desc = {};
+            desc.FillMode = D3D11_FILL_SOLID;
+            desc.CullMode = D3D11_CULL_NONE;
+            desc.DepthClipEnable = FALSE;
+            desc.ScissorEnable = TRUE;
+            m_Device->CreateRasterizerState( &desc, m_CloudRaster.Put() );
+        }
+        if (!m_CloudSampler)
+        {
+            D3D11_SAMPLER_DESC desc = {};
+            desc.Filter = D3D11_FILTER_MIN_MAG_MIP_LINEAR;
+            desc.AddressU = D3D11_TEXTURE_ADDRESS_WRAP;
+            desc.AddressV = D3D11_TEXTURE_ADDRESS_WRAP;
+            desc.AddressW = D3D11_TEXTURE_ADDRESS_WRAP;
+            desc.MaxLOD = D3D11_FLOAT32_MAX;
+            m_Device->CreateSamplerState( &desc, m_CloudSampler.Put() );
+        }
+        if (!m_CloudConstants || !m_CloudBlend || !m_CloudDepth || !m_CloudRaster || !m_CloudSampler)
+        {
+            ++m_CloudSkipped[2];
+            return;
+        }
+
+        D3D11_MAPPED_SUBRESOURCE mapped = {};
+        if (FAILED( m_Context->Map( m_CloudConstants.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped ) ))
+            return;
+        float c[96] = {};
+        std::memcpy( c, viewport, sizeof( viewport ) );
+        std::memcpy( c + 4, view_of_clip, sizeof( view_of_clip ) );
+        c[20] = 1.0f / std::max( m_ScaleX, 1e-3f );
+        c[21] = 1.0f / std::max( m_ScaleY, 1e-3f );
+        c[22] = static_cast<float>(m_ConfigCloudDebug);
+        c[23] = m_CloudFlash;
+        // View -> world: x right + y up - z forward (ReadWorldCamera), one row per world axis.
+        for (int i = 0; i < 3; ++i)
+        {
+            c[24 + i * 4] = r[i];
+            c[25 + i * 4] = r[3 + i];
+            c[26 + i * 4] = -r[6 + i];
+        }
+        // Layer 0 the scud (rain, storm: '[Weather] CloudScud'), layers 1..3 the cloud slabs, the higher ones thinner and hazier.
+        const float layer_cover[4] = { 1.0f, 1.0f, 0.85f, 0.7f };
+        const float layer_haze[4] = { 0.0f, 0.0f, 0.12f, 0.25f };
+        for (int l = 0; l < 4; ++l)
+        {
+            const float height = CloudLayerHeight( m_ConfigCloudHeight, l );
+            const double tile = CloudTile( m_ConfigCloudHeight, l );
+            c[36 + l * 4] = std::max( height, 1.0f );
+            if (l == 0)
+            {
+                c[37] = std::clamp( m_CloudScudNow, 0.0f, 1.0f );
+                c[39] = height > 0.0f && m_CloudScudNow > 0.01f ? 0.6f : 0.0f; // W1: 0.85 -> 0.6
+            }
+            else
+            {
+                c[37 + l * 4] = std::clamp( m_CloudCoverNow * layer_cover[l], 0.0f, 1.0f );
+                // Thin clouds are also less opaque.
+                c[39 + l * 4] = height > 0.0f ? layer_cover[l] * (0.55f + 0.45f * m_CloudCoverNow) : 0.0f;
+            }
+            c[38 + l * 4] = static_cast<float>(1.0 / tile);
+            // Where the camera is on the tile, less the drift of the wind (the pattern moves with the wind).
+            const double u = (static_cast<double>(p[0]) - m_CloudDrift[l][0]) / tile;
+            const double w = (static_cast<double>(p[2]) - m_CloudDrift[l][1]) / tile;
+            c[52 + l * 4] = static_cast<float>(u - std::floor( u ));
+            c[53 + l * 4] = static_cast<float>(w - std::floor( w ));
+            c[54 + l * 4] = static_cast<float>(std::max( l - 1, 0 ));
+            c[55 + l * 4] = layer_haze[l];
+        }
+        std::memcpy( c + 68, m_CloudSun, sizeof( m_CloudSun ) );
+        std::memcpy( c + 72, m_CloudLit, sizeof( m_CloudLit ) );
+        c[75] = 0.18f; // edge softness
+        std::memcpy( c + 76, m_CloudUnder, sizeof( m_CloudUnder ) );
+        std::memcpy( c + 80, m_CloudHorizonColour, sizeof( m_CloudHorizonColour ) );
+        const float gone = m_ConfigCloudHorizon * 0.01745329f;
+        c[84] = std::sin( gone );
+        c[85] = std::sin( gone + 4.0f * 0.01745329f );
+        c[86] = 0.5f; // denser towards the horizon
+        c[87] = 60000.0f;
+        std::memcpy( c + 88, m_CloudFlashDir, sizeof( m_CloudFlashDir ) );
+        c[91] = 0.15f; // reach of a flash, about 32 degrees
+        c[92] = m_ConfigCloudThickness;
+        c[93] = 0.02f; // step towards the sun (tiles)
+        c[94] = 0.45f; // scud colour: W1 between underside and top (was underside x 0.8, the hard dark spots of test 2)
+        c[95] = m_ConfigCloudSoftness;
+        std::memcpy( mapped.pData, c, sizeof( c ) );
+        m_Context->Unmap( m_CloudConstants.Get(), 0 );
+
+        // B32 '[Dx11] SkyEdgeFill' runs at the first draw after the sky, which is after this pass: it copied the frame with the
+        // clouds, took the colour at the edge of the dome per column (often a cloud) and filled everything above the dome with
+        // it, so the clouds smeared into the fill and bright columns stood in the zenith (feedback 2026-12-16). Done here first,
+        // the clouds then lie over the finished sky.
+        if (m_SkyEdgeState == 2)
+        {
+            SkyEdgeFill();
+            m_SkyEdgeState = 3;
+            ++m_CloudEdgeFills;
+        }
+
+        D3D11_VIEWPORT target_viewport = { 0, 0, static_cast<float>(m_RenderWidth), static_cast<float>(m_RenderHeight), 0, 1 };
+        m_Context->RSSetViewports( 1, &target_viewport );
+        const D3D11_RECT scissor = ScaledClip();
+        m_Context->RSSetScissorRects( 1, &scissor );
+        ID3D11RenderTargetView * target = m_FrameView.Get();
+        m_Context->OMSetRenderTargets( 1, &target, m_DepthView.Get() );
+        const float factor[4] = {};
+        m_Context->OMSetBlendState( m_CloudBlend.Get(), factor, 0xFFFFFFFF );
+        m_Context->OMSetDepthStencilState( m_CloudDepth.Get(), 0 );
+        m_Context->RSSetState( m_CloudRaster.Get() );
+        m_Context->IASetInputLayout( nullptr );
+        m_Context->IASetPrimitiveTopology( D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST );
+        m_Context->VSSetShader( m_CloudVs.Get(), nullptr, 0 );
+        m_Context->PSSetShader( m_CloudPs.Get(), nullptr, 0 );
+        ID3D11Buffer * constant_buffer = m_CloudConstants.Get();
+        m_Context->PSSetConstantBuffers( 0, 1, &constant_buffer );
+        ID3D11ShaderResourceView * noise = m_CloudNoiseView.Get();
+        ID3D11SamplerState * sampler = m_CloudSampler.Get();
+        m_Context->PSSetShaderResources( 0, 1, &noise );
+        m_Context->PSSetSamplers( 0, 1, &sampler );
+        GpuContext()->Draw( 3, 0 );
+        ID3D11ShaderResourceView * none = nullptr;
+        m_Context->PSSetShaderResources( 0, 1, &none );
+
+        // The game's pipeline back (as PrecipDrawOwn).
+        m_Context->IASetInputLayout( m_SceneLayout.Get() );
+        UINT stride = sizeof( TlVertex );
+        UINT offset = 0;
+        ID3D11Buffer * vertex_buffer = m_VertexBuffer.Get();
+        m_Context->IASetVertexBuffers( 0, 1, &vertex_buffer, &stride, &offset );
+        m_Context->IASetIndexBuffer( m_IndexBuffer.Get(), DXGI_FORMAT_R16_UINT, 0 );
+        InvalidatePipeline();
     }
 
     void Driver::PrecipMeasureBatch()
@@ -8115,7 +9423,7 @@ namespace dx11z
 
         // By day: the track chunk draw, '[Dx11] HeadlightsDay'; also for snow white (LFSP '[Weather] SnowWhite'), which needs to
         // know the track draws.
-        if (m_ConfigHeadlightsDay > 0 || m_ConfigSnowWhite)
+        if (m_ConfigHeadlightsDay > 0 || m_ConfigSnowWhite || m_ConfigWetHook)
         {
             if (*reinterpret_cast<const std::uintptr_t *>(TRACK_DRAW_SLOT) == TRACK_DRAW)
             {
@@ -8126,6 +9434,7 @@ namespace dx11z
             {
                 Log( "Headlights by day: track draw table does not match, off" );
                 m_ConfigHeadlightsDay = 0;
+                m_ConfigWetHook = false;
             }
         }
 
@@ -8138,6 +9447,7 @@ namespace dx11z
         bool day
     )
     {
+        FrameLog::Scope frame_section( m_FrameLog, kFrameLights, false );
         if (!m_Device)
             return false;
 
@@ -8290,7 +9600,7 @@ namespace dx11z
             m_Device->CreateSamplerState( &sampler, m_HeadSampler.Put() );
         }
 
-        m_Context->UpdateSubresource( m_HeadMap.Get(), 0, nullptr, copy, 128, 0 );
+        GpuContext()->UpdateSubresource( m_HeadMap.Get(), 0, nullptr, copy, 128, 0 );
         m_HeadMapPointer = key;
         m_HeadMapSum = sum;
         Log( "Headlights: light map %s uploaded (hash %08X)", day ? "from night.psh (day)" : "of the game (night)", sum );
@@ -8481,6 +9791,28 @@ namespace dx11z
             std::memcpy( m_CarReflViewport.data(), viewport, sizeof( viewport ) );
         }
 
+        // B50: up of the world (y) in view space for the snow on the cars. View space = (right, up, -forward) of the world
+        // camera (9.14b, as CarFlowTrackFor), so world y in view space is (right.y, up.y, -forward.y). A failed read keeps
+        // the value of the same frame; without one the snow falls back to the up of the part.
+        {
+            float rows[9] = {};
+            float position[3] = {};
+            if (ReadWorldCamera( rows, position ))
+            {
+                const float up_world[3] = { rows[1], rows[4], -rows[7] };
+                const float length = std::sqrt( up_world[0] * up_world[0] + up_world[1] * up_world[1] + up_world[2] * up_world[2] );
+                if (length > 0.5f)
+                {
+                    for (int j = 0; j < 3; ++j)
+                        m_CarWorldUp[j] = up_world[j] / length;
+                    m_CarWorldUpValid = true;
+                    m_CarWorldUpFlip = m_FlipCount;
+                }
+            }
+            else if (m_CarWorldUpFlip != m_FlipCount)
+                m_CarWorldUpValid = false;
+        }
+
         // B36: the sky by direction: the axes of this view, and the panorama when the sky has changed.
         if (m_ConfigCarReflSky != 0 && m_ConfigCarReflSkyPanorama != 0)
         {
@@ -8620,6 +9952,7 @@ namespace dx11z
         std::size_t from
     )
     {
+        FrameLog::Scope frame_section( m_FrameLog, kFrameCars );
         if (from >= m_GlassDraws.size())
         {
             m_GlassDraws.resize( std::min( from, m_GlassDraws.size() ) );
@@ -8728,6 +10061,7 @@ namespace dx11z
 
     bool Driver::CopyCarReflSource()
     {
+        FrameLog::Scope frame_section( m_FrameLog, kFrameCarRefl );
         if (!m_Frame)
             return false;
 
@@ -8781,10 +10115,10 @@ namespace dx11z
         if (!half)
         {
             if (desc.SampleDesc.Count > 1)
-                m_Context->ResolveSubresource( m_CarReflSource.Get(), 0, m_Frame.Get(), 0, desc.Format );
+                GpuContext()->ResolveSubresource( m_CarReflSource.Get(), 0, m_Frame.Get(), 0, desc.Format );
             else
-                m_Context->CopySubresourceRegion( m_CarReflSource.Get(), 0, 0, 0, 0, m_Frame.Get(), 0, nullptr );
-            m_Context->GenerateMips( m_CarReflSourceView.Get() );
+                GpuContext()->CopySubresourceRegion( m_CarReflSource.Get(), 0, 0, 0, 0, m_Frame.Get(), 0, nullptr );
+            GpuContext()->GenerateMips( m_CarReflSourceView.Get() );
             return true;
         }
 
@@ -8818,9 +10152,9 @@ namespace dx11z
             return false;
 
         if (desc.SampleDesc.Count > 1)
-            m_Context->ResolveSubresource( m_CarReflResolve.Get(), 0, m_Frame.Get(), 0, desc.Format );
+            GpuContext()->ResolveSubresource( m_CarReflResolve.Get(), 0, m_Frame.Get(), 0, desc.Format );
         else
-            m_Context->CopyResource( m_CarReflResolve.Get(), m_Frame.Get() );
+            GpuContext()->CopyResource( m_CarReflResolve.Get(), m_Frame.Get() );
 
         // Into level 0 of the copy: a fullscreen triangle, every 2 x 2 block of the frame one pixel (CAR_DOWN).
         auto & raster = m_ReflRasters[0x300];
@@ -8847,13 +10181,13 @@ namespace dx11z
         m_Context->PSSetShaderResources( 0, 1, &source );
         ID3D11SamplerState * sampler = m_PresentSampler.Get();
         m_Context->PSSetSamplers( 0, 1, &sampler );
-        m_Context->Draw( 3, 0 );
+        GpuContext()->Draw( 3, 0 );
         ID3D11ShaderResourceView * none = nullptr;
         m_Context->PSSetShaderResources( 0, 1, &none );
         // The frame target comes back with the next draw (ApplyPipeline binds target, viewport and shaders each time).
         ID3D11RenderTargetView * no_target = nullptr;
         m_Context->OMSetRenderTargets( 1, &no_target, nullptr );
-        m_Context->GenerateMips( m_CarReflSourceView.Get() );
+        GpuContext()->GenerateMips( m_CarReflSourceView.Get() );
         InvalidatePipeline();
         return true;
     }
@@ -8863,6 +10197,7 @@ namespace dx11z
         ID3D11ShaderResourceView * source
     )
     {
+        FrameLog::Scope frame_section( m_FrameLog, kFrameCarRefl );
         if (source == nullptr || !m_Frame || !m_BlurDownPs || !m_BlurUpPs || !m_ReflCompositeVs)
             return false;
 
@@ -8961,7 +10296,7 @@ namespace dx11z
             const D3D11_VIEWPORT view = { 0, 0, static_cast<float>(std::max( 1u, width >> level )), static_cast<float>(std::max( 1u, height >> level )), 0, 1 };
             m_Context->RSSetViewports( 1, &view );
             m_Context->PSSetShaderResources( 0, 1, &input );
-            m_Context->Draw( 3, 0 );
+            GpuContext()->Draw( 3, 0 );
         };
 
         // Down: level 0 from the full size frame, each further level from the one before.
@@ -8983,6 +10318,7 @@ namespace dx11z
 
     void Driver::CarReflBatch()
     {
+        FrameLog::Scope frame_section( m_FrameLog, kFrameCarRefl );
         const std::uint32_t mask = m_CarLodMask;
         const auto & render = m_D3D.m_Render;
 
@@ -9158,9 +10494,14 @@ namespace dx11z
             }
         }
 
+        // B42: the game's paint mask of this page (tinted texels, paint_mask.h). With it a matte part is split by it alone; the
+        // rules by cells and colours below (B28, B38, B42 MatteDarkDistance) stay for pages without a mask.
+        const paint_mask::Mask * const game_mask = m_ConfigCarReflPaintMask != 0 && m_CarPartMatte && texture != nullptr &&
+            texture->m_PaintMask ? texture->m_PaintMask.get() : nullptr;
+
         // Cloth tops and other parts from '[CarReflections] MatteParts', apart from the paint in them (split below).
         // B28: parts of '[CarReflections] MatteSolid' hold no paint, they stay matte all over.
-        const bool matte_solid = m_CarPartMatte && m_CarPart >= 0 &&
+        const bool matte_solid = game_mask == nullptr && m_CarPartMatte && m_CarPart >= 0 &&
             std::find( m_ConfigCarReflMatteSolid.begin(), m_ConfigCarReflMatteSolid.end(), m_CarPart >> 8 ) != m_ConfigCarReflMatteSolid.end();
         // B34: a body part may use a corner of the interior texture, that does not make the interior paint. A texture on which
         // one pure interior part has many triangles is the interior page, all matte parts on it stay matte. Measured on 40 paint
@@ -9180,7 +10521,7 @@ namespace dx11z
             }
         }
         const bool interior_page = m_CarPartMatte && m_CarReflInteriorPages.count( hash ) != 0;
-        const auto paint_cells = m_CarPartMatte && !matte_solid && !interior_page && m_CarReflBodyTextures.count( hash ) != 0 ? m_CarReflPaintCells.find( hash )
+        const auto paint_cells = game_mask == nullptr && m_CarPartMatte && !matte_solid && !interior_page && m_CarReflBodyTextures.count( hash ) != 0 ? m_CarReflPaintCells.find( hash )
             : m_CarReflPaintCells.end();
         const bool matte_paint = paint_cells != m_CarReflPaintCells.end();
         const auto log_matte = [&]( std::size_t kept )
@@ -9224,9 +10565,48 @@ namespace dx11z
         // 356 hardtop), the grey, black or scratched cloth stays matte. Needs readable colours (not BC compressed).
         // B38: a light paint (white, ivory, beige 356 A) is no clear colour, its whole rear deck stayed matte. Texels close to
         // the light main colour of the paint (largest colour group of the cells glossy parts cover) count as paint as well;
-        // black and grey cloth is far from it. Dark cars keep the old rule (their paint is too close to the cloth).
+        // black and grey cloth is far from it.
+        // B42 Franky: a black 356 Speedster (variant 2 of part 41 = open with painted rear lid, main colour 313131) had a matte
+        // lid, 0 of 9 triangles. On a dark car a triangle is paint when all four samples lie close to the dark main colour
+        // ('MatteDarkDistance', default 20, far tighter than 48 for light paint): the lid has the paint of the body, tinted
+        // and shaded the same. The cloth of 41 mostly comes on its own texture (cabrio.fsh, 6A3D8785, no glossy part covers
+        // it, so no main colour there: stays matte). Cloth painted on the paint page (356 B, B28) is black or dark grey;
+        // on a black car it may come within the distance, not measured (the log gives the distances).
         bool solid_split = false;
         const char * solid_outcome = nullptr;
+        // B42: a triangle is paint when at least 3 of its 4 samples (centre and halfway to each corner) lie on cells that are
+        // mostly tinted. Cloth, rubber, chrome and lamps on the same page are left as the game leaves them: matte.
+        if (game_mask != nullptr)
+        {
+            m_CarReflIndices.clear();
+            for (std::size_t i = 0; i + 2 < m_BatchIndices.size(); i += 3)
+            {
+                const auto c = corners( i );
+                if (c[0] >= count || c[1] >= count || c[2] >= count)
+                    continue;
+                const TlVertex & a = m_BatchVertices[c[0]];
+                const TlVertex & b = m_BatchVertices[c[1]];
+                const TlVertex & d = m_BatchVertices[c[2]];
+                const float u = (a.m_U0 + b.m_U0 + d.m_U0) / 3.0f;
+                const float v = (a.m_V0 + b.m_V0 + d.m_V0) / 3.0f;
+                int votes = game_mask->At( u, v ) >= 0.5f ? 1 : 0;
+                for (const TlVertex * corner : { &a, &b, &d })
+                    votes += game_mask->At( (u + corner->m_U0) * 0.5f, (v + corner->m_V0) * 0.5f ) >= 0.5f ? 1 : 0;
+                if (votes >= 3)
+                    m_CarReflIndices.insert( m_CarReflIndices.end(), { c[0], c[1], c[2] } );
+            }
+            const std::size_t kept = m_CarReflIndices.size() / 3;
+            const std::uint64_t key = 1ull << 62 | static_cast<std::uint64_t>(m_CarPart & 0xFFFFFF) << 32 | hash;
+            if (m_CarReflMatteSeen.insert( key ).second && m_CarReflSolidLines < 200)
+            {
+                ++m_CarReflSolidLines;
+                Log( "Car reflections: matte part %d/%d texture %08X %dx%d: %zu of %zu triangles paint by the game's paint mask (B42)",
+                    m_CarPart >> 8, m_CarPart & 0xFF, hash, texture->m_Width, texture->m_Height, kept, m_BatchIndices.size() / 3 );
+            }
+            solid_split = kept != 0;
+            if (!solid_split)
+                solid_outcome = "matte part, no paint in the game's paint mask (B42)";
+        }
         if (matte_solid && texture != nullptr)
         {
             const std::vector<std::uint32_t> & colours = CarReflCellColours( texture );
@@ -9282,7 +10662,19 @@ namespace dx11z
                 const int main_r = static_cast<int>(main_colour >> 16 & 0xFF), main_g = static_cast<int>(main_colour >> 8 & 0xFF),
                     main_b = static_cast<int>(main_colour & 0xFF);
                 const bool main_light = main_colour != 0xFFFFFFFFu && main_r * 2126 + main_g * 7152 + main_b * 722 >= 96 * 10000;
-                std::size_t by_colour = 0, by_light = 0;
+                const bool main_dark = main_colour != 0xFFFFFFFFu && !main_light;
+                const int dark_limit = main_dark ? m_ConfigCarReflMatteDark : 0;
+                std::size_t by_colour = 0, by_light = 0, by_dark = 0;
+                int dark_nearest = 1 << 30, dark_farthest = -1; // B42: per triangle the largest distance of its samples
+                const auto main_distance = [&]( float u, float v )
+                {
+                    const std::uint32_t c = colours[static_cast<std::size_t>(cell( v )) * 64 + static_cast<std::size_t>(cell( u ))];
+                    if (c == 0xFFFFFFFFu)
+                        return 1 << 30;
+                    const int r = static_cast<int>(c >> 16 & 0xFF) - main_r, g = static_cast<int>(c >> 8 & 0xFF) - main_g,
+                        b = static_cast<int>(c & 0xFF) - main_b;
+                    return static_cast<int>(std::sqrt( static_cast<double>(r * r + g * g + b * b) ) + 0.5);
+                };
                 // 0 = cloth, 1 = clearly coloured, 2 = close to the light main colour.
                 const auto paint_kind = [&]( float u, float v )
                 {
@@ -9316,6 +10708,19 @@ namespace dx11z
                     vote( paint_kind( u, v ) );
                     for (const TlVertex * corner : { &a, &b, &d })
                         vote( paint_kind( (u + corner->m_U0) * 0.5f, (v + corner->m_V0) * 0.5f ) );
+                    // B42: on a dark car the farthest of the four samples from the main colour.
+                    int dark_distance = 1 << 30;
+                    if (main_dark)
+                    {
+                        dark_distance = main_distance( u, v );
+                        for (const TlVertex * corner : { &a, &b, &d })
+                            dark_distance = std::max( dark_distance, main_distance( (u + corner->m_U0) * 0.5f, (v + corner->m_V0) * 0.5f ) );
+                        if (dark_distance < (1 << 30))
+                        {
+                            dark_nearest = std::min( dark_nearest, dark_distance );
+                            dark_farthest = std::max( dark_farthest, dark_distance );
+                        }
+                    }
                     if (votes >= 3)
                     {
                         m_CarReflIndices.insert( m_CarReflIndices.end(), { c[0], c[1], c[2] } );
@@ -9323,6 +10728,11 @@ namespace dx11z
                             ++by_light;
                         else
                             ++by_colour;
+                    }
+                    else if (dark_distance < dark_limit)
+                    {
+                        m_CarReflIndices.insert( m_CarReflIndices.end(), { c[0], c[1], c[2] } );
+                        ++by_dark;
                     }
                 }
                 const std::size_t kept = m_CarReflIndices.size() / 3;
@@ -9333,14 +10743,22 @@ namespace dx11z
                     char main_text[40] = "none";
                     if (main_colour != 0xFFFFFFFFu)
                         std::snprintf( main_text, sizeof( main_text ), "%06X %s", main_colour, main_light ? "light" : "dark" );
-                    Log( "Car reflections: matte solid part %d/%d texture %08X: %zu of %zu triangles reflected as paint "
-                        "(%zu coloured, %zu like the light paint; main colour %s) (B28/B38)",
-                        m_CarPart >> 8, m_CarPart & 0xFF, hash, kept, m_BatchIndices.size() / 3, by_colour, by_light, main_text );
+                    // B42: on a dark car the distances of the triangles to the main colour (largest of the four samples),
+                    // to set 'MatteDarkDistance' between the lid and the cloth.
+                    char dark_text[80] = "";
+                    if (main_dark && dark_farthest >= 0)
+                        std::snprintf( dark_text, sizeof( dark_text ), ", distances to it %d..%d, limit %d", dark_nearest,
+                            dark_farthest, dark_limit );
+                    Log( "Car reflections: matte solid part %d/%d texture %08X %dx%d: %zu of %zu triangles reflected as paint "
+                        "(%zu coloured, %zu like the light paint, %zu like the dark paint; main colour %s%s) (B28/B38/B42)",
+                        m_CarPart >> 8, m_CarPart & 0xFF, hash, texture->m_Width, texture->m_Height, kept, m_BatchIndices.size() / 3,
+                        by_colour, by_light, by_dark, main_text, dark_text );
                 }
                 solid_split = kept != 0;
                 if (!solid_split)
                     solid_outcome = main_light ? "matte solid part, no coloured or light paint triangles"
-                        : "matte solid part, no coloured triangles (main colour dark or unknown)";
+                        : main_dark ? "matte solid part, no coloured or dark paint triangles"
+                        : "matte solid part, no coloured triangles (main colour unknown)";
             }
         }
         if (m_CarPartMatte && !matte_paint && !solid_split)
@@ -9606,18 +11024,23 @@ namespace dx11z
             if (front_length > 1e-6 && front_length < 1e6)
                 for (int j = 0; j < 3; ++j)
                     front[j] = -model_view[8 + j] / front_length;
-            // Snow on the car (15.3b): which way this "up" points was never checked on screen. The camera is above the car
-            // in nearly every view (chase, bonnet, cockpit, most TV cameras), so the side of the camera votes for the sign.
-            if (up_length > 1e-6 && up_length < 1e6)
-            {
-                const double side = -(model_view[12] * up[0] + model_view[13] * up[1] + model_view[14] * up[2]);
-                if (std::abs( side ) > 0.2)
-                {
-                    m_CarUpVote += ((side > 0.0 ? 1.0f : -1.0f) - m_CarUpVote) * 0.01f;
-                    ++m_CarUpVotes[side > 0.0 ? 0 : 1];
-                }
-            }
         }
+        // B50: snow and the density of the drops follow the up of the world (read in BeginCarLodDraw), not the up of the part:
+        // a car on its side or roof gets snow from above too. Before, one smoothed vote of all cars (the side of the camera)
+        // chose the sign of the part's up; with heavy damage it turned (log 'sign -1') and the snow lay under every car.
+        // The sign of the part's up against the world up stays for the drops (they run to the part's -y on the side faces).
+        double snow_up[3] = { up[0], up[1], up[2] };
+        float up_sign = 1.0f;
+        if (m_CarWorldUpValid && m_CarWorldUpFlip == m_FlipCount)
+        {
+            const double along = up[0] * m_CarWorldUp[0] + up[1] * m_CarWorldUp[1] + up[2] * m_CarWorldUp[2];
+            up_sign = along < 0.0 ? -1.0f : 1.0f;
+            ++m_CarUpParts[along < 0.0 ? 1 : 0];
+            for (int j = 0; j < 3; ++j)
+                snow_up[j] = m_CarWorldUp[j];
+        }
+        else
+            ++m_CarUpParts[2];
         // Weather on the car (w3): view -> space of the part, the inverse of object x view (row vectors: view = object x R + t).
         // Drops and snow hash this position, the UV of the car textures are mirrored left and right.
         double object_of_view[9] = {};
@@ -9663,7 +11086,7 @@ namespace dx11z
             const double r[9] = { model_view[0], model_view[1], model_view[2], model_view[4], model_view[5], model_view[6],
                                   model_view[8], model_view[9], model_view[10] };
             const double det = r[0] * (r[4] * r[8] - r[5] * r[7]) - r[1] * (r[3] * r[8] - r[5] * r[6]) + r[2] * (r[3] * r[7] - r[4] * r[6]);
-            car_flow = CarFlowTrackFor( model_view, det < 0.0 );
+            car_flow = CarFlowTrackFor( model_view, det < 0.0, m_CarLodObject );
             ++m_CarFlowStats[car_flow >= 0 ? 0 : 1];
         }
 
@@ -10183,8 +11606,35 @@ namespace dx11z
         // Blended draws: below this alpha the pixel is glass, reflected only with '[CarReflections] Glass'.
         // B34: -2 marks a glass part, reflected as a whole with the glass settings (CarReflDrawPending).
         const float glass_ref = glass_part ? -2.0f : glass_page ? CAR_REFL_GLASS_PAGE : (blended && texture != nullptr ? 0.95f : -1.0f);
+        // Paket B2 (15.3r point 6): the glass parts of the cockpit pass (0x10) carry the beads seen from inside.
+        const bool inside_glass = m_ConfigCarDropCockpit != 0 && glass_part && (mask & 0xFF) == 0x10;
+        // Paket B2b: in the cockpit pass only the glass parts carry weather. Since A2 (B42 paint mask) the tinted interior
+        // (seats 45, dashboard 26, door trim 44 on the interior page) reflects as paint, the B34 rule 'interior page stays
+        // matte' no longer holds there, and the drop branch ran on it (log 2026-12-16, 15.3s).
+        // Paket B2c (log 2026-12-17): in the driver's view the steering wheel (46) comes in its own pass 0x40 right after
+        // the cockpit pass, as paint by the B42 mask, and the driver, arms and hands (9, 43, 56) in pass 0x80. So: no
+        // weather on anything but glass in the passes 0x10, 0x40 and 0x80, and never on the parts of the interior and its
+        // people, in any pass (driver 9, interior 24, headliner 25, dashboard 26, instruments 28-30, arms 43, door trim 44,
+        // seats 45, wheel 46, sun visors 49, hands 56, passenger 59).
+        const int dry_pass = static_cast<int>(mask & 0xFF);
+        const int dry_part = m_CarPart >= 0 ? m_CarPart >> 8 : -1;
+        const bool interior_part = dry_part == 9 || (dry_part >= 24 && dry_part <= 26) || (dry_part >= 28 && dry_part <= 30) ||
+            (dry_part >= 43 && dry_part <= 46) || dry_part == 49 || dry_part == 56 || dry_part == 59;
+        const bool cockpit_dry = !glass_part && (dry_pass == 0x10 || dry_pass == 0x40 || dry_pass == 0x80 || interior_part);
+        if (inside_glass && m_CarDropCockpitLogged < 8 && m_CarReflGlassLogged.insert( 0x40000000 | m_CarPart ).second)
+        {
+            ++m_CarDropCockpitLogged;
+            // To tell at the next test why only the rim of the windscreen showed beads (◐ alpha test of the game).
+            Log( "Car drops cockpit (B2): pass %02X glass part %d/%d texture %08X %dx%d, blend %u, alpha test %u ref %u (%s), "
+                "z write %u, cull %u, %zu triangles", mask, m_CarPart >> 8, m_CarPart & 0xFF, hash,
+                texture != nullptr ? texture->m_Width : 0, texture != nullptr ? texture->m_Height : 0, blended ? 1u : 0u,
+                render[rs::ALPHATESTENABLE] != 0 ? 1u : 0u, render[rs::ALPHAREF] & 0xFF,
+                texture != nullptr && texture->m_Translucent ? "translucent texture" : "opaque texture",
+                render[rs::ZWRITEENABLE] != 0 ? 1u : 0u, render[rs::CULLMODE], indices.size() / 3 );
+        }
         const float up_f[3] = { static_cast<float>(up[0]), static_cast<float>(up[1]), static_cast<float>(up[2]) };
         const float front_f[3] = { static_cast<float>(front[0]), static_cast<float>(front[1]), static_cast<float>(front[2]) };
+        const float snow_up_f[3] = { static_cast<float>(snow_up[0]), static_cast<float>(snow_up[1]), static_cast<float>(snow_up[2]) };
         m_CarReflOutcome = glass_part ? "reflected as glass" : "reflected";
         m_CarReflGlassRefLast = glass_ref;
         // B36: at the probe, what the shader gets: normal, up of the car, the reflected direction, how much of it points up
@@ -10258,7 +11708,9 @@ namespace dx11z
             CarReflPending & p = m_CarReflPending[k];
             if (p.m_View == view && p.m_Sampler == sampler && p.m_Cull == cull && p.m_Fog == fog && p.m_AlphaRef == alpha_ref &&
                 p.m_GlassRef == glass_ref && std::memcmp( p.m_Up, up_f, sizeof( up_f ) ) == 0 && p.m_CarFlow == car_flow &&
-                std::memcmp( p.m_Front, front_f, sizeof( front_f ) ) == 0)
+                std::memcmp( p.m_Front, front_f, sizeof( front_f ) ) == 0 && p.m_UpSign == up_sign && p.m_Inside == inside_glass &&
+                p.m_CockpitDry == cockpit_dry &&
+                std::memcmp( p.m_SnowUp, snow_up_f, sizeof( snow_up_f ) ) == 0)
                 pending = &p;
         }
         if (pending == nullptr)
@@ -10274,7 +11726,11 @@ namespace dx11z
             pending->m_GlassRef = glass_ref;
             std::memcpy( pending->m_Up, up_f, sizeof( up_f ) );
             std::memcpy( pending->m_Front, front_f, sizeof( front_f ) );
+            std::memcpy( pending->m_SnowUp, snow_up_f, sizeof( snow_up_f ) );
+            pending->m_UpSign = up_sign;
             pending->m_CarFlow = car_flow;
+            pending->m_Inside = inside_glass;
+            pending->m_CockpitDry = cockpit_dry;
             pending->m_Vertices.clear();
             pending->m_Indices.clear();
         }
@@ -10299,6 +11755,7 @@ namespace dx11z
 
     void Driver::CarReflDrawPending()
     {
+        FrameLog::Scope frame_section( m_FrameLog, kFrameCarRefl );
         if (m_CarReflPendingCount == 0)
             return;
         for (std::size_t k = 0; k < m_CarReflPendingCount; ++k)
@@ -10450,6 +11907,7 @@ namespace dx11z
 
     void Driver::CarSkyBuildPanorama()
     {
+        FrameLog::Scope frame_section( m_FrameLog, kFrameCarRefl );
         if (*reinterpret_cast<const std::int32_t *>(0x0065B928) != 0 || !m_CarSkyBandView || !m_CarSkyPanoVs || !m_CarSkyPanoPs || !m_CarSkyPanoLayout)
             return;
 
@@ -10595,7 +12053,7 @@ namespace dx11z
         float clear[4];
         ColorToFloat4( zenith, clear );
         clear[3] = 1.0f;
-        m_Context->ClearRenderTargetView( target, clear );
+        GpuContext()->ClearRenderTargetView( target, clear );
         const D3D11_VIEWPORT viewport = { 0.0f, 0.0f, 512.0f, 256.0f, 0.0f, 1.0f };
         m_Context->RSSetViewports( 1, &viewport );
         m_Context->RSSetState( m_CarSkyPanoRaster.Get() );
@@ -10614,11 +12072,11 @@ namespace dx11z
         ID3D11SamplerState * band_sampler = m_PresentSampler.Get();
         m_Context->PSSetShaderResources( 0, 1, &band );
         m_Context->PSSetSamplers( 0, 1, &band_sampler );
-        m_Context->Draw( static_cast<UINT>(vertices.size()), 0 );
+        GpuContext()->Draw( static_cast<UINT>(vertices.size()), 0 );
         m_Context->PSSetShaderResources( 0, 1, none );
         ID3D11RenderTargetView * no_target = nullptr;
         m_Context->OMSetRenderTargets( 1, &no_target, nullptr );
-        m_Context->GenerateMips( m_CarSkyPanoView.Get() );
+        GpuContext()->GenerateMips( m_CarSkyPanoView.Get() );
 
         m_CarSkyBuiltHorizon = m_CarSkyHorizon;
         m_CarSkyBuiltHash = m_CarSkyBandHash;
@@ -10678,7 +12136,7 @@ namespace dx11z
         // Layout of 'CarReflectConstants' in shaders::CAR_REFLECT.
         if (SUCCEEDED( m_Context->Map( m_CarReflConstants.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped ) ))
         {
-            float constants[120] = {};
+            float constants[128] = {};
             // B36: view -> world for the sky by direction (x right + y up - z forward).
             if (sky_panorama)
             {
@@ -10753,7 +12211,10 @@ namespace dx11z
                 constants[69] = m_WeatherFx[11] > 0.0f ? m_WeatherFx[11] : 0.94f;
                 constants[70] = m_WeatherFx[12] > 0.0f ? m_WeatherFx[12] : 0.96f;
                 constants[71] = m_WeatherFx[13] > 0.0f ? m_WeatherFx[13] : 1.0f;
-                constants[72] = m_CarUpVote >= 0.0f ? 1.0f : -1.0f; // sign of "up" for the snow
+                constants[72] = pending.m_UpSign; // B50: sign of the part's up against the world up (drops run down)
+                // B50: up of the world in view space (g_SnowUp) for snow and drop density.
+                for (int j = 0; j < 3; ++j)
+                    constants[120 + j] = pending.m_SnowUp[j];
                 constants[73] = m_CarWeather[3] > 2.5f ? m_CarWeather[3] : 0.0f; // '[Weather] SnowDebug' 3 up-ness, 4 drops
                 constants[74] = m_ConfigCarDropShine;
                 constants[75] = m_ConfigCarSnowSoft;
@@ -10762,9 +12223,19 @@ namespace dx11z
                 for (int j = 0; j < 3; ++j)
                     constants[108 + j] = pending.m_Front[j];
                 constants[111] = m_ConfigCarSnowFront;
-                constants[112] = m_ConfigCarDropMinPixels; // 15.3k: least radius of a drop in pixels
-                constants[116] = m_ConfigCarDropFar; // 15.3m: faded drops roughen the mirror
+                // Paket B (15.3q): g_CarDrop.x 2 = glass part (+ 1 = beads on glass refract, V5); was 'CarDropMinPixels'.
+                constants[112] = (glass_part ? 2.0f : 0.0f) + (m_ConfigCarDropGlass ? 1.0f : 0.0f);
+                // Paket B2: + 4 = glass seen from inside the car (cockpit), only with drops (else the alpha test stays).
+                if (pending.m_Inside && m_CarWeather[1] > 0.0f)
+                    constants[112] += 4.0f;
+                constants[124] = m_ConfigCarDropPaintShine;
+                constants[125] = m_ConfigCarDropContrast;
+                constants[126] = m_ConfigCarDropSpecks;
+                constants[127] = m_ConfigCarDropRandom;
+                constants[116] = m_ConfigCarDropFar; // V2: beads too small to draw darken and soften the mirror
                 constants[117] = m_ConfigCarDropGlints; // 15.3m: glints of faded drops
+                constants[118] = m_ConfigCarDropFilm; // V4: water film
+                constants[119] = m_ConfigCarDropEdge; // V1: dark rim of a bead
                 // w5: flow of the drops of this car: crept distance (space of the part), speed, direction of travel in the
                 // space of the part and in view space.
                 if (pending.m_CarFlow >= 0 && pending.m_CarFlow < static_cast<int>(std::size( m_CarFlowTracks )))
@@ -10791,6 +12262,12 @@ namespace dx11z
             // B42: no snow on glass (glass parts here, glass texels of a body part in the shader).
             if (glass_part)
                 constants[64] = 0.0f;
+            // Paket B2b: the cockpit pass keeps its weather to the glass parts (no drops, film, wet gloss, snow inside).
+            if (pending.m_CockpitDry)
+            {
+                constants[64] = 0.0f;
+                constants[66] = 0.0f;
+            }
             // B34: glass parts: glass look, no clip by alpha, no clearcoat, Fresnel exponent 3; highlights as on the paint
             // (bright sky on the glass).
             if (glass_part)
@@ -10869,7 +12346,7 @@ namespace dx11z
         m_Context->OMSetBlendState( m_CarReflBlend.Get(), factor, 0xFFFFFFFF );
         m_Context->OMSetDepthStencilState( m_CarReflDepth.Get(), 0 );
         m_Context->RSSetState( raster.Get() );
-        m_Context->DrawIndexed( static_cast<UINT>(index_count), first_index, static_cast<INT>(base_vertex) );
+        GpuContext()->DrawIndexed( static_cast<UINT>(index_count), first_index, static_cast<INT>(base_vertex) );
         ++m_CarReflPendingDraws;
     }
 
@@ -10897,7 +12374,7 @@ namespace dx11z
         ComPtr<ID3D11Texture2D> staging;
         if (FAILED( m_Device->CreateTexture2D( &desc, nullptr, staging.Put() ) ))
             return colours;
-        m_Context->CopySubresourceRegion( staging.Get(), 0, 0, 0, 0, texture->m_Texture.Get(), 0, nullptr );
+        GpuContext()->CopySubresourceRegion( staging.Get(), 0, 0, 0, 0, texture->m_Texture.Get(), 0, nullptr );
         D3D11_MAPPED_SUBRESOURCE mapped = {};
         if (FAILED( m_Context->Map( staging.Get(), 0, D3D11_MAP_READ, 0, &mapped ) ))
             return colours;
@@ -11316,6 +12793,7 @@ namespace dx11z
     // The other racers with their light on (PLAN.md 9.11), once per frame.
     void Driver::CollectCarLights()
     {
+        FrameLog::Scope frame_section( m_FrameLog, kFrameLights, false );
         if (m_CarLightsFlip == m_FlipCount)
             return;
 
@@ -11405,6 +12883,18 @@ namespace dx11z
         // '[Lights] CarLightRadius' (B33): was 100, cars further out never lit the road.
         const float reach2 = m_ConfigCarLightRadius * m_ConfigCarLightRadius;
         const std::size_t limit = static_cast<std::size_t>(std::clamp( m_ConfigMaxCarLights, 1, MAX_CAR_LIGHTS ));
+        // '[Lights] CarLightFadeStart' (9.11e, doc/LICHT.md 8.4c): full light up to the fade start, then smoothstep down to 0 at
+        // CarLightRadius, so a car coming closer does not switch its light on in one frame. Fade start at or beyond the radius:
+        // hard cut as before.
+        const float fade_start = m_ConfigCarLightFadeStart;
+        const float fade_width = m_ConfigCarLightRadius - fade_start;
+        const auto distance_fade = [fade_start, fade_width]( float distance2 )
+        {
+            if (fade_width <= 0.0f)
+                return 1.0f;
+            const float t = std::clamp( (std::sqrt( distance2 ) - fade_start) / fade_width, 0.0f, 1.0f );
+            return 1.0f - t * t * (3.0f - 2.0f * t);
+        };
 
         // Opponents and police first, then the traffic cars (flag 0x10 at car + 0x52C, doc/VERKEHR.md 1), each group nearest
         // to the camera first and only within reach, as many as the limit allows: traffic never pushes out an opponent.
@@ -11429,7 +12919,8 @@ namespace dx11z
             SafeCopy( reinterpret_cast<const void *>(car + 0x330), position, sizeof( position ) );
             const float dx = position[0] - eye[0], dy = position[1] - eye[1], dz = position[2] - eye[2];
             const float distance2 = dx * dx + dy * dy + dz * dz;
-            if (distance2 > reach2)
+            // Fully faded lights (below one step of 8 bits) take no slot of the limit.
+            if (distance2 > reach2 || distance_fade( distance2 ) < 1.0f / 255.0f)
                 continue;
             (traffic ? traffic_order : opponent_order).emplace_back( distance2, i );
         }
@@ -11461,7 +12952,7 @@ namespace dx11z
                 }
                 float tint[3] = { 1.0f, 1.0f, 1.0f };
                 LfspTintForCar( car, tint );
-                const float strength = traffic ? m_ConfigTrafficGlow : m_ConfigOpponentsStrength;
+                const float strength = (traffic ? m_ConfigTrafficGlow : m_ConfigOpponentsStrength) * distance_fade( entry.first );
                 for (std::size_t c = 0; c < 3; ++c)
                     light.m_Colour[c] = base[c] * tint[c] * strength;
                 light.m_Colour[3] = 1.0f;
@@ -11704,12 +13195,29 @@ namespace dx11z
 
 
     void Driver::OnTrackChunk(
-        bool begin
+        bool begin,
+        int surface
     )
     {
-        // Snow white goes on the draws inside the chunk draw: batches must not reach across its edges.
-        if (m_ConfigSnowWhite && m_WeatherFxOn && m_WeatherFx[7] > 0.0f)
+        // Wet surfaces (16.2a): class of the chunk from its surface (REFLEXION-WETTER.md §6, 16.0b): road 1, 4, 7, 10, 11, 12;
+        // rough 2, 3, 5, 9, 13, 15; other track 0, 6, 8, 14; not readable none.
+        int next_class = 0;
+        if (begin && m_ConfigWetHook)
+        {
+            m_TrackSurface = surface;
+            ++m_WetChunks[surface >= 0 && surface < 16 ? surface : 16];
+            constexpr std::uint16_t road = (1u << 1) | (1u << 4) | (1u << 7) | (1u << 10) | (1u << 11) | (1u << 12);
+            constexpr std::uint16_t rough = (1u << 2) | (1u << 3) | (1u << 5) | (1u << 9) | (1u << 13) | (1u << 15);
+            if (surface >= 0 && surface < 16)
+                next_class = (road >> surface) & 1 ? 1 : (rough >> surface) & 1 ? 2 : 3;
+        }
+        // Snow white goes on the draws inside the chunk draw: batches must not reach across its edges. The same for the
+        // wet surfaces, when the class changes.
+        if ((m_ConfigSnowWhite && m_WeatherFxOn && m_WeatherFx[7] > 0.0f) || (m_WetFrameOn && next_class != m_TrackClass))
             Flush();
+        m_TrackClass = next_class;
+        if (!begin)
+            m_TrackSurface = -1;
         m_TrackDrawDepth = std::max( m_TrackDrawDepth + (begin ? 1 : -1), 0 );
         if (m_ConfigHeadlightsDay > 0)
             OnDayTrackDraw( begin );
@@ -11740,6 +13248,10 @@ namespace dx11z
             if (car_export.Get( car_fn ))
                 Log( "Weather fx (dx11z weather w11): LFSP export LfspWeatherCar %s", car_fn != nullptr ? "found" : "not available" );
             m_CarWeatherOn = car_fn != nullptr && car_fn( m_CarWeather ) != 0;
+            // Paket B2: the time of the drops (LFSP, wraps every hour) going back makes every bead jump once.
+            if (m_CarWeatherOn && m_CarDropTimeLast >= 0.0f && m_CarWeather[2] < m_CarDropTimeLast - 1e-3f)
+                ++m_CarDropTimeBack;
+            m_CarDropTimeLast = m_CarWeatherOn ? m_CarWeather[2] : -1.0f;
             m_CarWeatherLight = m_CarWeatherLightNext * (NightNative() ? 0.35f : 1.0f);
             m_CarWeatherLightNext = 1.0f;
         }
@@ -11750,6 +13262,14 @@ namespace dx11z
             if (state_export.Get( state_fn ))
                 Log( "Wet (dx11z wet w1): LFSP export LfspWeatherState %s", state_fn != nullptr ? "found" : "not available" );
             m_WeatherStateOn = state_fn != nullptr && state_fn( m_WeatherState ) != 0;
+            // 16.2a: wet amount of the surfaces for this frame, smoothstep( 0, 0.4, wetness ), the roof over the camera keeps dry.
+            m_WetAmount = 0.0f;
+            if (m_WeatherStateOn && m_ConfigWetHook)
+            {
+                const float t = std::clamp( m_WeatherState[2] / 0.4f, 0.0f, 1.0f );
+                m_WetAmount = t * t * (3.0f - 2.0f * t) * (1.0f - std::clamp( m_WeatherState[4], 0.0f, 1.0f ) * m_ConfigWetRoofDry);
+            }
+            m_WetFrameOn = m_ConfigWetHook && (m_WetAmount > 1e-3f || m_ConfigWetDebug > 0);
             const ULONGLONG now = ::GetTickCount64();
             if (m_WeatherStateOn && now >= m_WeatherStateNextReport)
             {
@@ -11757,6 +13277,27 @@ namespace dx11z
                 Log( "Wet: rain %.2f, snow %.2f, wetness %.3f, snow cover %.3f, roof %.2f, wind %.2f, time %.1f s",
                     m_WeatherState[0], m_WeatherState[1], m_WeatherState[2], m_WeatherState[3], m_WeatherState[4], m_WeatherState[5],
                     m_WeatherState[7] );
+                if (m_ConfigWetHook)
+                {
+                    std::string line;
+                    for (int i = 0; i < 17; ++i)
+                    {
+                        if (m_WetChunks[i] == 0)
+                            continue;
+                        char item[40] = {};
+                        if (i < 16)
+                            std::snprintf( item, sizeof( item ), " %d:%llu", i, static_cast<unsigned long long>(m_WetChunks[i]) );
+                        else
+                            std::snprintf( item, sizeof( item ), " unread:%llu", static_cast<unsigned long long>(m_WetChunks[i]) );
+                        line += item;
+                    }
+                    Log( "Wet surfaces (16.2a): amount %.3f, darken road %.2f rough %.2f; wet draws road %llu, rough %llu, other track %llu; "
+                        "chunks per surface:%s", m_WetAmount, 1.0f - m_WetAmount * (1.0f - m_ConfigWetDarken),
+                        1.0f - m_WetAmount * (1.0f - m_ConfigWetDarkenRough), static_cast<unsigned long long>(m_WetDraws[0]),
+                        static_cast<unsigned long long>(m_WetDraws[1]), static_cast<unsigned long long>(m_WetDraws[2]), line.c_str() );
+                    std::fill( std::begin( m_WetChunks ), std::end( m_WetChunks ), 0ull );
+                    std::fill( std::begin( m_WetDraws ), std::end( m_WetDraws ), 0ull );
+                }
             }
         }
         m_WeatherGrade = false;
@@ -11775,23 +13316,28 @@ namespace dx11z
                 Log( "Weather fx: mode %.0f, world %.2f %.2f %.2f, sky %.2f %.2f %.2f, fog x%.2f, lightning %.2f, snow %.2f "
                     "(desaturate %.2f, slope %.2f); snow draws %llu (with slope matrix %llu), left out: outside track draw %llu, car/water %llu; "
                     "cars: snow %.2f (light %.2f), drops %.2f, reflection draws with snow %llu, with drops only %llu; "
-                    "car up: camera on its side %llu, on the other %llu, sign %+.0f; car parts mirrored %llu of %llu; "
-                    "drops flow: parts with a car track %llu, without %llu, fastest car %.0f km/h",
+                    "car up (B50, snow from the world up): parts upright %llu, upside down %llu, world up unknown %llu; "
+                    "car parts mirrored %llu of %llu; "
+                    "drops flow: parts with a car track %llu, without %llu, fastest car %.0f km/h; "
+                    "drop jumps (B2): tracks begun %llu, taken over %llu, position jumps %llu, time back %llu",
                     m_WeatherFx[15], m_WeatherFx[0], m_WeatherFx[1], m_WeatherFx[2], m_WeatherFx[3], m_WeatherFx[4], m_WeatherFx[5],
                     m_WeatherFx[6], m_WeatherFx[14], m_WeatherFx[7], m_WeatherFx[8], m_WeatherFx[9],
                     static_cast<unsigned long long>(m_WeatherStats[0]), static_cast<unsigned long long>(m_WeatherStats[3]),
                     static_cast<unsigned long long>(m_WeatherStats[1]), static_cast<unsigned long long>(m_WeatherStats[2]),
                     m_CarWeather[0], m_CarWeatherLight, m_CarWeather[1], static_cast<unsigned long long>(m_WeatherStats[4]),
-                    static_cast<unsigned long long>(m_WeatherStats[5]), static_cast<unsigned long long>(m_CarUpVotes[0]),
-                    static_cast<unsigned long long>(m_CarUpVotes[1]), m_CarUpVote >= 0.0f ? 1.0 : -1.0,
+                    static_cast<unsigned long long>(m_WeatherStats[5]), static_cast<unsigned long long>(m_CarUpParts[0]),
+                    static_cast<unsigned long long>(m_CarUpParts[1]), static_cast<unsigned long long>(m_CarUpParts[2]),
                     static_cast<unsigned long long>(m_CarMirrorParts[1]),
                     static_cast<unsigned long long>(m_CarMirrorParts[0] + m_CarMirrorParts[1]),
                     static_cast<unsigned long long>(m_CarFlowStats[0]), static_cast<unsigned long long>(m_CarFlowStats[1]),
-                    m_CarFlowMaxSpeed * 3.6 );
+                    m_CarFlowMaxSpeed * 3.6, static_cast<unsigned long long>(m_CarFlowNew),
+                    static_cast<unsigned long long>(m_CarFlowTaken), static_cast<unsigned long long>(m_CarFlowJumps),
+                    static_cast<unsigned long long>(m_CarDropTimeBack) );
+                m_CarFlowNew = m_CarFlowTaken = m_CarFlowJumps = m_CarDropTimeBack = 0;
                 m_CarFlowStats[0] = m_CarFlowStats[1] = 0;
                 m_CarFlowMaxSpeed = 0.0f;
                 std::fill( std::begin( m_WeatherStats ), std::end( m_WeatherStats ), 0ull );
-                m_CarUpVotes[0] = m_CarUpVotes[1] = 0;
+                m_CarUpParts[0] = m_CarUpParts[1] = m_CarUpParts[2] = 0;
                 m_CarMirrorParts[0] = m_CarMirrorParts[1] = 0;
             }
         }
@@ -11803,8 +13349,12 @@ namespace dx11z
     // x right + y up - z forward), the car = the track nearest to it (4 m). Updated once per frame per car, the speed only
     // when the game step (Sim_gStepCount 0x606AC4, 64 Hz) moved on. The drops creep back with the air from about 30 km/h on
     // ('[Weather] CarDropFlow' m/s per m/s above 8 m/s, w6: 0.005 = 0.15 m/s at 140 km/h; w5 had 0.03, drops then ran
-    // back nearly with the speed of the car); the phase wraps at 578 cells, where the hash of the shader repeats.
-    int Driver::CarFlowTrackFor( const float model_view[16], bool mirrored )
+    // back nearly with the speed of the car); Paket B2: the hash of the shader no longer repeats, the phase wraps at 1 km.
+    // Paket B2: a track belongs to the R3DCarLOD that drew with it (one per car and level of detail). Before, the nearest
+    // track within 4 m was taken; two cars side by side could take each other's track from frame to frame and their beads
+    // jumped between two places (? candidate for the 'zittern' of 15.3r point 5). Another level of detail of the same car
+    // takes its track over (nearest within 4 m that no other R3DCarLOD used in this frame).
+    int Driver::CarFlowTrackFor( const float model_view[16], bool mirrored, const void * object )
     {
         std::uintptr_t context = 0;
         std::uintptr_t view = 0;
@@ -11832,6 +13382,8 @@ namespace dx11z
 
         int best = -1;
         float best_distance = 16.0f; // 4 m squared
+        int own = -1;
+        float own_distance = 16.0f;
         int oldest = 0;
         std::uint32_t oldest_age = 0;
         for (int k = 0; k < static_cast<int>(std::size( m_CarFlowTracks )); ++k)
@@ -11848,12 +13400,20 @@ namespace dx11z
             float distance = 0.0f;
             for (int j = 0; j < 3; ++j)
                 distance += (track.m_Position[j] - origin[j]) * (track.m_Position[j] - origin[j]);
-            if (distance < best_distance)
+            if (track.m_Object == object && distance < own_distance)
+            {
+                own_distance = distance;
+                own = k;
+            }
+            // Not a track another R3DCarLOD already moved in this frame (that is another car).
+            if (distance < best_distance && !(track.m_Flip == m_FlipCount && track.m_Object != object))
             {
                 best_distance = distance;
                 best = k;
             }
         }
+        if (own >= 0)
+            best = own;
         if (best < 0)
         {
             CarFlowTrack & track = m_CarFlowTracks[oldest];
@@ -11862,9 +13422,16 @@ namespace dx11z
             track.m_Step = step;
             track.m_Flip = m_FlipCount;
             track.m_Used = true;
+            track.m_Object = object;
+            ++m_CarFlowNew;
             return oldest;
         }
         CarFlowTrack & track = m_CarFlowTracks[best];
+        if (track.m_Object != object)
+        {
+            track.m_Object = object;
+            ++m_CarFlowTaken;
+        }
         if (track.m_Flip == m_FlipCount)
             return best;
         track.m_Flip = m_FlipCount;
@@ -11882,7 +13449,10 @@ namespace dx11z
         std::memcpy( track.m_Position, origin, sizeof( origin ) );
         track.m_Step = step;
         if (steps > 64 || speed2 > 120.0f * 120.0f)
+        {
+            ++m_CarFlowJumps;
             return best; // pause, replay jump, reset to the track: keep the old speed
+        }
         const float blend = std::min( 1.0f, dt * 4.0f );
         for (int j = 0; j < 3; ++j)
             track.m_Velocity[j] += (velocity[j] - track.m_Velocity[j]) * blend;
@@ -11905,9 +13475,9 @@ namespace dx11z
         }
         if (mirrored)
             direction[0] = -direction[0];
-        // Wrapped by whole periods of the hash (289 cells) of every grid the shader uses: large drops (x 2) and the coarser
-        // levels of the least size on the screen (15.3k, up to x 16).
-        const float period = 578.0f * 16.0f / std::max( m_ConfigCarDropCells, 4.0f );
+        // Paket B2: the integer hash of the shader has no period (the turned grid of the large beads never had one): wrapped
+        // at 1 km of creep (hours of driving), where float keeps 0.06 mm.
+        const float period = 1000.0f;
         const float creep = m_ConfigCarDropFlow * std::max( speed - 8.0f, 0.0f );
         for (int j = 0; j < 3; ++j)
         {
@@ -12082,7 +13652,9 @@ namespace dx11z
     {
         // The queue end also serves the ambient occlusion ('[AmbientOcclusion]'), with or without water reflections, and the lamp
         // glow measurement (B41a).
-        if (!(m_ConfigReflections || m_ConfigAo || m_ConfigLampGlowMeasure) || !m_MirrorVs || !m_ReflCompositePs)
+        // And the cloud layers (16.8), drawn at the start of a view's first queue run.
+        const bool queue_users = m_ConfigReflections || m_ConfigAo || m_ConfigLampGlowMeasure;
+        if (!(queue_users || m_ConfigClouds > 0) || !m_MirrorVs || !m_ReflCompositePs)
             return;
 
         const int list = std::max( QueryQueueList(), 0 );
@@ -12109,7 +13681,8 @@ namespace dx11z
                 m_ReflSkyRun = m_ConfigReflectionSky != 0;
             }
             m_ReflShoreDraws = 0;
-            PrepareReflWeight();
+            if (queue_users)
+                PrepareReflWeight();
             m_ReflClip = ScaledClip();
             m_ReflCameraValid = ReadCamera( m_ReflClipOfView.data(), m_ReflViewOfClip.data(), m_ReflViewport.data() );
             // World camera for the waves (9.14b). At the end of the run the rain may have set the view to the origin.
@@ -12132,6 +13705,9 @@ namespace dx11z
                     SafeCopy( reinterpret_cast<const void *>(view + 0x18), &near_plane, 4 ) && near_plane > 0.01f && near_plane < 10.0f)
                     m_ReflNear = near_plane;
             }
+            // After the sky, before the world of this view (16.8).
+            if (m_ConfigClouds > 0)
+                DrawClouds( m_ReflViewIsMain );
         }
 
         if (previous > 0 && list == 0)
@@ -12198,7 +13774,7 @@ namespace dx11z
         }
 
         const float one[4] = { 1.0f, 1.0f, 1.0f, 1.0f };
-        m_Context->ClearRenderTargetView( m_ReflWeightRtv.Get(), one );
+        GpuContext()->ClearRenderTargetView( m_ReflWeightRtv.Get(), one );
     }
 
 
@@ -12224,6 +13800,7 @@ namespace dx11z
 
     void Driver::SkyEdgeFill()
     {
+        FrameLog::Scope frame_section( m_FrameLog, kFrameSky );
         if (!m_Frame || !m_FrameView || !m_ReflCompositeVs || !m_SkyEdgeColumnPs || !m_SkyEdgeSmoothPs || !m_SkyEdgeFillPs || m_RenderWidth <= 0 ||
             m_RenderHeight <= 0)
             return;
@@ -12340,9 +13917,9 @@ namespace dx11z
         m_Context->PSSetShaderResources( 0, 2, none );
 
         if (desc.SampleDesc.Count > 1)
-            m_Context->ResolveSubresource( m_SkyEdgeCopy.Get(), 0, m_Frame.Get(), 0, desc.Format );
+            GpuContext()->ResolveSubresource( m_SkyEdgeCopy.Get(), 0, m_Frame.Get(), 0, desc.Format );
         else
-            m_Context->CopyResource( m_SkyEdgeCopy.Get(), m_Frame.Get() );
+            GpuContext()->CopyResource( m_SkyEdgeCopy.Get(), m_Frame.Get() );
 
         m_Context->OMSetBlendState( nullptr, nullptr, 0xFFFFFFFF );
         m_Context->OMSetDepthStencilState( nullptr, 0 );
@@ -12361,7 +13938,7 @@ namespace dx11z
         ID3D11ShaderResourceView * frame_view = m_SkyEdgeCopyView.Get();
         m_Context->PSSetShaderResources( 0, 1, &frame_view );
         m_Context->PSSetShader( m_SkyEdgeColumnPs.Get(), nullptr, 0 );
-        m_Context->Draw( 3, 0 );
+        GpuContext()->Draw( 3, 0 );
 
         // Pass 1b: edge colours averaged over the columns around, so neighbouring columns differ by almost nothing.
         ID3D11RenderTargetView * smooth_target = m_SkyEdgeSmoothRtv.Get();
@@ -12369,7 +13946,7 @@ namespace dx11z
         ID3D11ShaderResourceView * table_views[2] = { nullptr, m_SkyEdgeTableView.Get() };
         m_Context->PSSetShaderResources( 0, 2, table_views );
         m_Context->PSSetShader( m_SkyEdgeSmoothPs.Get(), nullptr, 0 );
-        m_Context->Draw( 3, 0 );
+        GpuContext()->Draw( 3, 0 );
         m_Context->PSSetShaderResources( 0, 2, none );
 
         // Pass 2: the clear colour left in a pixel becomes the colour of the sky edge of its column. Depth stays as cleared.
@@ -12380,7 +13957,7 @@ namespace dx11z
         ID3D11ShaderResourceView * views[2] = { m_SkyEdgeCopyView.Get(), m_SkyEdgeSmoothView.Get() };
         m_Context->PSSetShaderResources( 0, 2, views );
         m_Context->PSSetShader( m_SkyEdgeFillPs.Get(), nullptr, 0 );
-        m_Context->Draw( 3, 0 );
+        GpuContext()->Draw( 3, 0 );
 
         m_Context->PSSetShaderResources( 0, 2, none );
         InvalidatePipeline();
@@ -12389,6 +13966,7 @@ namespace dx11z
 
     bool Driver::PrepareSkyImage()
     {
+        FrameLog::Scope frame_section( m_FrameLog, kFrameSky );
         if (m_RenderWidth <= 0 || m_RenderHeight <= 0)
             return false;
 
@@ -12437,6 +14015,7 @@ namespace dx11z
     // resolved copy, CopyFrame). The game's next draw sets its own state again (ApplyPipeline).
     void Driver::DrawAmbientOcclusion()
     {
+        FrameLog::Scope frame_section( m_FrameLog, kFrameAo );
         if (!m_AoPs || !m_AoFilterPs || !m_AoApplyPs || !m_AoConstants || !m_ReflCompositeVs || !m_ReflCameraValid || !m_FrameView ||
             m_RenderWidth <= 0 || m_RenderHeight <= 0)
             return;
@@ -12484,9 +14063,9 @@ namespace dx11z
                 return;
             }
             const float open[4] = { 1.0f, 0.0f, 0.0f, 0.0f };
-            m_Context->ClearRenderTargetView( m_AoRawRtv.Get(), open );
-            m_Context->ClearRenderTargetView( m_AoTempRtv.Get(), open );
-            m_Context->ClearRenderTargetView( m_AoHistoryRtv.Get(), open );
+            GpuContext()->ClearRenderTargetView( m_AoRawRtv.Get(), open );
+            GpuContext()->ClearRenderTargetView( m_AoTempRtv.Get(), open );
+            GpuContext()->ClearRenderTargetView( m_AoHistoryRtv.Get(), open );
         }
 
         // Pyramid of the linear depth ('DepthMips'): half ... 1/16 of the render size.
@@ -12741,7 +14320,7 @@ namespace dx11z
                     m_Context->PSSetShaderResources( 5, 1, &source );
                     m_Context->PSSetShader( m_AoDepthMipPs.Get(), nullptr, 0 );
                 }
-                m_Context->Draw( 3, 0 );
+                GpuContext()->Draw( 3, 0 );
                 m_Context->OMSetRenderTargets( 0, nullptr, nullptr );
                 m_Context->PSSetShaderResources( 0, 6, none );
             }
@@ -12763,7 +14342,7 @@ namespace dx11z
             m_Context->PSSetShaderResources( 0, 4, views );
         }
         m_Context->PSSetShader( m_AoPs.Get(), nullptr, 0 );
-        m_Context->Draw( 3, 0 );
+        GpuContext()->Draw( 3, 0 );
         m_Context->OMSetRenderTargets( 0, nullptr, nullptr );
         m_Context->PSSetShaderResources( 0, 6, none );
         // 'HalfRes': back to full size into the raw target, by depth (UpsamplePS); the filters read it as before.
@@ -12775,7 +14354,7 @@ namespace dx11z
             ID3D11ShaderResourceView * views[2] = { depth, m_AoHalfSrv.Get() };
             m_Context->PSSetShaderResources( 0, 2, views );
             m_Context->PSSetShader( m_AoUpsamplePs.Get(), nullptr, 0 );
-            m_Context->Draw( 3, 0 );
+            GpuContext()->Draw( 3, 0 );
             m_Context->OMSetRenderTargets( 0, nullptr, nullptr );
             m_Context->PSSetShaderResources( 0, 6, none );
         }
@@ -12790,7 +14369,7 @@ namespace dx11z
             ID3D11ShaderResourceView * views[5] = { depth, occlusion, nullptr, nullptr, last };
             m_Context->PSSetShaderResources( 0, 5, views );
             m_Context->PSSetShader( m_AoFilterPs.Get(), nullptr, 0 );
-            m_Context->Draw( 3, 0 );
+            GpuContext()->Draw( 3, 0 );
             m_Context->OMSetRenderTargets( 0, nullptr, nullptr );
             m_Context->PSSetShaderResources( 0, 6, none );
             occlusion = m_AoHistoryFlip ? m_AoHistorySrv.Get() : m_AoTempSrv.Get();
@@ -12805,7 +14384,7 @@ namespace dx11z
         ID3D11ShaderResourceView * views[3] = { nullptr, occlusion, m_ReflFrameCopyView.Get() };
         m_Context->PSSetShaderResources( 0, 3, views );
         m_Context->PSSetShader( m_AoApplyPs.Get(), nullptr, 0 );
-        m_Context->Draw( 3, 0 );
+        GpuContext()->Draw( 3, 0 );
         m_Context->PSSetShaderResources( 0, 6, none );
 
         // The frame and its depth bound again, as after the water composite.
@@ -12864,9 +14443,9 @@ namespace dx11z
         }
 
         if (desc.SampleDesc.Count > 1)
-            m_Context->ResolveSubresource( m_ReflFrameCopy.Get(), 0, m_Frame.Get(), 0, desc.Format );
+            GpuContext()->ResolveSubresource( m_ReflFrameCopy.Get(), 0, m_Frame.Get(), 0, desc.Format );
         else
-            m_Context->CopyResource( m_ReflFrameCopy.Get(), m_Frame.Get() );
+            GpuContext()->CopyResource( m_ReflFrameCopy.Get(), m_Frame.Get() );
         return true;
     }
 
@@ -12918,7 +14497,7 @@ namespace dx11z
             }
         }
 
-        m_Context->CopyResource( m_ReflStencil.Get(), m_Depth.Get() );
+        GpuContext()->CopyResource( m_ReflStencil.Get(), m_Depth.Get() );
         return true;
     }
 
@@ -13002,7 +14581,7 @@ namespace dx11z
         m_Context->VSSetShader( m_ReflCompositeVs.Get(), nullptr, 0 );
         m_Context->PSSetShader( pack, nullptr, 0 );
         m_Context->PSSetShaderResources( 0, 2, sources );
-        m_Context->Draw( 3, 0 );
+        GpuContext()->Draw( 3, 0 );
 
         // The depth buffer is bound again for the composite: not as a texture at the same time.
         ID3D11ShaderResourceView * none[2] = {};
@@ -13119,6 +14698,7 @@ namespace dx11z
 
     void Driver::CaptureMirrorBatch()
     {
+        FrameLog::Scope frame_section( m_FrameLog, kFrameWater, false );
         // Bounded per queue run, a frame of the game stays far below.
         constexpr std::size_t MAX_BATCHES = 8192;
 
@@ -13156,6 +14736,7 @@ namespace dx11z
 
     void Driver::DrawReflections()
     {
+        FrameLog::Scope frame_section( m_FrameLog, kFrameWater );
         const std::size_t batches = m_ReflUsed;
         const std::size_t water = m_ReflWater.size() / 3;
         m_ReflUsed = m_ReflSkyCount; // the sky stays for the next view of the frame
@@ -13354,8 +14935,8 @@ namespace dx11z
         }
 
         const float transparent[4] = {};
-        m_Context->ClearRenderTargetView( m_ReflTargetView.Get(), transparent );
-        m_Context->ClearDepthStencilView( m_ReflDepthView.Get(), D3D11_CLEAR_DEPTH, 1.0f, 0 );
+        GpuContext()->ClearRenderTargetView( m_ReflTargetView.Get(), transparent );
+        GpuContext()->ClearDepthStencilView( m_ReflDepthView.Get(), D3D11_CLEAR_DEPTH, 1.0f, 0 );
 
         D3D11_MAPPED_SUBRESOURCE mapped = {};
         // The sky dome moves with the camera and is smaller than the camera height over the water: mirrored at
@@ -13423,7 +15004,7 @@ namespace dx11z
         bool lights_bound = false;
         const bool lights_target = m_ConfigReflectionLights != 0 && m_ReflLightView;
         if (lights_target)
-            m_Context->ClearRenderTargetView( m_ReflLightView.Get(), transparent );
+            GpuContext()->ClearRenderTargetView( m_ReflLightView.Get(), transparent );
         ID3D11ShaderResourceView * no_view = nullptr;
         m_Context->PSSetShaderResources( 2, 1, &no_view );
 
@@ -13585,7 +15166,7 @@ namespace dx11z
             }
             m_Context->RSSetState( raster.Get() );
 
-            m_Context->DrawIndexed( static_cast<UINT>(batch.m_Indices.size()), first_index, static_cast<INT>(base_vertex) );
+            GpuContext()->DrawIndexed( static_cast<UINT>(batch.m_Indices.size()), first_index, static_cast<INT>(base_vertex) );
         }
 
         // The sky alone, the draws of the sky phase as the game made them (not mirrored): the composite looks up
@@ -13616,7 +15197,7 @@ namespace dx11z
             float background[4];
             ColorToFloat4( m_BackgroundColor, background );
             background[3] = 1.0f;
-            m_Context->ClearRenderTargetView( sky_target, background );
+            GpuContext()->ClearRenderTargetView( sky_target, background );
             m_Context->VSSetShader( m_SceneVs.Get(), nullptr, 0 );
 
             auto & sky_depth = m_ReflDepthStates[0x200];
@@ -13663,7 +15244,7 @@ namespace dx11z
                     m_Device->CreateBlendState( &desc, blend.Put() );
                 }
                 m_Context->OMSetBlendState( blend.Get(), one, 0xFFFFFFFF );
-                m_Context->DrawIndexed( static_cast<UINT>(batch.m_Indices.size()), first_index, static_cast<INT>(base_vertex) );
+                GpuContext()->DrawIndexed( static_cast<UINT>(batch.m_Indices.size()), first_index, static_cast<INT>(base_vertex) );
             }
             m_Context->RSSetViewports( 1, &full );
             m_Context->RSSetScissorRects( 1, &full_scissor );
@@ -13855,7 +15436,7 @@ namespace dx11z
         m_Context->PSSetShaderResources( 0, 7, reflection );
         ID3D11SamplerState * sky_sampler = m_PresentSampler.Get();
         m_Context->PSSetSamplers( 1, 1, &sky_sampler );
-        m_Context->Draw( 3, 0 );
+        GpuContext()->Draw( 3, 0 );
 
         // The next draws set their own state; the target must not stay bound as a texture.
         ID3D11ShaderResourceView * none[7] = {};

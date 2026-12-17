@@ -59,6 +59,8 @@ namespace
     constexpr std::uintptr_t kDropsTickCall = 0x459112; // call R_WindshieldDropsTick in R_WeatherUpdateDraw
     constexpr std::uintptr_t kDropsTick     = 0x4582C0; // thiscall(tropfen, takte, regen, schnee)
     constexpr std::uintptr_t kDropsBuild    = 0x457FD0; // fastcall(tropfen): Ecken aller Tropfen neu
+    constexpr std::uintptr_t kShieldCall    = 0x43A545; // call R_WeatherDrawWindshield in R3DCar__Draw (Bytes geprueft 2026-12-16)
+    constexpr std::uintptr_t kShieldDraw    = 0x459200; // R_WeatherDrawWindshield, thiscall(wetter, Ecken[16], neu)
     constexpr std::uintptr_t kRenderContext = 0x628130; // +0x10 Ansicht, dort +0x10C/+0x110/+0x114 Lage
     constexpr std::uintptr_t kWorld         = 0x628960; // Trk_gWorld, +0x24 → Kollisionsbaum, *Baum = Wurzel
     constexpr std::uintptr_t kFindLeaf      = 0x484500; // WTree__FindLeaf, thiscall(knoten, punkt)
@@ -126,8 +128,10 @@ namespace
     bool g_stormOn = true;         // Sturm und Gewitter im Menü
     bool g_randomStorm = true;     // Zufall würfelt auch Sturm und Gewitter
     float g_stormRain = 1.0f;
-    float g_stormWorld[3] = { 0.74f, 0.77f, 0.82f };
-    float g_stormSky[3] = { 0.62f, 0.66f, 0.74f };
+    float g_stormWorld[3] = { 0.61f, 0.64f, 0.71f };
+    float g_stormSky[3] = { 0.49f, 0.53f, 0.61f };
+    float g_thunderWorld[3] = { 0.48f, 0.51f, 0.58f }; // Gewitter (Modus 5): dunkler als Sturm (Wunsch 👤 2026-12-15)
+    float g_thunderSky[3] = { 0.36f, 0.40f, 0.47f };
     float g_stormFog = 2.0f;       // Exponent auf die Sicht durch den Nebel (1 = wie das Spiel)
     float g_stormDropWind = 1.8f;  // Faktor auf DropWind
     float g_lightMin = 6.0f;       // Sekunden zwischen Blitzen
@@ -159,9 +163,15 @@ namespace
     float g_carDrops = 0.7f;       // Dichte 0…1, 0 = aus
     float g_carWetTime = 15.0f;    // Sekunden bis ganz nass
     float g_carDryTime = 90.0f;    // Sekunden bis trocken
+    float g_carDryRoof = 45.0f;    // Sekunden bis trocken im Stand unter Abdeckung (Tunnel, Brücke)
+    float g_carBlowTime = 1.1f;    // Zeitkonstante des Fahrtwinds bei 80 km/h in s, 0 = aus
+    float g_carBlowFrom = 20.0f;   // Fahrtwind ab km/h
     float g_carSnow = 0.0f;
     float g_carWet = 0.0f;
     DWORD g_carTick = 0;
+    float g_carDropClock = 0.0f;   // B2c: Uhr des Tropfen-Lebenszyklus in dx11z (out[2]), steht ohne Regen
+    bool g_carRainPrev = false;    // B2c: für die Logzeile beim Wechsel Regen/Abdeckung
+    bool g_carDryLogged = true;
     // Nässe und Schneedecke der Strecke ([Wet], PLAN.md 16.1): gilt für die ganze Strecke, nicht nur unter der Kamera
     bool g_wetOn = false;
     bool g_gripWet = true;         // [Wet] Grip: Haftung folgt Nässe und Schneedecke statt fest dem Wettermodus
@@ -201,6 +211,7 @@ namespace
     float g_coverMax = 60.0f;    // … und höchstens so hoch
     float g_coverAhead = 0.7f;   // Sekunden voraus (Einfahrt)
     int g_dropsOn = 1;
+    int g_dropCockpit = 1;       // Paket B2: Original-Scheibentropfen im Cockpit aus, dx11z zeichnet Perlen ([Weather] CarDropCockpit)
     float g_dropWind = 0.5f;     // Scheibenhöhen je Sekunde bei vollem Fahrtwind
     float g_dropSlide = 0.04f;   // Scheibenhöhen je Sekunde, große Tropfen im Stand (nur Regen)
     float g_dropSpread = 0.25f;  // Anteil nach außen beim Fahrtwind (0 = gerade nach oben)
@@ -642,6 +653,19 @@ namespace
         }
         __except (EXCEPTION_EXECUTE_HANDLER)
         {
+        }
+    }
+
+    // Paket B2 (REFLEXION-WETTER.md 15.3s): R3DCar::Draw zeichnet in der Innenansicht vor den Autoteilen die Tropfen des
+    // Spiels (Textur SPLT, Sprites auf dem Viereck der Frontscheibe +0x280). Mit CarDropCockpit zeichnet dx11z die Perlen
+    // auf den Glasteilen des Cockpits, die Originaltropfen entfallen. Sie bleiben bei Schnee (Flocken auf der Scheibe) und
+    // ohne Nässe am Auto (CarDrops = 0). Spiellogik der Tropfen (Tick, MoveDrops) läuft weiter.
+    void __fastcall ShieldDrawHook(void * weather, void *, float * corners, char fresh)
+    {
+        if (g_carDrops <= 0.0f || g_lastSnow > g_lastRain)
+        {
+            using DrawFn = void (__thiscall *)(void * weather, float * corners, char fresh);
+            reinterpret_cast<DrawFn>(kShieldDraw)(weather, corners, fresh);
         }
     }
 
@@ -1177,8 +1201,10 @@ namespace
         g_mode = g_mode < 0 || g_mode > (g_stormOn ? 5 : 3) ? 0 : g_mode;
         g_randomStorm = IniInt("Weather", "RandomStorm", 1, ini) != 0;
         g_stormRain = ReadFloat(ini, "StormRain", "1.0", 0.0f, 1.0f);
-        ReadColour(ini, "StormLight", "BDC4D1", g_stormWorld);
-        ReadColour(ini, "StormSky", "9EA8BD", g_stormSky);
+        ReadColour(ini, "StormLight", "9CA4B4", g_stormWorld);
+        ReadColour(ini, "StormSky", "7D879C", g_stormSky);
+        ReadColour(ini, "ThunderLight", "7A8294", g_thunderWorld);
+        ReadColour(ini, "ThunderSky", "5C6678", g_thunderSky);
         g_stormFog = ReadFloat(ini, "StormFog", "2.0", 1.0f, 8.0f);
         g_stormDropWind = ReadFloat(ini, "StormDropWind", "1.8", 0.0f, 5.0f);
         g_lightMin = ReadFloat(ini, "LightningMin", "6", 1.0f, 300.0f);
@@ -1204,6 +1230,9 @@ namespace
         g_carDrops = ReadFloat(ini, "CarDrops", "0.7", 0.0f, 1.0f);
         g_carWetTime = ReadFloat(ini, "CarWetTime", "15", 0.5f, 600.0f);
         g_carDryTime = ReadFloat(ini, "CarDryTime", "90", 0.5f, 3600.0f);
+        g_carDryRoof = ReadFloat(ini, "CarDryRoofTime", "45", 0.5f, 3600.0f);
+        g_carBlowTime = ReadFloat(ini, "CarDropBlowTime", "1.1", 0.0f, 60.0f);
+        g_carBlowFrom = ReadFloat(ini, "CarDropBlowFrom", "20", 0.0f, 70.0f);
         g_effMode = g_mode == 3 ? 0 : g_mode;
         g_nightGrade = IniInt("Weather", "NightGrade", 1, ini) != 0;
         {
@@ -1230,6 +1259,7 @@ namespace
         g_coverMax = ReadFloat(ini, "CoverMax", "60", 1.0f, 500.0f);
         g_coverAhead = ReadFloat(ini, "CoverAhead", "0.7", 0.0f, 5.0f);
         g_dropsOn = IniInt("Weather", "Drops", 1, ini);
+        g_dropCockpit = IniInt("Weather", "CarDropCockpit", 1, ini);
         g_dropWind = ReadFloat(ini, "DropWind", "0.5", -5.0f, 5.0f);
         g_dropSlide = ReadFloat(ini, "DropSlide", "0.04", 0.0f, 2.0f);
         g_dropSpread = ReadFloat(ini, "DropSpread", "0.25", 0.0f, 2.0f);
@@ -1260,15 +1290,17 @@ namespace
             "Rutschen %.2f)",
             g_mode, g_timeMode, g_menu, g_rainAmount, g_snowAmount, g_coverOn, g_coverFade, g_dropsOn, g_dropWind, g_windStart,
             g_windFull, g_dropSlide);
+        Log("Wetter: Gewitter Licht %.2f %.2f %.2f, Himmel %.2f %.2f %.2f", g_thunderWorld[0], g_thunderWorld[1], g_thunderWorld[2],
+            g_thunderSky[0], g_thunderSky[1], g_thunderSky[2]);
         Log("Wetter: Sturm %d (Regen %.2f, Licht %.2f %.2f %.2f, Himmel %.2f %.2f %.2f, Nebel %.2f, Fahrtwind x%.2f), Blitze %.0f-%.0f s "
             "(Welt %.2f, Himmel %.2f), Donner %d (%.1f-%.1f s), Schnee-Weiss %.2f (Entsaettigen %.2f, Neigung %.2f, Test %d)",
             g_stormOn ? 1 : 0, g_stormRain, g_stormWorld[0], g_stormWorld[1], g_stormWorld[2], g_stormSky[0], g_stormSky[1], g_stormSky[2],
             g_stormFog, g_stormDropWind, g_lightMin, g_lightMax, g_lightWorld, g_lightSky, g_thunderOn ? 1 : 0, g_thunderMin, g_thunderMax,
             g_snowWhite, g_snowDesat, g_snowSlope, g_snowDebug);
         Log("Wetter: Haftung %d (Regen %.2f, Schnee %.2f, Sturm %.2f, KI %d), Auto: Schnee %.2f (%.0f s, Abbau %.0f s), Tropfen %.2f "
-            "(nass %.0f s, trocken %.0f s)",
+            "(nass %.0f s, trocken %.0f s, unter Dach %.0f s, Fahrtwind %.2f s bei 80 km/h ab %.0f km/h)",
             g_gripOn ? 1 : 0, g_gripRain, g_gripSnow, g_gripStorm, g_gripAi ? 1 : 0, g_carSnowMax, g_carSnowTime, g_carSnowMelt,
-            g_carDrops, g_carWetTime, g_carDryTime);
+            g_carDrops, g_carWetTime, g_carDryTime, g_carDryRoof, g_carBlowTime, g_carBlowFrom);
     }
 }
 
@@ -1291,6 +1323,10 @@ void lfsp_weather::Install(const char * ini, LogFn log)
     if (g_dropsOn)
     {
         PatchCall("Scheibentropfen", kDropsTickCall, kDropsTick, reinterpret_cast<void *>(&DropsTickHook));
+    }
+    if (g_dropCockpit)
+    {
+        PatchCall("Scheibentropfen im Cockpit (CarDropCockpit, B2)", kShieldCall, kShieldDraw, reinterpret_cast<void *>(&ShieldDrawHook));
     }
     if (g_gripOn)
     {
@@ -1466,10 +1502,11 @@ bool lfsp_weather::WeatherFx(float * out)
     if (StormMode(g_effMode))
     {
         active = true;
+        const bool thunder = g_effMode == 5;
         for (int i = 0; i < 3; ++i)
         {
-            out[i] = g_stormWorld[i];
-            out[3 + i] = g_stormSky[i];
+            out[i] = thunder ? g_thunderWorld[i] : g_stormWorld[i];
+            out[3 + i] = thunder ? g_thunderSky[i] : g_stormSky[i];
         }
         out[6] = g_stormFog;
     }
@@ -1578,13 +1615,52 @@ bool lfsp_weather::WeatherCar(float * out)
             g_carSnow = std::fmax(g_carSnow - dt * g_carSnowMax / g_carSnowMelt * (raining ? 2.0f : 1.0f), 0.0f);
         }
     }
+    // B2c (REFLEXION-WETTER.md 15.3s): ohne Regen, auch unter Abdeckung (Tunnel, Brücke: g_lastRain enthält g_cover),
+    // kommen keine neuen Tropfen dazu: die Tropfenuhr steht (kein neuer Lebenszyklus der Perlen), die Dichte sinkt.
+    // Fahrtwind bläst sie ab CarDropBlowFrom weg, Stärke wie der Staudruck quadratisch im Tempo: Rate 1/CarDropBlowTime
+    // bei 80 km/h, höchstens das Vierfache (Vorgaben 20 km/h, 1,1 s: 80 km/h nach 2,5 s etwa 10 %, 120 km/h nach 1 s
+    // etwa 8 %). Dazu das Abtrocknen in CarDryTime, unter Abdeckung (g_cover) in CarDryRoofTime.
+    // Tempo = Kamera (Abdeckungs-Probe), sonst das der Scheibentropfen des Spiels.
+    const float vx = g_coverHave ? g_coverVel[0] : 0.0f;
+    const float vz = g_coverHave ? g_coverVel[2] : 0.0f;
+    const float kmh = (g_coverHave ? std::sqrt(vx * vx + vz * vz) : g_speed) * 3.6f;
     if (g_carDrops > 0.0f)
     {
-        g_carWet = raining ? std::fmin(g_carWet + dt / g_carWetTime, 1.0f) : std::fmax(g_carWet - dt / g_carDryTime, 0.0f);
+        if (raining)
+        {
+            g_carWet = std::fmin(g_carWet + dt / g_carWetTime, 1.0f);
+        }
+        else
+        {
+            float blow = 0.0f;
+            if (g_carBlowTime > 0.0f)
+            {
+                const float x = std::fmax(kmh - g_carBlowFrom, 0.0f) / (80.0f - g_carBlowFrom);
+                blow = std::fmin(x * x, 4.0f) / g_carBlowTime;
+            }
+            const float dry = (1.0f - g_cover) / g_carDryTime + g_cover / g_carDryRoof;
+            g_carWet = std::fmax(g_carWet - dt * dry, 0.0f) * std::exp(-dt * blow);
+        }
+        if (raining != g_carRainPrev && dt > 0.0f)
+        {
+            Log("Autotropfen (B2c): %s, Naesse %.2f, %.0f km/h, Regen %.2f, Abdeckung %.2f", raining ? "Regen wieder" : "kein Regen",
+                g_carWet, kmh, g_lastRain, g_cover);
+            g_carDryLogged = raining;
+        }
+        if (!raining && !g_carDryLogged && g_carWet < 0.1f)
+        {
+            Log("Autotropfen (B2c): unter 10 %% Naesse, %.0f km/h", kmh);
+            g_carDryLogged = true;
+        }
+        g_carRainPrev = raining;
+    }
+    if (raining)
+    {
+        g_carDropClock = std::fmod(g_carDropClock + dt, 3600.0f);
     }
     out[0] = g_carSnow;
     out[1] = g_carDrops * g_carWet;
-    out[2] = static_cast<float>(now % 3600000u) / 1000.0f;
+    out[2] = g_carDropClock;
     out[3] = static_cast<float>(g_snowDebug); // 3 = Testbild „oben“ am Auto (dx11z)
     return out[0] > 0.0f || out[1] > 0.0f || g_snowDebug == 3;
 }

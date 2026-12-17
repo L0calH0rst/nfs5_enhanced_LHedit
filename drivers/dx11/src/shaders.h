@@ -32,6 +32,7 @@ cbuffer DrawConstants : register( b0 )
     float4 g_Weather; // x snow white amount (0 off), y desaturation, z slope (0 uniform, 1 only faces up), w test view (LFSP LfspWeatherFx)
     float4 g_Weather2; // x fog exponent (storm, 1 = as the game), yzw snow colour
     row_major float4x4 g_SnowToWorld; // screen side (xc, yc, wc, 1) to track space, for the slope of the snow
+    float4 g_Wet; // 16.2a wet surfaces: x darkening (1 - factor, 0 = none), y class (1 road, 2 rough, 3 other track), z test view, w wet amount
     // The light arrays come last (the driver uploads only the used entries of each).
     float4 g_ExtraColour[16];
     row_major float4x4 g_ExtraViewToLight[16];
@@ -462,6 +463,14 @@ float4 MainPS( PixelIn input ) : SV_Target
         current.rgb = baseColour.rgb * nightMul + lightPart;
     }
     current.a = alpha;
+
+    // Wet surfaces darker (16.2a, '[Wet] WetDarken'): road and rough ground of the track by the wetness, set per draw by the
+    // driver (factor lerp( 1, WetDarken, smoothstep( 0, 0.4, wetness ) ), dry under a roof over the camera). Before the snow
+    // and the fog: it is the surface that is darker, not the air in front of it.
+    current.rgb *= 1.0 - g_Wet.x;
+    // '[Wet] WetDebug': road green, rough yellow, other track draws red (2).
+    if ( g_Wet.z > 0.5 && g_Wet.y > 0.5 )
+        current.rgb = lerp( current.rgb, g_Wet.y < 1.5 ? float3( 0.1, 0.9, 0.1 ) : g_Wet.y < 2.5 ? float3( 0.95, 0.85, 0.1 ) : float3( 0.9, 0.1, 0.1 ), 0.6 );
 
     // Snow white: a little desaturated, then mixed towards the snow colour (shaded by the vertex colour of the game, and
     // by the night or storm factor of the world). With the slope (g_Weather.z) mostly on faces that point up.
@@ -1187,8 +1196,8 @@ cbuffer CarReflectConstants : register( b0 )
                     // z: 1 = blur from the shared chain (9.16a, '[CarReflections] BlurChain'), w: its top level
     float4 g_CarWeather; // weather on the car (LFSP LfspWeatherCar, PLAN.md 15.3): x snow 0..1, y light of the snow, z rain drops 0..1, w time s
     float4 g_CarWeather2; // x drop cells per metre on the car (w3: in the space of the part), yzw snow colour
-    float4 g_CarWeather3; // x sign of g_Up for the snow (from the side of the camera), y test view ('[Weather] SnowDebug' 3 up-ness,
-                          // 4 drops), z shine of the drops ('[Weather] CarDropShine', w7), w evenness of the snow ('CarSnowSoft', w9)
+    float4 g_CarWeather3; // x sign of g_Up against the world up (B50, drops run to the part's -y), y test view ('[Weather] SnowDebug' 3 up-ness,
+                          // 4 beads and film, 5 lens, glints, far share), z shine of the drops ('[Weather] CarDropShine', w7), w evenness of the snow ('CarSnowSoft', w9)
     float4 g_CarFlow; // w5: xyz distance the drops of this car have crept (space of the part, m, wrapped), w speed of the car m/s
     float4 g_CarFlowDir; // xyz direction of travel in the space of the part, w brightness of the snow ('[Weather] CarSnowBright', w8)
     float4 g_CarFlowView; // xyz direction of travel in view space
@@ -1198,9 +1207,14 @@ cbuffer CarReflectConstants : register( b0 )
     float4 g_EnvY; // view -> world y (height)
     float4 g_EnvZ; // view -> world z
     float4 g_CarFront; // xyz front of the car in view space (-z of the part), w snow on faces pointing forward ('[Weather] CarSnowFront')
-    float4 g_CarDrop; // 15.3k: x least radius of a drop in pixels ('[Weather] CarDropMinPixels', 0 = off),
+    float4 g_CarDrop; // x Paket B: 2 = a glass part, + 1 = beads on glass refract ('[Weather] CarDropGlass'; was 15.3k 'CarDropMinPixels'),
                       // B47: yzw factor of the sky panorama (night 'SkyDarken', storm; 1 by day)
-    float4 g_CarDropFar; // 15.3m: x faded drops roughen the mirror ('[Weather] CarDropFar', 0 = off), y glints ('CarDropGlints'), zw unused
+    float4 g_CarDropFar; // x beads too small to draw darken and soften the mirror ('[Weather] CarDropFar', Paket B V2; 0 = off),
+                         // y glints ('CarDropGlints', 15.3m), z water film ('CarDropFilm', V4), w dark rim of a bead ('CarDropEdge', V1)
+    float4 g_SnowUp; // B50: xyz up of the world in view space (the part's up when not known), for snow and drop density
+    float4 g_CarDrop2; // Paket B2: x shine of beads on paint against glass ('[Weather] CarDropPaintShine'), y contrast after the
+                       // brightness of paint and surroundings ('CarDropContrast'), z dark specks far away ('CarDropSpecks'),
+                       // w warp of the bead grid ('CarDropRandom'); g_CarDrop.x + 4 = glass seen from inside the car (cockpit)
 };
 
 // Weather on the car: a hash per cell of the position in the space of the part (w3; stable on the car, not mirrored like
@@ -1219,59 +1233,85 @@ float CarNoise( float2 p )
     return lerp( lerp( CarHash( i ), CarHash( i + float2( 1, 0 ) ), f.x ), lerp( CarHash( i + float2( 0, 1 ) ), CarHash( i + float2( 1, 1 ) ), f.x ), f.y );
 }
 
-// One layer of rain drops: at most one bead per cell of q. Each cell lives through drops one after the other (w6: a new
-// place, size and chance every 5 to 12 s, so the drops renew while standing too). rel = offset from the centre in radii
-// (along q). On steep faces (slide > 0) the bead runs down during its life; with speed it is drawn out along the flow.
-float DropLayer( float2 q, float aaCell, float density, float slide, float down, float2 along, float stretch, float salt,
-                 out float2 rel )
+// Paket B2: integer hash of a cell for the beads (CarHash takes sin of the cell, wrapped every 289 cells: on a hood of 1.3 m
+// the small beads repeated; sin of large arguments also gives weak, striped numbers). No period on the car.
+uint DropMix( uint h )
 {
-    // w11: one cell, at most one drop, its place fully random in the cell, a chance below 1 per cell; each cell lives
-    // through drops one after the other (new place every 5 to 12 s). Size as w6.
+    h ^= h >> 16;
+    h *= 0x7FEB352Du;
+    h ^= h >> 15;
+    h *= 0x846CA68Bu;
+    h ^= h >> 16;
+    return h;
+}
+
+uint DropCell( float2 cell, uint salt )
+{
+    int2 c = int2( cell );
+    return DropMix( asuint( c.x ) * 0x9E3779B1u + asuint( c.y ) * 0x85EBCA77u + salt );
+}
+
+float DropUnit( uint h )
+{
+    return float( h >> 8 ) * ( 1.0 / 16777216.0 );
+}
+
+// Next number from a mixed one: a step of a linear congruential generator, its top bits are taken (cheap, enough for the
+// few numbers of one bead).
+uint DropNext( uint h )
+{
+    return h * 747796405u + 2891336453u;
+}
+
+// One layer of rain beads (Paket B, 15.3q): at most one bead per cell of q. Each cell lives through beads one after the
+// other (w6: a new place, size and chance every 5 to 12 s, so they renew while standing too). Radius rMin ... rMax cells,
+// most near rMin (V3: many small, few large). rel = offset from the centre in radii (along q), px = radius in pixels.
+// On steep faces (slide > 0) the bead runs down during its life; with speed it is drawn out along the flow (w9).
+float DropLayer( float2 q, float aaCell, float chance, float slide, float down, float2 along, float stretch, uint salt,
+                 float rMin, float rMax, out float2 rel, out float px )
+{
     float2 cell = floor( q );
-    float pace = 0.08 + 0.12 * CarHash( cell + salt + 17.31 );
-    float phase = g_CarWeather.w * pace + CarHash( cell + salt );
+    uint hcU = DropCell( cell, salt );
+    float hc = DropUnit( hcU );
+    float pace = 0.08 + 0.12 * DropUnit( DropNext( hcU ) );
+    float phase = g_CarWeather.w * pace + hc;
     float cycle = floor( phase );
     float life = phase - cycle;
-    float2 drop = cell + salt + cycle * 7.13;
-    float h = CarHash( drop + 1.7 );
-    float h2 = CarHash( drop + 23.9 );
-    float h3 = CarHash( drop + 11.1 );
+    uint hd = DropMix( hcU ^ ( uint( cycle ) * 0x27D4EB2Fu + 0x165667B1u ) );
+    uint hd2 = DropNext( hd );
+    uint hd3 = DropNext( hd2 );
+    uint hd4 = DropNext( hd3 );
+    float h = DropUnit( hd );
+    float h2 = DropUnit( hd2 );
+    float h3 = DropUnit( hd3 );
+    float2 hp = float2( DropUnit( hd4 ), DropUnit( DropNext( hd4 ) ) );
     // Streaks (w9): not every drop is drawn out the same, streaking drops are fewer.
     float own = stretch * ( h3 < 0.3 ? 0.0 : ( h3 - 0.3 ) * ( h3 - 0.3 ) * 4.0 );
-    float present = step( h, density * ( 1.0 - 0.4 * saturate( own / 3.0 ) ) ) * smoothstep( 0.0, 0.04, life ) *
+    float present = step( h, chance * ( 1.0 - 0.4 * saturate( own / 3.0 ) ) ) * smoothstep( 0.0, 0.04, life ) *
                     ( 1.0 - smoothstep( 0.85, 1.0, life ) );
-    float radius = ( 0.11 + 0.12 * h2 ) * ( 1.0 - 0.3 * slide ) / ( 1.0 + 0.3 * own );
-    float2 centre = float2( CarHash( drop + 3.17 ), CarHash( drop + 7.73 ) ) * 0.5 + 0.25;
-    centre.y += down * slide * ( life - 0.5 ) * 0.3;
+    float radius = ( rMin + ( rMax - rMin ) * h2 * h2 ) * ( 1.0 - 0.3 * slide ) / ( 1.0 + 0.3 * own );
+    // Anywhere the bead fits into its cell (w11 kept the centre in the middle half: a grid to be seen with dense beads).
+    float2 extent = float2( radius, radius * ( 1.0 + 0.7 * slide ) );
+    float2 centre = extent + ( 1.0 - 2.0 * extent ) * hp;
+    centre.y = clamp( centre.y + down * slide * ( life - 0.5 ) * 0.3, extent.y, 1.0 - extent.y );
     rel = ( frac( q ) - centre ) / radius;
     rel.y /= 1.0 + slide * 0.7;
     float ra = dot( rel, along );
     float2 side = float2( -along.y, along.x );
     rel += along * ( ra / ( 1.0 + own ) - ra );
     rel += side * sin( ra * 0.8 + h2 * 6.28 ) * 0.25 * saturate( own );
-    // LOD (w11): a drop whose radius is under about 2.5 pixels fades out completely by 1 pixel, there only the averaged wet
-    // gloss of the paint stays; no single bright or dark pixels from drops smaller than a pixel.
-    float pixels = radius / max( aaCell, 1e-6 );
-    float lod = smoothstep( 1.0, 2.5, pixels );
-    float aa = max( 1.0 / max( pixels, 1e-3 ), 0.02 );
-    return ( 1.0 - smoothstep( 1.0 - aa, 1.0 + aa, length( rel ) ) ) * present * lod;
-}
-
-// Both layers of drops on one level of the grid (15.3k): small drops on q, large ones on a grid of twice the cell turned by
-// 37 degrees, so the two grids do not line up. m = the stronger, rel = its offset in radii along q.
-float DropPair( float2 q, float aaCell, float density, float slide, float down, float2 along, float stretch, float salt,
-                out float2 rel, out float m1, out float m2 )
-{
-    float2 rel1, rel2;
-    m1 = DropLayer( q, aaCell, density, slide, down, along, stretch, salt, rel1 );
-    const float2 turn = float2( 0.7986, 0.6018 );
-    float2 q2 = q * 0.5;
-    q2 = float2( q2.x * turn.x - q2.y * turn.y, q2.x * turn.y + q2.y * turn.x );
-    float2 along2 = float2( along.x * turn.x - along.y * turn.y, along.x * turn.y + along.y * turn.x );
-    m2 = DropLayer( q2, aaCell * 0.5, density * 0.3, slide, down, along2, stretch, salt + 41.7, rel2 );
-    rel2 = float2( rel2.x * turn.x + rel2.y * turn.y, -rel2.x * turn.y + rel2.y * turn.x );
-    rel = m2 > m1 ? rel2 : rel1;
-    return max( m1, m2 );
+    // V2 LOD, B2: every bead has its own threshold of 0.4 ... 0.6 px radius (about one pixel across) and fades out below it,
+    // gone at half of it (Paket B: 0.7 ... 1.2 px, at 7.8 m no bead was left). No common edge (w11: a border on the roof).
+    // A bead under 0.75 px radius is drawn as a soft spot of 0.75 px with the darkness and light of its own area: a spot
+    // smaller than a pixel would be hit or missed by the pixel centres as it moves and flicker. The share of the area of
+    // the faded beads works on in the far part of the shader (dark specks, glints).
+    px = radius / max( aaCell, 1e-6 );
+    float threshold = 0.4 + 0.2 * frac( h * 13.7 + h2 * 5.3 );
+    float lod = smoothstep( 0.5 * threshold, threshold, px );
+    float pxDraw = max( px, 0.75 );
+    rel *= px / pxDraw;
+    float aa = clamp( 1.0 / pxDraw, 0.02, 0.8 );
+    return ( 1.0 - smoothstep( 1.0 - aa, 1.0 + aa, length( rel ) ) ) * present * lod * ( px * px ) / ( pxDraw * pxDraw );
 }
 
 Texture2D g_Scene : register( t0 );
@@ -1338,7 +1378,12 @@ float4 MainPS( PixelIn input ) : SV_Target
     // Cut out parts (grilles) keep their holes; the game blends the whole body, glass is what is not opaque.
     float4 paint = g_Texture.Sample( g_TextureSampler, input.m_Uv.xy );
     float alpha = paint.a * input.m_Uv.z;
-    if ( g_Forward.w >= 0.0 )
+    // B2 (cockpit): g_CarDrop.x + 4 = a glass part seen from inside the car with beads on it. Its texels below the alpha
+    // reference (the clear middle of the windscreen, ◐ cut by the game's alpha test) are kept for the beads only.
+    bool dropInside = g_CarDrop.x > 3.5;
+    float dropFlags = dropInside ? g_CarDrop.x - 4.0 : g_CarDrop.x;
+    bool insideClear = dropInside && g_Forward.w >= 0.0 && alpha < g_Forward.w;
+    if ( g_Forward.w >= 0.0 && !dropInside )
         clip( alpha - g_Forward.w );
     // B34: g_Glass.z above 0 = the car's glass texture on a body part (windows of most cars): its see-through texels reflect
     // as glass (g_Glass.z strength, g_Glass.w share head on), its opaque frame not at all. On any other texture the half
@@ -1367,6 +1412,7 @@ float4 MainPS( PixelIn input ) : SV_Target
 
     // Upwards or downwards in the world: the ground is near and dark, the frame shows it sharp and too strong.
     bool has_up = dot( g_Up.xyz, g_Up.xyz ) > 0.5;
+    bool has_snow_up = dot( g_SnowUp.xyz, g_SnowUp.xyz ) > 0.5;
     float upward = has_up ? dot( r, g_Up.xyz ) : 0.0;
 
     // The frame only shows what lies ahead; a direction behind the camera is mirrored to the front.
@@ -1485,19 +1531,30 @@ float4 MainPS( PixelIn input ) : SV_Target
         }
     }
 
-    // Rain drops (LFSP CarDrops, w11 = the look of w6 plus a LOD filter and safe maths): the wet paint a little glossier and
-    // at most about 5 % darker; up close single clear beads with the bent reflection and a faint glint, further away only
-    // the wet gloss. A bead never makes the paint darker than that, bent reflection lookups are clamped, every
-    // normalisation is guarded (a zero vector gave black pixels). Streaks only where the air runs along the face (w9).
+    // Rain on the car (LFSP CarDrops; Paket B, 15.3q, own work). The wet paint gets a little glossier and darker (V4: a
+    // faint water film, darker and deeper in colour, its gloss unsteady in patches, '[Weather] CarDropFilm'). Beads of two
+    // kinds (V3: many of 0.5 ... 1.5 mm radius, few of 3 ... 5 mm at 'CarDropCells' 100), denser on level faces and in
+    // patches of about 20 cm. Each bead is a small lens (V1): dark rim ('CarDropEdge'), slightly brighter middle, its own
+    // mirror over the bent cap (a little fish eye: sky above, ground below), a glint on the side of the light. On glass
+    // (V5, 'CarDropGlass') it shows what lies behind, turned over, instead of the paint. Beads below 0.7 ... 1.2 px fade out
+    // one by one (V2); the share of the area they cover darkens and roughens the paint a little ('CarDropFar', the mirror
+    // only softened, not brightened: B48), and now and then one glints ('CarDropGlints', 15.3o). Bent lookups are clamped,
+    // every normalisation is guarded (w11: a zero vector gave black pixels).
+    // B2: inside the car the glass keeps its reflection where the game draws it; the clear middle gets the beads only.
+    if ( insideClear )
+        a = 0.0;
     if ( g_CarWeather.z > 0.0 )
     {
+        const float3 lum = float3( 0.2126, 0.7152, 0.0722 );
         float shine = g_CarWeather3.z;
-        float wetAll = 1.0 - 0.03 * g_CarWeather.z;
-        float glossA = saturate( a * ( 1.0 + 0.5 * g_CarWeather.z ) );
-        float wetA = 1.0 - ( 1.0 - glossA ) * wetAll;
-        colour = colour * glossA / max( wetA, 1e-4 );
-        a = wetA;
-        float upness = has_up ? saturate( dot( n, g_Up.xyz * g_CarWeather3.x ) ) : 0.5;
+        float worldLight = g_CarWeather.y;
+        float edgeK = 0.3 * g_CarDropFar.w; // V1: darkening at the rim of a bead ('CarDropEdge' 1 = 30 %)
+        bool onGlass = glass_pixel || dropFlags > 1.5;
+        bool refractOn = onGlass && frac( dropFlags * 0.5 ) > 0.25;
+        // B2: from inside the beads sit on the far side of the glass: up and the wind are seen with the outer normal.
+        float3 nOut = dropInside ? -n : n;
+        float upness = has_snow_up ? saturate( dot( nOut, g_SnowUp.xyz ) ) : 0.5;
+        float levelness = smoothstep( 0.15, 0.9, upness );
         float slide = top ? 0.0 : saturate( 1.0 - upness * 1.5 );
         float down = -g_CarWeather3.x; // q.y is the car's y on the side planes
         float speed = g_CarFlow.w;
@@ -1505,38 +1562,99 @@ float4 MainPS( PixelIn input ) : SV_Target
         float alongLength = length( along );
         along = alongLength > 1e-3 ? along / alongLength : float2( 0.0, 1.0 );
         float stretch = saturate( ( speed - 12.0 ) / 18.0 ) * 1.5 * saturate( alongLength * 1.5 - 0.3 );
-        float front = saturate( dot( n, g_CarFlowView.xyz ) * 2.0 );
+        float front = saturate( dot( nOut, g_CarFlowView.xyz ) * 2.0 );
         float blown = saturate( ( speed - 36.0 ) / 15.0 ) * front;
-        float density = g_CarWeather.z * lerp( 0.35, 1.0, upness ) * ( 1.0 - blown );
-        // 15.3k minimum size on the screen ('[Weather] CarDropMinPixels', g_CarDrop.x, 0 = off): where the small drops
-        // (radius 0.11 ... 0.23 cells, about 0.17) would be under that many pixels, they lie on a coarser grid, each level
-        // twice the cell with the same chance per cell: from afar fewer, larger beads instead of none (the LOD of DropLayer
-        // hid everything under 1 px, so in the chase view only the wet gloss was left). Two neighbouring levels are blended,
-        // so nothing jumps; up close (level 0) the drops are as before. At most 4 levels (16 x the cell), see the period of
-        // the flow in the driver.
-        float level = g_CarDrop.x > 0.0 ? clamp( log2( g_CarDrop.x * dropAa / 0.17 ), 0.0, 4.0 ) : 0.0;
-        float levelI = min( floor( level ), 3.0 );
-        float levelF = level - levelI;
-        float cellScale = exp2( -levelI );
-        float2 rel, relB;
-        float m1, m2, m1B, m2B;
-        float m = DropPair( dropQ * cellScale, dropAa * cellScale, density, slide, down, along, stretch, levelI * 13.37,
-                            rel, m1, m2 );
-        if ( levelF > 0.0 )
+        // V3: patches of about 20 cm on the face (metres of the part, fixed to the car, not to the creeping drops).
+        // B2 ('CarDropRandom'): a second, finer octave (about 7 cm), so the density is less even.
+        float randomK = g_CarDrop2.w;
+        float patch = CarNoise( q * 5.0 + 0.7 );
+        if ( randomK > 0.0 )
+            patch = lerp( patch, patch * 0.65 + CarNoise( q * 14.0 + 3.1 ) * 0.35, saturate( randomK ) );
+        float density = g_CarWeather.z * lerp( 0.3, 1.0, levelness ) * lerp( 0.3, 1.5, saturate( patch * 1.8 - 0.4 ) ) *
+                        ( 1.0 - blown );
+
+        // V4 water film, never brighter than the paint (B48): the film takes up to 30 % of the paint below and gives a
+        // third of it back in a deeper colour (lit paint taken as texture x world light). Its gloss varies with the patches
+        // of the beads (more water, more gloss); without the film the wet gloss is even as before (w11).
+        float film = onGlass ? 0.0 : g_CarDropFar.z * g_CarWeather.z;
+        float gloss = 0.5 * g_CarWeather.z * lerp( 1.0, 0.3 + 1.4 * patch, saturate( film ) );
+        float glossA = saturate( a * ( 1.0 + gloss ) );
+        float filmDark = min( film * ( 0.05 + 0.1 * patch ), 0.3 );
+        float3 deep = saturate( lerp( dot( paint.rgb, lum ).xxx, paint.rgb, 1.35 ) ) * worldLight;
+        // B2: from inside no wet gloss and no darker glass (the water is on the outside).
+        if ( !dropInside )
         {
-            float mB = DropPair( dropQ * cellScale * 0.5, dropAa * cellScale * 0.5, density, slide, down, along, stretch,
-                                 ( levelI + 1.0 ) * 13.37, relB, m1B, m2B );
-            if ( mB * levelF > m * ( 1.0 - levelF ) )
-                rel = relB;
-            m = lerp( m, mB, levelF );
-            m1 = lerp( m1, m1B, levelF );
-            m2 = lerp( m2, m2B, levelF );
+            float wetAll = 1.0 - 0.03 * g_CarWeather.z - filmDark;
+            float wetA = 1.0 - ( 1.0 - glossA ) * wetAll;
+            colour = ( colour * glossA + deep * ( filmDark * 0.35 ) ) / max( wetA, 1e-4 );
+            a = wetA;
         }
-        // Test view '[Weather] SnowDebug = 4': red small drops, green large drops, blue alpha of the reflection.
+
+        // B2: beads on paint (not on glass, Paket B stays there). A bead on paint refracts the darker surroundings and the
+        // ground and shows the paint below deeper: dark rim and a darker cap, little white. The contrast follows the
+        // paint against its surroundings ('CarDropContrast'): paint brighter than what it reflects (yellow in the dark) gets
+        // more dark, paint darker than it (dark paint under a bright sky) more shine. Lit paint taken as texture x world
+        // light (◐ as in Paket B), the surroundings as the paint's own reflection.
+        float3 lit = saturate( lerp( dot( paint.rgb, lum ).xxx, paint.rgb, 1.2 ) ) * worldLight;
+        float paintL = dot( lit, lum );
+        float envL = dot( colour, lum );
+        float contrast = g_CarDrop2.y;
+        float paintOver = saturate( ( paintL - 0.5 * envL ) / 0.35 );
+        float bright = paintOver * contrast;
+        float rimDark = min( edgeK * 1.5 * ( 1.0 + bright ), 0.85 );
+        float capDark = min( edgeK * 0.4 * ( 1.0 + bright ), 0.5 );
+        float paintShine = g_CarDrop2.x * ( 1.0 + 0.8 * contrast * ( 1.0 - paintOver ) );
+        // Glass from inside: the cap reflects the dark car, the glint comes through the bead weaker.
+        float glassShine = dropInside ? 0.25 : 1.0;
+
+        // V3: small beads on a grid of half the cell, large ones on twice the cell turned by 37 degrees (the grids do not
+        // line up); fewer large ones on steep faces (they run off). Pixel footprint in drop cells: |ddx| + |ddy| is 1 to
+        // 1.4 times of it.
+        float aaPx = 0.8 * dropAa;
+        float chanceS = min( density * 0.9, 0.85 );
+        float chanceL = min( density * lerp( 0.06, 0.25, levelness ), 0.3 );
+        // B2 ('CarDropRandom'): the drop space is bent slowly (up to half a cell each way over about 9 cells, turned for the
+        // large grid), so the rows and columns of the cells do not line up across a face. Shapes stay round within 17 %.
+        float2 dropQs = dropQ;
+        float2 dropQl = dropQ;
+        if ( randomK > 0.0 )
+        {
+            float2 wq = dropQ * ( 1.0 / 9.0 );
+            float2 bend = float2( CarNoise( wq ), CarNoise( wq + float2( 17.3, 5.1 ) ) ) - 0.5;
+            dropQs += bend * randomK;
+            dropQl += float2( bend.y, -bend.x ) * randomK;
+        }
+        float2 relS, relL;
+        float pxS, pxL;
+        float mS = DropLayer( dropQs * 2.0, aaPx * 2.0, chanceS, slide, down, along, stretch, 0x3C6EF372u, 0.10, 0.30, relS, pxS );
+        const float2 turn = float2( 0.7986, 0.6018 );
+        float2 qL = dropQl * 0.5;
+        qL = float2( qL.x * turn.x - qL.y * turn.y, qL.x * turn.y + qL.y * turn.x );
+        float2 alongL = float2( along.x * turn.x - along.y * turn.y, along.x * turn.y + along.y * turn.x );
+        float mL = DropLayer( qL, aaPx * 0.5, chanceL, slide, down, alongL, stretch, 0xA54FF53Au, 0.15, 0.25, relL, pxL );
+        relL = float2( relL.x * turn.x + relL.y * turn.y, -relL.x * turn.y + relL.y * turn.x );
+        bool large = mL >= mS;
+        float m = max( mS, mL );
+        float2 rel = large ? relL : relS;
+        float px = large ? pxL : pxS;
+
+        // V2: the share of the paint under beads too small to draw. Mean radius of each kind in pixels (r = rMin +
+        // (rMax - rMin) h^2, mean of h^2 = 1/3), faded as the beads themselves on average; area per cell pi (a^2 + 2ab/3 +
+        // b^2/5) = 0.098 small, 0.108 large.
+        float pxMS = ( 0.10 + 0.20 / 3.0 ) / ( aaPx * 2.0 );
+        float pxML = ( 0.15 + 0.10 / 3.0 ) / ( aaPx * 0.5 );
+        float hidS = 1.0 - smoothstep( 0.2, 0.6, pxMS );
+        float hidL = 1.0 - smoothstep( 0.2, 0.6, pxML );
+        float cover = chanceS * 0.098 * hidS + chanceL * 0.108 * hidL;
+
+        // Test view '[Weather] SnowDebug = 4': red small beads, green large beads, blue the water film (0.3 darker = full).
         if ( g_CarWeather3.y > 3.5 && g_CarWeather3.y < 4.5 )
-            return float4( m1, m2, a, 1.0 );
+            return float4( mS, mL, saturate( filmDark / 0.3 ), 1.0 );
+        float dbgDark = 0.0, dbgGlint = 0.0; // test view 'SnowDebug = 5'
         if ( m > 0.0 )
         {
+            // Bead of a pixel or two: only its mean counts (rim, middle, glint), from 3 px radius the full lens.
+            float detail = saturate( ( px - 1.0 ) * 0.5 );
             // Directions of +q in view space (cotangent frame from the screen derivatives), guarded against zero vectors.
             float3 cg = cross( dp1, dp2 );
             float3 ng = cg * rsqrt( max( dot( cg, cg ), 1e-30 ) );
@@ -1548,11 +1666,15 @@ float4 MainPS( PixelIn input ) : SV_Target
             tq *= scale;
             bq *= scale;
             float s2 = saturate( dot( rel, rel ) );
-            float3 nbRaw = n * sqrt( 1.0 - 0.85 * s2 ) + ( tq * rel.x + bq * rel.y ) * 0.9;
+            float s = sqrt( s2 );
+            // V1: a cap of water, its normal tilted up to about 74 degrees at the rim.
+            float3 nbRaw = n * sqrt( 1.0 - 0.92 * s2 ) + tq * rel.x + bq * rel.y;
             float3 nb = nbRaw * rsqrt( max( dot( nbRaw, nbRaw ), 1e-12 ) );
             if ( dot( nb, v ) > 0.0 )
                 nb = n;
+            float fb = min( 0.02 + 0.98 * pow( 1.0 - saturate( -dot( nb, v ) ), 5.0 ), 0.5 ); // water, Schlick
             float3 rb = reflect( v, nb );
+            const float3 rbTrue = rb;
             float alongB = dot( rb, g_Forward.xyz );
             rb += g_Forward.xyz * ( max( abs( alongB ), 0.2 ) - alongB );
             float3 cb = mul( float4( rb, 0.0 ), g_ClipOfView ).xyz;
@@ -1561,103 +1683,185 @@ float4 MainPS( PixelIn input ) : SV_Target
             pb /= max( 1.0, edgeB / 0.99 );
             float3 reflB = saturate( g_Scene.SampleLevel( g_SceneSampler, pb * 0.5 + 0.5, max( g_Params.z - 1.0 - g_Shape.y, 0.0 ) ).rgb );
             if ( has_up )
-                reflB = lerp( reflB, g_SkyColour.rgb, saturate( ( edgeB - 1.0 ) / 0.3 ) * saturate( dot( rb, g_Up.xyz ) * 4.0 + 0.5 ) );
-            float fb = 0.04 + 0.96 * pow( 1.0 - saturate( -dot( nb, v ) ), 5.0 );
-            float3 lightRaw = has_up ? g_Up.xyz * g_CarWeather3.x - v * 0.6 : -v;
-            float3 light = lightRaw * rsqrt( max( dot( lightRaw, lightRaw ), 1e-12 ) );
-            // 15.3k: on a bead of a few pixels (coarser grid) the glint of exponent 200 hit no pixel; there it is softer
-            // and larger, so the bead reads as clear water, not as a dirt speck.
-            float glint = pow( saturate( dot( rb, light ) ), lerp( 200.0, 24.0, saturate( level ) ) ) * 2.0 * shine * g_CarWeather.y;
-            // As w6: the bead covers a little more of the paint with its brighter reflection (at most 2 %).
-            float dark = lerp( 1.0, 0.98, m );
-            float outA = 1.0 - ( 1.0 - a ) * dark;
-            colour = ( colour * a * dark + reflB * fb * 1.3 * shine * m ) / max( outA, 1e-4 );
+            {
+                // The fish eye: out of the frame (and behind the camera with the panorama) the sky above, as the paint sees
+                // it (its own panorama lookup would cost about 45 slots); below the horizon the ground, weakened like the
+                // paint's mirror ('[CarReflections] Ground'). At night the frame and the sky are dark already.
+                float upB = dot( rbTrue, g_Up.xyz );
+                float outB = saturate( ( edgeB - 1.0 ) / 0.3 );
+                if ( g_EnvX.w > 0.5 )
+                    outB = max( outB, saturate( -alongB * 5.0 ) );
+                reflB = lerp( reflB, sky_seen, outB * saturate( upB * 4.0 + 0.5 ) );
+                reflB *= lerp( g_Up.w, 1.0, saturate( upB * 4.0 + 1.0 ) );
+            }
+            // V1: under the rim the paint is seen darker (light leaves the cap there), the middle bundles light a little.
+            float ring = lerp( 0.45, smoothstep( 0.5, 0.95, s ), detail );
+            float middle = lerp( 0.25, 1.0 - smoothstep( 0.0, 0.7, s ), detail );
+            float T = 1.0 - m * edgeK * ring;
+            float3 add = reflB * ( fb * shine * glassShine ) + lit * ( middle * 0.4 * edgeK );
+            float glintK = glassShine < 0.5 ? 0.6 : 1.0;
+            if ( !onGlass )
+            {
+                // B2 paint: darker cap and rim, the cap gives back a third of its darkness in the deeper colour of the paint
+                // (as the water film), the mirror and the glint 'CarDropPaintShine' of the glass, no brighter middle.
+                T = 1.0 - m * lerp( capDark, rimDark, ring );
+                add = reflB * ( fb * shine * paintShine ) + deep * ( capDark * 0.35 );
+                glintK = paintShine;
+            }
+            if ( refractOn )
+            {
+                // V5: on glass the cap is a lens: into the water through the bent cap, out of the flat glass, turned over
+                // and shrunk. The frame copy is the world without the cars; the car's inside is stood in for by darkening
+                // it (0.5) and the tint of the glass. Dark rim where the light is reflected inside the cap.
+                float3 t1 = refract( v, nb, 0.75 );
+                float3 t2 = refract( t1, n, 1.333 );
+                float3 tb = dot( t2, t2 ) > 0.5 ? t2 : v;
+                float3 ct = mul( float4( tb, 0.0 ), g_ClipOfView ).xyz;
+                float2 pt = ( ct.xy / ( abs( ct.z ) > 1e-4 ? ct.z : 1e-4 ) * g_Viewport.xy + g_Viewport.zw + g_Target.xy ) * g_Target.zw * 2.0 - 1.0;
+                pt = clamp( pt, -0.99, 0.99 );
+                float3 behind = g_Scene.SampleLevel( g_SceneSampler, pt * 0.5 + 0.5, max( 1.0 - g_Shape.y, 0.0 ) ).rgb;
+                float3 tint = lerp( float3( 1.0, 1.0, 1.0 ), paint.rgb / max( max( paint.r, max( paint.g, paint.b ) ), 0.05 ), 0.5 );
+                T = 1.0 - m * 0.85;
+                // B2: from inside, what lies behind is the world seen through the glass itself, no car to stand in for.
+                add = behind * tint * ( ( dropInside ? 0.75 : 0.5 ) * ( 1.0 - fb ) * ( 1.0 - 0.6 * ring ) ) + reflB * ( fb * shine * glassShine );
+            }
+            float outA = 1.0 - ( 1.0 - a ) * T;
+            colour = ( colour * a * T + add * m ) / max( outA, 1e-4 );
             a = outA;
+            dbgDark = 1.0 - T;
+            // Glint: where the cap's normal meets the half vector to the light (above, a little towards the camera),
+            // solved on the cap (tan of the tilt = rel / sqrt(1 - 0.92 s^2)), a spot of 0.15 radii, at least about a
+            // pixel; on smaller beads as wide but as faint (same light), so far beads do not turn into white dots.
+            float3 lightRaw = has_snow_up ? g_SnowUp.xyz - v * 0.6 : -v;
+            float3 toLight = lightRaw * rsqrt( max( dot( lightRaw, lightRaw ), 1e-12 ) );
+            float3 hRaw = toLight - v;
+            float3 hv = hRaw * rsqrt( max( dot( hRaw, hRaw ), 1e-12 ) );
+            float hn = dot( hv, n );
+            float2 u = float2( dot( hv, tq ), dot( hv, bq ) ) / max( hn, 0.05 );
+            float2 relH = u * rsqrt( 1.0 + 0.92 * dot( u, u ) );
+            relH *= min( 1.0, 0.8 * rsqrt( max( dot( relH, relH ), 1e-6 ) ) );
+            float sigma = max( 0.15, 0.8 / max( px, 0.1 ) );
+            float2 dg = rel - relH;
+            float glint = exp( -dot( dg, dg ) / ( sigma * sigma ) ) * min( 0.0225 / ( sigma * sigma ), 1.0 ) *
+                          saturate( hn * 10.0 ) * 1.5 * shine * glintK;
             // The glint on top: white of the world's light over everything below, so it only brightens.
-            float g = saturate( glint * m );
+            float g = saturate( glint * m * worldLight );
             float glintA = 1.0 - ( 1.0 - a ) * ( 1.0 - g );
-            colour = ( colour * a * ( 1.0 - g ) + g_CarWeather.y * g ) / max( glintA, 1e-4 );
+            colour = ( colour * a * ( 1.0 - g ) + worldLight * g ) / max( glintA, 1e-4 );
             a = glintA;
+            dbgGlint = g;
         }
-        // 15.3m: far away the drops keep their real size (as in current racing games). Where DropLayer fades them out
-        // (radius under 2.5 px) their effect stays as on real wet paint, instead of plain smooth gloss: the beads break up
-        // the mirror ('[Weather] CarDropFar': softer, a little brighter, their round caps see more sky), and now and then
-        // one catches a bright light ('[Weather] CarDropGlints'): a point of about one pixel, fixed to the drops, only
-        // where the reflection in its tilted direction is bright for the light of the world (sky, sun, lamps; at night the
-        // threshold drops with the world light, so lamps still glint), in the colour of what it reflects (15.3o). Its
-        // strength follows the area of a drop on the screen: a drop of a fraction of a pixel gives only a faint glint,
-        // far away none (15.3o: before, every glint was a full pixel at any distance, far cars looked spotted).
-        float hidS = 1.0 - smoothstep( 1.0, 2.5, 0.17 / dropAa ); // small drops: mean radius 0.17 cells
-        float hidL = 1.0 - smoothstep( 1.0, 2.5, 0.34 / dropAa ); // large drops: twice the cell
-        float dbgRough = 0.0, dbgGlint = 0.0; // test view '[Weather] SnowDebug = 5': red roughening, green glints
-        if ( g_CarDropFar.x > 0.0 && hidL > 0.0 )
+        // V2 (replaces the roughening of 15.3m, which mixed up to 60 % of a soft frame with at least 30 % sky and laid it
+        // brighter over the paint, B48): beads too small to draw take their share of the sharp mirror and give it back
+        // softer (2.5 levels), and their rims darken a little of the paint under them.
+        float farK = saturate( cover * g_CarDropFar.x );
+        if ( farK > 0.0 )
         {
-            // Share of the paint under faded beads: area per cell 0.09 (small) and 0.027 (large, 0.3 of the chance).
-            float area = density * 0.9 * ( 0.09 * hidS + 0.027 * hidL );
-            float rough = min( area * 3.0 * g_CarDropFar.x, 0.6 );
-            float soft = max( g_Params.z, 0.0 ) + 2.5; // blur level of the frame (the name 'level' is the drop grid here)
+            float soft = max( g_Params.z, 0.0 ) + 2.5;
             float3 blurColour;
             if ( g_Shape.z > 0.5 )
                 blurColour = g_Chain.SampleLevel( g_SceneSampler, p * 0.5 + 0.5, clamp( soft - 1.0, 0.0, g_Shape.w ) ).rgb;
             else
                 blurColour = g_Scene.SampleLevel( g_SceneSampler, p * 0.5 + 0.5, max( soft - g_Shape.y, 0.0 ) ).rgb;
-            blurColour = lerp( blurColour, sky_seen, has_up ? max( sky_amount, 0.3 ) : sky_amount );
-            colour = lerp( colour, blurColour, rough );
-            float k = saturate( rough * 0.25 * shine );
-            float outA = 1.0 - ( 1.0 - a ) * ( 1.0 - k );
-            colour = ( colour * a * ( 1.0 - k ) + saturate( blurColour * 1.3 ) * k ) / max( outA, 1e-4 );
+            blurColour = lerp( blurColour, sky_seen, sky_amount );
+            colour = lerp( colour, blurColour, farK );
+            float Tf = 1.0 - farK * ( onGlass ? edgeK * 0.45 : lerp( capDark, rimDark, 0.45 ) );
+            float outA = 1.0 - ( 1.0 - a ) * Tf;
+            colour = colour * a * Tf / max( outA, 1e-4 );
             a = outA;
-            dbgRough = rough / 0.6;
         }
-        if ( g_CarDropFar.y > 0.0 && hidS > 0.0 )
+        // 15.3m/o: now and then a faded bead catches a bright light ('[Weather] CarDropGlints'): a point of about one
+        // pixel, fixed to the drops, only where the reflection in its tilted direction is bright for the light of the
+        // world (sky, sun, lamps; at night the threshold drops with the world light, so lamps still glint), in the colour
+        // of what it reflects. B2: the far pattern. Where the beads are too small to draw, the other cells of the same
+        // grid hold dark specks ('[Weather] CarDropSpecks'): a few beads together, a soft dark point of about one pixel,
+        // so a wet car still looks beaded at 10 to 20 m. Glints and specks fade in and out with their cell (no pop) and
+        // the two levels blend with the distance (no flicker while driving); their strength follows the large beads on
+        // the screen (Paket B: the small ones, far away nothing was left).
+        float specksK = g_CarDrop2.z;
+        float hidFar = max( hidS, hidL );
+        if ( ( g_CarDropFar.y > 0.0 || specksK > 0.0 ) && hidFar > 0.0 )
         {
-            // A grid of the drop space whose cell is about two pixels (two neighbouring levels blended); one cell holds
+            // A grid of the drop space whose cell is 2 to 8 pixels (two neighbouring levels blended); one cell holds
             // 4^level drop cells, so its chance of a glint grows with it. Renewed with the drops (every 5 to 12 s).
-            float gLevel = clamp( log2( 2.0 * dropAa ), 0.0, 8.0 );
+            // B2 fix 2: a spot is drawn in screen pixels (the inverse of the drop derivatives), a soft dot of about one
+            // pixel, so it stays that small on faces seen at a slant too, where the drop space is squeezed on one axis.
+            float gLevel = clamp( log2( 4.0 * dropAa ), 0.0, 8.0 );
+            float dropDet = dq1.x * dq2.y - dq2.x * dq1.y;
+            dropDet = abs( dropDet ) > 1e-10 ? dropDet : 1e-10;
             float gI = floor( gLevel );
             float gF = gLevel - gI;
             float sparkle = 0.0;
+            float speck = 0.0;
             float3 glintColour = float3( 0.0, 0.0, 0.0 );
-            float threshold = 0.45 * max( g_CarWeather.y, 0.1 );
-            float dropPx = 0.17 / dropAa; // radius of a small drop in pixels
+            float threshold = 0.45 * max( worldLight, 0.1 );
             for ( int i = 0; i < 2; ++i )
             {
                 float lv = gI + i;
                 float2 qg = dropQ * exp2( -lv );
                 float2 gc = floor( qg );
-                float cyc = floor( g_CarWeather.w * 0.12 + CarHash( gc + 5.3 + lv ) );
-                float2 seed = gc + lv * 17.1 + cyc * 3.37;
-                float chance = min( density * exp2( 2.0 * lv ) * 0.002 * g_CarDropFar.y, 0.25 );
-                if ( CarHash( seed + 0.7 ) < chance )
+                uint hg = DropCell( gc, 0x51ED270Bu + uint( lv ) * 0x01000193u );
+                float phaseG = g_CarWeather.w * 0.12 + DropUnit( hg );
+                float lifeG = frac( phaseG );
+                uint hs = DropMix( hg ^ ( uint( phaseG ) * 0x27D4EB2Fu ) );
+                uint hs2 = DropNext( hs );
+                uint hs3 = DropNext( hs2 );
+                uint hs4 = DropNext( hs3 );
+                float weight = ( i == 0 ? 1.0 - gF : gF ) * smoothstep( 0.0, 0.08, lifeG ) * ( 1.0 - smoothstep( 0.88, 1.0, lifeG ) );
+                float roll = DropUnit( hs );
+                float area = exp2( 2.0 * lv );
+                float chanceG = min( density * area * 0.002 * g_CarDropFar.y, 0.5 );
+                // Large beads in this cell: a quarter of the drop cells each hold one with chanceL; about one in 33 as a
+                // speck, at most one cell in eight (fine sprinkles, not patches).
+                float chanceD = min( chanceL * area * 0.03, 0.12 ) * step( 1e-3, specksK );
+                float2 at = float2( DropUnit( hs2 ), DropUnit( hs3 ) ) * 0.5 + 0.25;
+                float2 dOff = ( frac( qg ) - at ) * exp2( lv );
+                float2 pOff = float2( dq2.y * dOff.x - dq2.x * dOff.y, dq1.x * dOff.y - dq1.y * dOff.x ) / dropDet;
+                // Gaussian of 0.45 px: its sum over the pixels hardly depends on where it falls between them (no flicker).
+                float spot = exp( -2.5 * dot( pOff, pOff ) ) * weight;
+                if ( roll < chanceG )
                 {
-                    float2 at = float2( CarHash( seed + 2.9 ), CarHash( seed + 8.3 ) ) * 0.6 + 0.2;
-                    float dotR = length( ( frac( qg ) - at ) / ( 0.35 * max( exp2( -lv ) * 2.0 * dropAa, 0.5 ) ) );
                     // The bead's cap reflects a tilted direction: a random shift of the lookup on the frame.
-                    float2 tilt = float2( CarHash( seed + 4.1 ), CarHash( seed + 6.7 ) ) - 0.5;
+                    float2 tilt = float2( DropUnit( hs4 ), DropUnit( DropNext( hs4 ) ) ) - 0.5;
                     float2 pg = clamp( p + tilt * 0.5, -0.99, 0.99 );
                     float3 seen = g_Scene.SampleLevel( g_SceneSampler, pg * 0.5 + 0.5, max( g_Params.z + 1.0 - g_Shape.y, 0.0 ) ).rgb;
                     seen = lerp( seen, sky_seen, has_up && tilt.y > 0.0 ? sky_amount : 0.0 );
-                    float bright = saturate( ( dot( seen, float3( 0.2126, 0.7152, 0.0722 ) ) - threshold ) / threshold * 1.2 );
-                    float one = ( 1.0 - smoothstep( 0.6, 1.0, dotR ) ) * bright * ( i == 0 ? 1.0 - gF : gF );
+                    float brightG = saturate( ( dot( seen, lum ) - threshold ) / threshold * 1.2 );
+                    float one = spot * brightG;
                     sparkle += one;
                     glintColour += one * seen / max( max( seen.r, max( seen.g, seen.b ) ), 1e-3 );
                 }
+                else if ( roll < chanceG + chanceD )
+                    speck += spot;
+            }
+            // Dark specks: as a bead of the kind, without the contrast of the paint and at most 25 % (glass 30 %).
+            float speckDark = saturate( speck * hidL * specksK ) * ( onGlass ? 0.3 : min( edgeK * 1.06, 0.25 ) );
+            if ( speckDark > 0.0 )
+            {
+                float Ts = 1.0 - speckDark;
+                float outA = 1.0 - ( 1.0 - a ) * Ts;
+                colour = colour * a * Ts / max( outA, 1e-4 );
+                a = outA;
+                dbgDark = max( dbgDark, speckDark );
             }
             glintColour /= max( sparkle, 1e-4 );
-            float g = saturate( sparkle * hidS * shine * 0.35 * saturate( dropPx * dropPx * 1.5 ) );
-            dbgGlint = g;
+            float glintFar = onGlass ? glassShine : lerp( 1.0, paintShine, 0.5 );
+            float g = saturate( sparkle * hidFar * shine * 0.35 * glintFar * saturate( pxML * 2.5 ) );
+            dbgGlint = max( dbgGlint, g );
             float glintA = 1.0 - ( 1.0 - a ) * ( 1.0 - g );
             colour = ( colour * a * ( 1.0 - g ) + glintColour * g ) / max( glintA, 1e-4 );
             a = glintA;
         }
+        // Test view '[Weather] SnowDebug = 5': red darkening by the lens (0.3 = full), green glints (beads and far ones),
+        // blue share of the paint under beads too small to draw (x 5).
         if ( g_CarWeather3.y > 4.5 )
-            return float4( dbgRough, dbgGlint, 0.0, 1.0 );
+            return float4( saturate( dbgDark / 0.3 ), dbgGlint, saturate( farK * 5.0 ), 1.0 );
     }
 
     // Test view '[Weather] SnowDebug = 3': red = face points up (gets snow), blue = points down, black = up unknown.
     if ( g_CarWeather3.y > 2.5 && g_CarWeather3.y < 3.5 )
     {
-        float facingUp = has_up ? dot( n, g_Up.xyz * g_CarWeather3.x ) : 0.0;
+        float facingUp = has_snow_up ? dot( n, g_SnowUp.xyz ) : 0.0;
         return float4( saturate( facingUp ), 0.0, saturate( -facingUp ), 1.0 );
     }
 
@@ -1668,12 +1872,13 @@ float4 MainPS( PixelIn input ) : SV_Target
     // even, smaller = more varied), '[Weather] CarSnowBright' = brightness; neutral grey-white, lit like the world.
     // B42: no snow on glass (texels of the glass texture here; glass parts get no snow amount from the driver): a car
     // window keeps clear, and a window face the game leaves out showed as a clear wedge next to white glass.
-    if ( g_CarWeather.x > 0.0 && has_up && !glass_pixel )
+    // B50: up = the world's up (g_SnowUp), so the snow lies on top of the car as it lies, also when it is on its side or roof.
+    if ( g_CarWeather.x > 0.0 && has_snow_up && !glass_pixel )
     {
-        float upDot = dot( n, g_Up.xyz * g_CarWeather3.x );
+        float upDot = dot( n, g_SnowUp.xyz );
         float slope = smoothstep( 0.15, 0.95, upDot );
         // B43: snow driven onto the front (bumper, nose, lamps): faces pointing forward get it too, not only those pointing up.
-        float frontDot = dot( n, g_CarFront.xyz * g_CarWeather3.x );
+        float frontDot = dot( n, g_CarFront.xyz ); // B50: -z of the part as checked in B43 (sign +1), no vote any more
         slope = max( slope, smoothstep( 0.2, 0.85, frontDot ) * saturate( 1.0 + upDot * 2.0 ) * g_CarFront.w );
         if ( slope > 0.0 )
         {
@@ -1711,7 +1916,7 @@ float4 MainPS( PixelIn input ) : SV_Target
     inline constexpr char PRECIP[] = R"hlsl(
 cbuffer PrecipConstants : register( b0 )
 {
-    float4 g_Target; // 0, 0, 1 / width, 1 / height of the game
+    float4 g_Target; // 1 / width, 1 / height of the frame copy (rain), 1 / width, 1 / height of the game
     float4 g_Viewport; // fx, fy, cx, cy of the game projection
     row_major float4x4 g_ClipOfView;
     float4 g_CamPos; // xyz camera in the world, w size of the box (m)
@@ -1722,14 +1927,89 @@ cbuffer PrecipConstants : register( b0 )
     float4 g_CamVel; // xyz velocity of the camera (m/s, world), w width of a particle (m)
     float4 g_Colour; // rgb light of the particles, a opacity
     float4 g_Extra; // x lightning flash, y least width in pixels, z longest streak (m), w unused
+    float4 g_Soft; // rain (16.4e): x blur near (pixels at 1/z - 1/focus = 1), y 1 / focus (1/m), z blur far (pixels from 15 m), w far fade exponent
+    float4 g_Refract; // rain (16.4e): x 1 = colour from the frame copy, y lift of the background, z share of the light rgb of g_Colour, w unused
+    // Cabin of the driver's car (B49, BUGS.md section 41), only in the cockpit view: in the space of the car (x right, y up,
+    // z forward, from its centre). Origin xyz centre of the car in the world, w 0 off, 1 leave out, 2 test (red).
+    float4 g_CabinOrigin;
+    float4 g_CabinRight; // xyz right of the car, w half inner width (m)
+    float4 g_CabinUp; // xyz up, w floor (m)
+    float4 g_CabinFwd; // xyz forward, w rear end (m, seat back or wind shadow)
+    float4 g_CabinShield; // windscreen: x z of the top edge, y height of the top edge, z rake (z per m down), w farthest z forward
+    float4 g_CabinTop; // top: x at the windscreen, y rise per m back (wind shadow), z highest, w soft edge (m)
 };
+
+// Rain in the light of the cars (16.4f, REFLEXION-WETTER.md 16.4g): the headlight model of the scene shader (doc/LICHT.md 7.2,
+// light map in the ground plane of the light, minus height) and the tail light glow (LICHT.md 9.5), here per vertex of a
+// streak. The matrices take the metric view space of PrecipVS (ToView) to the light space of each light: rigid (rotation and
+// translation), so row 3 is the eye in light space; the lamp sits at the origin of its light space.
+cbuffer PrecipLights : register( b1 )
+{
+    float4 g_LShape; // x strength ('[Weather] PrecipHeadlights' x gain), y forward gain, z tail light share, w night minimum
+    int4 g_LCount; // x car lights (0 = the player's when lit, then the others), y tail glows
+    float4 g_LRearShape; // as g_RearShape of the scene: rear offset, reach, lamp x, lamp spread
+    float4 g_LUnused;
+    float4 g_LColour[17];
+    float4 g_LScale[17]; // x scale x, y scale z, z scale y (the player's with the high beam factors)
+    row_major float4x4 g_LViewToLight[17];
+    float4 g_LRearLeft[16]; // w: offset of this glow, 0 = g_LRearShape.x
+    float4 g_LRearRight[16];
+    row_major float4x4 g_LRearViewToLight[16];
+};
+
+Texture2D g_Back : register( t0 ); // rain: the frame before the precipitation (16.4e)
+SamplerState g_BackSampler : register( s0 );
+Texture2D g_HeadMap : register( t1 ); // rain (16.4f): the light map of the scene (R8, 128 x 128)
+SamplerState g_HeadSampler : register( s1 );
 
 struct PrecipOut
 {
     float4 m_Position : SV_Position;
     float2 m_Uv : TEXCOORD0; // along from the start of the capsule, across (pixels)
     nointerpolation float3 m_Seg : TEXCOORD1; // length, radius (pixels), opacity
+    nointerpolation float m_Cabin : TEXCOORD2; // B49 test picture: > 0 = in the cabin (drawn red)
+    float4 m_Light : TEXCOORD3; // rain (16.4f): rgb light of the cars at this end of the streak, a least brightness at night
 };
+
+// 16.4f: light of the cars at a point of the view space of PrecipVS. Car lights as the scene (map, height, colour) times a
+// forward scattering: seen against the light (lamp -> drop -> eye in a line) brighter by up to 1 + g_LShape.y. Tail and brake
+// lights as the glow of the scene, times g_LShape.z.
+float3 PrecipCarLight( float3 v )
+{
+    float3 sum = float3( 0.0, 0.0, 0.0 );
+    for ( int i = 0; i < g_LCount.x; ++i )
+    {
+        float3 l = mul( float4( v, 1.0 ), g_LViewToLight[i] ).xyz;
+        float iz = l.z * g_LScale[i].y;
+        float ix = l.x * g_LScale[i].x;
+        if ( iz > 0.5 && iz < 126.5 && abs( ix ) < 62.5 )
+        {
+            float map = g_HeadMap.SampleLevel( g_HeadSampler, float2( ( ix + 64.5 ) / 128.0, ( iz + 0.5 ) / 128.0 ), 0 ).r * 255.0;
+            float factor = max( map - abs( l.y * g_LScale[i].z ), 0.0 ) / 256.0;
+            float3 toEye = g_LViewToLight[i][3].xyz - l;
+            float c = dot( l, toEye ) * rsqrt( max( dot( l, l ) * dot( toEye, toEye ), 1e-6 ) );
+            float f = saturate( 0.5 + 0.5 * c );
+            f *= f;
+            f *= f;
+            sum += g_LColour[i].rgb * factor * ( 1.0 + g_LShape.y * f );
+        }
+    }
+    for ( int r = 0; r < g_LCount.y; ++r )
+    {
+        float3 rear = mul( float4( v, 1.0 ), g_LRearViewToLight[r] ).xyz;
+        float d = rear.z - ( g_LRearLeft[r].w > 0.0 ? g_LRearLeft[r].w : g_LRearShape.x );
+        if ( d > -0.3 && d < g_LRearShape.y * 6.0 )
+        {
+            float along = exp( -max( d, 0.0 ) / g_LRearShape.y ) * saturate( ( d + 0.3 ) / 0.3 );
+            float up = exp( -abs( rear.y ) / 1.2 );
+            float spread = g_LRearShape.w * ( 1.0 + max( d, 0.0 ) * 0.5 );
+            float left = exp( -( rear.x - g_LRearShape.z ) * ( rear.x - g_LRearShape.z ) / ( spread * spread ) );
+            float right = exp( -( rear.x + g_LRearShape.z ) * ( rear.x + g_LRearShape.z ) / ( spread * spread ) );
+            sum += ( g_LRearLeft[r].rgb * left + g_LRearRight[r].rgb * right ) * ( along * up * g_LShape.z );
+        }
+    }
+    return sum * g_LShape.x;
+}
 
 uint PHash( uint x )
 {
@@ -1752,12 +2032,29 @@ float3 ToView( float3 world )
     return float3( dot( d, g_Right.xyz ), dot( d, g_Up.xyz ), -dot( d, g_Fwd.xyz ) );
 }
 
+// B49: how deep a point of the world lies in the cabin, 0 outside ... 1 at least the soft edge inside. The cabin: between
+// the doors, from the floor up to the top, from the rear end forward to the windscreen (raked: lower down it lies farther
+// forward). Top: closed roof flat at the roof; open, at the top edge of the windscreen, rising behind it with the speed
+// (air flows over the screen, the wind shadow reaches farther back and higher). driver.cpp PrecipCabinCut is the same on
+// the CPU (share for the log): change both.
+float CabinCut( float3 world )
+{
+    float3 d = world - g_CabinOrigin.xyz;
+    float3 q = float3( dot( d, g_CabinRight.xyz ), dot( d, g_CabinUp.xyz ), dot( d, g_CabinFwd.xyz ) );
+    float top = min( g_CabinTop.x + g_CabinTop.y * max( g_CabinShield.x - q.z, 0.0 ), g_CabinTop.z );
+    float front = min( g_CabinShield.x + max( g_CabinShield.y - q.y, 0.0 ) * g_CabinShield.z, g_CabinShield.w );
+    float inside = min( min( g_CabinRight.w - abs( q.x ), q.y - g_CabinUp.w ), min( min( top - q.y, front - q.z ), q.z - g_CabinFwd.w ) );
+    return saturate( inside / g_CabinTop.w );
+}
+
 PrecipOut PrecipVS( uint vid : SV_VertexID, uint iid : SV_InstanceID )
 {
     PrecipOut o;
     o.m_Position = float4( 0.0, 0.0, -1.0, 1.0 );
     o.m_Uv = float2( 0.0, 0.0 );
     o.m_Seg = float3( 1.0, 1.0, 0.0 );
+    o.m_Cabin = 0.0;
+    o.m_Light = float4( 0.0, 0.0, 0.0, 0.0 );
 
     bool snow = g_Right.w > 1.5;
     float box = g_CamPos.w;
@@ -1777,8 +2074,24 @@ PrecipOut PrecipVS( uint vid : SV_VertexID, uint iid : SV_InstanceID )
     float edge = max( max( abs( offset.x ), abs( offset.y ) ), abs( offset.z ) ) / box;
     float fade = saturate( ( 0.5 - edge ) * 8.0 );
 
+    // B49: in the cockpit view leave out what lies in the cabin, head or tail of the streak (fainter at the soft edge).
+    float3 tailWorld = p - ( fall - g_CamVel.xyz ) * g_Fall.w;
+    float cabin = 0.0;
+    if ( g_CabinOrigin.w > 0.5 )
+    {
+        cabin = max( CabinCut( p ), CabinCut( tailWorld ) );
+        if ( g_CabinOrigin.w < 1.5 )
+        {
+            if ( cabin >= 1.0 )
+                return o;
+            fade *= 1.0 - cabin;
+        }
+        else
+            o.m_Cabin = cabin;
+    }
+
     float3 head = ToView( p );
-    float3 tail = ToView( p - ( fall - g_CamVel.xyz ) * g_Fall.w );
+    float3 tail = ToView( tailWorld );
     float3 along = tail - head;
     float alongLength = length( along );
     if ( alongLength > g_Extra.z )
@@ -1792,10 +2105,20 @@ PrecipOut PrecipVS( uint vid : SV_VertexID, uint iid : SV_InstanceID )
     float2 axis = st - sh;
     float axisLength = length( axis );
     float widthTrue = g_CamVel.w * g_Viewport.x / ch.z;
-    float width = max( widthTrue, g_Extra.y );
+    float core = max( widthTrue, g_Extra.y );
+    float width = core;
     float cover = saturate( widthTrue / g_Extra.y ); // thinner than the least width: fainter instead
+    float spread = 1.0;
     if ( !snow )
-        cover = sqrt( cover ); // rain catches the light: far streaks stay visible (16.4c)
+    {
+        // Rain catches the light: far streaks stay visible (16.4c, square root by default '[Weather] PrecipFarFade').
+        cover = pow( cover, g_Soft.w );
+        // Soft by distance (16.4e): out of focus near the camera (grows with 1/z - 1/focus), blurred far (from 3 m, full
+        // at 15 m). The same water over the wider streak: fainter by core / width.
+        float blur = g_Soft.x * max( 1.0 / ch.z - g_Soft.y, 0.0 ) + g_Soft.z * saturate( ( ch.z - 3.0 ) / 12.0 );
+        width = core + blur;
+        spread = core / width;
+    }
     float2 dir = axisLength > 1e-3 ? axis / axisLength : float2( 0.0, 1.0 );
     float2 perp = float2( -dir.y, dir.x );
 
@@ -1810,8 +2133,15 @@ PrecipOut PrecipVS( uint vid : SV_VertexID, uint iid : SV_InstanceID )
     float total = axisLength + width;
     o.m_Uv = float2( q.x * total, q.y * width * 0.5 );
     // A long streak spreads the same water over more pixels: fainter.
-    float energy = snow ? 1.0 : saturate( 2.0 * width / max( axisLength, width ) + 0.7 );
-    o.m_Seg = float3( total, width * 0.5, g_Colour.a * fade * cover * energy * lerp( 0.6, 1.0, r2.z ) );
+    float energy = snow ? 1.0 : saturate( 2.0 * core / max( axisLength, core ) + 0.7 );
+    o.m_Seg = float3( total, width * 0.5, g_Colour.a * fade * cover * spread * energy * lerp( 0.6, 1.0, r2.z ) );
+    if ( !snow )
+    {
+        // 16.4f: the light of the cars at this end of the streak (head or tail), between them interpolated. At night a least
+        // brightness, full up to 3 m, 0.3 of it from 15 m: near rain stays faintly visible without light.
+        o.m_Light.rgb = PrecipCarLight( lerp( head, tail, q.x ) );
+        o.m_Light.a = g_LShape.w * lerp( 1.0, 0.3, saturate( ( w - 3.0 ) / 12.0 ) );
+    }
     return o;
 }
 
@@ -1821,11 +2151,51 @@ float4 PrecipPS( PrecipOut input ) : SV_Target
     float radius = input.m_Seg.y;
     float dx = max( max( radius - input.m_Uv.x, input.m_Uv.x - ( total - radius ) ), 0.0 );
     float d = length( float2( dx, input.m_Uv.y ) ) / radius;
-    float a = ( 1.0 - smoothstep( 0.25, 1.0, d ) ) * input.m_Seg.z;
-    if ( g_Right.w < 1.5 )
-        a *= lerp( 1.0, 0.6, saturate( input.m_Uv.x / total ) ); // rain: the head is brightest
+    if ( input.m_Cabin > 0.0 )
+    {
+        // B49 test picture ('[Weather] PrecipCabin = 2'): particles in the cabin red, clearly visible.
+        float testA = ( 1.0 - smoothstep( 0.25, 1.0, d ) ) * max( input.m_Seg.z, 0.6 );
+        clip( testA - 0.002 );
+        return float4( 1.0, 0.1 + 0.4 * ( 1.0 - input.m_Cabin ), 0.1, testA );
+    }
+    if ( g_Right.w > 1.5 )
+    {
+        // Snow as before 16.4e.
+        float snowA = ( 1.0 - smoothstep( 0.25, 1.0, d ) ) * input.m_Seg.z;
+        clip( snowA - 0.002 );
+        return float4( g_Colour.rgb * ( 1.0 + g_Extra.x ), snowA );
+    }
+
+    // Rain (16.4e): a Gaussian like cross section (exp(-3 d^2), lowered to 0 at the edge) instead of a drawn line.
+    float a = saturate( ( exp( -3.0 * d * d ) - 0.0498 ) * ( 1.0 / 0.9502 ) ) * input.m_Seg.z;
+    a *= lerp( 1.0, 0.6, saturate( input.m_Uv.x / total ) ); // the head is brightest
     clip( a - 0.002 );
-    return float4( g_Colour.rgb * ( 1.0 + g_Extra.x ), a );
+    float3 colour = g_Colour.rgb;
+    if ( g_Refract.x > 0.5 )
+    {
+        // A drop is a small lens: it shows the scene behind it, blurred and a little brighter, plus a little of the light
+        // around (sky). Before a dark ground the streak is dark, before the sky bright. Five taps over a few pixels.
+        float2 uv = input.m_Position.xy * g_Target.xy;
+        float2 tap = ( radius + 3.0 ) * g_Target.zw;
+        float3 back = g_Back.SampleLevel( g_BackSampler, uv, 0.0 ).rgb * 2.0;
+        back += g_Back.SampleLevel( g_BackSampler, uv + float2( tap.x, 0.0 ), 0.0 ).rgb;
+        back += g_Back.SampleLevel( g_BackSampler, uv - float2( tap.x, 0.0 ), 0.0 ).rgb;
+        back += g_Back.SampleLevel( g_BackSampler, uv + float2( 0.0, tap.y ), 0.0 ).rgb;
+        back += g_Back.SampleLevel( g_BackSampler, uv - float2( 0.0, tap.y ), 0.0 ).rgb;
+        colour = back * ( ( 1.0 + g_Refract.y ) / 6.0 ) + g_Colour.rgb * g_Refract.z;
+    }
+    colour *= 1.0 + g_Extra.x;
+
+    // 16.4f: the night least and the light of the cars on top of the colour from behind. The frame is 8 bit UNORM: a colour
+    // above 1 would be cut before the blend; brighter than 1 the streak gets more opaque instead (about the same light added).
+    colour = max( colour, input.m_Light.a * float3( 0.9, 0.95, 1.0 ) ) + input.m_Light.rgb;
+    float peak = max( max( colour.r, colour.g ), colour.b );
+    if ( peak > 1.0 )
+    {
+        a = min( a * peak, max( a, 0.9 ) );
+        colour /= peak;
+    }
+    return float4( colour, a );
 }
 )hlsl";
 
@@ -2560,6 +2930,165 @@ float4 FillPS( float4 position : SV_Position ) : SV_Target
     float3 base = frame.a > 0.98 ? frame.rgb : ClearOf( p.x, y < 0.5 * ( upper.w + lower.w ) );
     float3 colour = saturate( frame.rgb + ( fill - base ) * frame.a );
     return float4( lerp( colour, fill, seam ), 1.0 );
+}
+)hlsl";
+
+    // Cloud layers in front of the sky dome (REFLEXION-WETTER.md 16.8, Paket F). Drawn once per view between the sky (and its
+    // edge fill, B32) and the world (start of the first queue run), so the world covers them. Per pixel the ray of the view is
+    // cut with a scud plane and three cloud slabs above the camera (three samples over the thickness of each); the density comes
+    // from a tileable noise texture made at the start (RGBA: r, b, a three base patterns, g finer detail), moved by the wind.
+    // The layers lie in the world with their own scales, so the near ones pass faster when driving (parallax).
+    // Output premultiplied (One, InvSrcAlpha).
+    inline constexpr char CLOUDS[] = R"hlsl(
+cbuffer CloudConstants : register( b0 )
+{
+    float4 g_Viewport; // fx, fy, cx, cy of the game
+    row_major float4x4 g_ViewOfClip;
+    float4 g_Scale; // xy game pixels per render pixel, z test view ('[Weather] CloudDebug'), w lightning 0..1
+    float4 g_WorldX; // view -> world x
+    float4 g_WorldY; // view -> world y (up)
+    float4 g_WorldZ; // view -> world z
+    float4 g_Layer[4]; // 0 scud, 1..3 cloud layers: x height of the base above the camera (m), y cover 0..1, z 1 / tile size (1/m), w opacity (0 = off)
+    float4 g_Offset[4]; // xy camera and wind drift in tiles (wrapped), z base pattern (0 r, 1 b, 2 a), w haze towards the horizon colour (far layers)
+    float4 g_Sun; // xyz sun direction in the world, w 1 = a sun above the horizon
+    float4 g_Lit; // rgb lit top of the clouds, w softness of their edge
+    float4 g_Shade; // rgb underside of a thick cloud, w -
+    float4 g_Horizon; // rgb horizon (fog colour of the world, graded), w how much the far clouds take of it (0 = no fog colour known)
+    float4 g_Fade; // x sin elevation where the clouds are gone, y sin elevation of full opacity, z denser towards the horizon, w max distance (m)
+    float4 g_Flash; // xyz direction of the lightning in the world, w its reach (1 - cos of the angle)
+    float4 g_Volume; // x thickness of a layer (share of its height), y step towards the sun (tiles), z scud colour (share from the underside
+                     // to the lit top), w softness of the edges ('[Weather] CloudSoftness', W1)
+};
+
+Texture2D g_Noise : register( t0 );
+SamplerState g_NoiseSampler : register( s0 );
+
+struct CloudOut
+{
+    float4 m_Position : SV_Position;
+};
+
+CloudOut CloudVS( uint id : SV_VertexID )
+{
+    CloudOut output;
+    float2 corner = float2( ( id << 1 ) & 2, id & 2 );
+    output.m_Position = float4( corner.x * 2.0 - 1.0, 1.0 - corner.y * 2.0, 0.0, 1.0 );
+    return output;
+}
+
+float Pattern( float4 t, float which )
+{
+    return which < 0.5 ? t.r : ( which < 1.5 ? t.b : t.a );
+}
+
+float4 CloudPS( CloudOut input ) : SV_Target
+{
+    float2 game = input.m_Position.xy * g_Scale.xy;
+    float3 ray = mul( float4( ( game.x - g_Viewport.z ) / g_Viewport.x, ( game.y - g_Viewport.w ) / g_Viewport.y, 1.0, 0.0 ), g_ViewOfClip ).xyz;
+    float3 dir = normalize( float3( dot( g_WorldX.xyz, ray ), dot( g_WorldY.xyz, ray ), dot( g_WorldZ.xyz, ray ) ) );
+    float up = dir.y;
+    float safe_up = max( up, 1e-3 );
+    // Gone towards the horizon (the dome keeps its painted horizon), no hard edge.
+    float fade = smoothstep( g_Fade.x, g_Fade.y, up );
+    // Below the clouds (mostly the lower half of the screen, the world covers it later): no work, except in the test view.
+    if ( fade <= 0.0 && g_Scale.z < 0.5 )
+        discard;
+    float horizon = 1.0 - smoothstep( 0.0, 0.35, up );
+    float2 sun_xz = g_Sun.xz / max( length( g_Sun.xz ), 1e-3 );
+    float silver = g_Sun.w * pow( saturate( dot( dir, g_Sun.xyz ) ), 16.0 );
+    float glow = g_Scale.w * ( 0.3 + 1.5 * saturate( 1.0 - ( 1.0 - dot( dir, g_Flash.xyz ) ) / max( g_Flash.w, 1e-3 ) ) );
+    float3 flash_colour = float3( 0.85, 0.88, 1.0 );
+    float haze_known = g_Horizon.w > 0.0 ? 1.0 : 0.0;
+
+    float3 colour = float3( 0.0, 0.0, 0.0 );
+    float alpha = 0.0;
+
+    float soft = g_Volume.w;
+
+    // Scud (rain, storm): low ragged fragments, one plane, the nearest of all. W1: soft frayed edges, between underside and top
+    // in colour, rarer (higher threshold) and smaller (finer tile from the CPU).
+    {
+        float dist = min( g_Layer[0].x / safe_up, g_Fade.w );
+        float2 uv = g_Offset[0].xy + dir.xz * ( dist * g_Layer[0].z );
+        float fine = g_Noise.Sample( g_NoiseSampler, uv * 3.0 + float2( 0.5, 0.25 ) ).g;
+        float n = g_Noise.Sample( g_NoiseSampler, uv ).a * 0.6 + fine * 0.4;
+        float d = saturate( ( n - ( 0.78 - 0.12 * g_Layer[0].y ) ) / ( 0.06 * ( 1.0 + 2.0 * soft ) ) );
+        d = d * d * ( 3.0 - 2.0 * d ) * g_Layer[0].w;
+        float3 c = lerp( g_Shade.rgb, g_Lit.rgb, g_Volume.z ) + flash_colour * glow * 0.5;
+        c = lerp( c, g_Horizon.rgb, g_Horizon.w * horizon * horizon );
+        if ( g_Scale.z > 1.5 )
+            c = float3( 1.0, 1.0, 0.0 );
+        colour += ( 1.0 - alpha ) * d * c;
+        alpha += ( 1.0 - alpha ) * d;
+    }
+
+    // Cloud layers, low to high (front to back). Each a slab of g_Volume.x times its height, sampled at three heights:
+    // flat base, dense parts reach higher (column), below dark, on top and towards the sun lit. A slanted ray crosses the
+    // slab over a long way, so the sides of the clouds show near the horizon.
+    [unroll] for ( int i = 1; i < 4; ++i )
+    {
+        float h0 = g_Layer[i].x;
+        float thick = h0 * g_Volume.x;
+        float mid_dist = min( ( h0 + 0.5 * thick ) / safe_up, g_Fade.w );
+        float2 uv_mid = g_Offset[i].xy + dir.xz * ( mid_dist * g_Layer[i].z );
+        float detail = ( g_Noise.Sample( g_NoiseSampler, uv_mid * 4.0 + float2( 0.37, 0.61 ) * i ).g - 0.5 ) * 0.25;
+        // W1 erosion: a finer noise eats into the edge only (feathery rim, dense inside).
+        float erode = g_Noise.Sample( g_NoiseSampler, uv_mid * 13.0 + float2( 0.71, 0.13 ) * i ).g - 0.5;
+        float n_mid = Pattern( g_Noise.Sample( g_NoiseSampler, uv_mid ), g_Offset[i].z ) + detail;
+        // Self shadow: the density one step towards the sun; where it falls that way, the cloud is lit.
+        float n_sun = Pattern( g_Noise.Sample( g_NoiseSampler, uv_mid + sun_xz * g_Volume.y ), g_Offset[i].z ) + detail;
+        float toward = g_Sun.w * saturate( 0.5 + ( n_mid - n_sun ) * 4.0 );
+        // Cover: share of the sky taken, more towards the horizon; above 0.8 a closed grey ground with structure.
+        float cover = saturate( g_Layer[i].y + ( 1.0 - g_Layer[i].y ) * g_Fade.z * horizon );
+        float threshold = 0.78 - 0.62 * cover;
+        // W1: from cover 0.6 to 0.95 more and more a closed grey deck; the pattern then shades it (soft light and dark areas)
+        // instead of cutting islands out of it.
+        float deck = smoothstep( 0.6, 0.95, cover );
+        float width = g_Lit.w * ( 1.0 + soft );
+        float ramp = 4.0 / ( 1.0 + soft );
+        float haze = saturate( g_Horizon.w * horizon * horizon + g_Offset[i].w * haze_known );
+        [unroll] for ( int k = 0; k < 3; ++k )
+        {
+            float z = ( k + 0.5 ) / 3.0; // 0 base ... 1 top of the slab
+            float n = n_mid;
+            if ( k != 1 )
+            {
+                float dist = min( ( h0 + thick * z ) / safe_up, g_Fade.w );
+                float2 uv = g_Offset[i].xy + dir.xz * ( dist * g_Layer[i].z );
+                n = Pattern( g_Noise.Sample( g_NoiseSampler, uv ), g_Offset[i].z ) + detail;
+            }
+            // Soft edge across the threshold (W1: width and ramp from 'CloudSoftness'), denser inside, frayed at the rim.
+            float base = saturate( ( n - threshold ) / width + 0.5 );
+            float rim = base * ( 1.0 - base ) * 4.0;
+            base = saturate( base + erode * rim * 1.2 * ( 0.5 + 0.5 * soft ) );
+            base = base * base * ( 3.0 - 2.0 * base );
+            float column = base * 1.15; // top of the cloud in the slab
+            float occupied = saturate( ( column - z * 0.8 ) * ramp );
+            // The deck: the base nearly closed, the upper samples keep the shape.
+            if ( k == 0 )
+                occupied = lerp( occupied, 0.8 + 0.2 * saturate( ( n - 0.3 ) * 2.0 ), deck );
+            float a = occupied * 0.55 * g_Layer[i].w;
+            float light = 0.15 + 0.55 * z + 0.3 * ( 1.0 - saturate( column ) ) + toward * 0.4;
+            // Under the deck the pattern as soft brighter (thin) and darker (thick) areas.
+            light += ( threshold + 0.1 - n ) * 0.9 * deck;
+            float3 c = lerp( g_Shade.rgb, g_Lit.rgb, saturate( light ) );
+            c += g_Lit.rgb * silver * ( 1.0 - saturate( column ) ) * 0.8;
+            // Lightning from inside: the whole deck a little, around the flash much more.
+            c += flash_colour * glow * occupied;
+            // Far clouds and the higher layers into the haze of the horizon.
+            c = lerp( c, g_Horizon.rgb, haze );
+            if ( g_Scale.z > 1.5 )
+                c = float3( i == 1, i == 2, i == 3 ) * ( 0.4 + 0.6 * z );
+            colour += ( 1.0 - alpha ) * a * c;
+            alpha += ( 1.0 - alpha ) * a;
+        }
+    }
+    colour *= fade;
+    alpha *= fade;
+    // Test view: only the cloud layers, on black.
+    if ( g_Scale.z > 0.5 )
+        return float4( colour, 1.0 );
+    return float4( colour, alpha );
 }
 )hlsl";
 }

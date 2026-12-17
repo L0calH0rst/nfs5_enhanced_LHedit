@@ -10,6 +10,8 @@
 #include <d3d11_1.h>
 #include <dxgi1_5.h>
 
+#include "paint_mask.h"
+
 #include <array>
 #include <chrono>
 #include <cstdint>
@@ -22,6 +24,7 @@
 #include <vector>
 
 #include "d3d7_state.h"
+#include "frame_log.h"
 
 namespace dx11z
 {
@@ -198,6 +201,9 @@ namespace dx11z
         float m_Weather[4];
         float m_Weather2[4];
         float m_SnowToWorld[16];
+        // Wet surfaces (16.2a): x darkening 1 - factor (0 = none), y class (1 road, 2 rough, 3 other track), z test view
+        // ('[Wet] WetDebug'), w wet amount (for 16.2b).
+        float m_Wet[4];
         // The light arrays come last: a draw uploads only the head of the block and the first m_Extra[0] / m_Rear[0] entries of each array.
         float m_ExtraColour[16][4];
         float m_ExtraViewToLight[16][16];
@@ -206,9 +212,9 @@ namespace dx11z
         float m_RearViewToLight[16][16];
     };
 
-    static_assert( offsetof( DrawConstants, m_ExtraColour ) == 496 && offsetof( DrawConstants, m_ExtraViewToLight ) == 752 &&
-        offsetof( DrawConstants, m_RearLeft ) == 1776 && offsetof( DrawConstants, m_RearRight ) == 2032 &&
-        offsetof( DrawConstants, m_RearViewToLight ) == 2288 && sizeof( DrawConstants ) == 3312, "DrawConstants must match the fxc listing of shaders::SCENE" );
+    static_assert( offsetof( DrawConstants, m_ExtraColour ) == 512 && offsetof( DrawConstants, m_ExtraViewToLight ) == 768 &&
+        offsetof( DrawConstants, m_RearLeft ) == 1792 && offsetof( DrawConstants, m_RearRight ) == 2048 &&
+        offsetof( DrawConstants, m_RearViewToLight ) == 2304 && sizeof( DrawConstants ) == 3328, "DrawConstants must match the fxc listing of shaders::SCENE" );
 
     struct Texture
     {
@@ -234,6 +240,8 @@ namespace dx11z
         std::uint64_t m_Bytes = 0;
         // FNV-1a over the converted top level, names the texture in the measure log.
         std::uint32_t m_Hash = 0;
+        // B42: the game's paint mask of a car texture page (paint_mask.h), set on upload from the pool pixels.
+        std::shared_ptr<const paint_mask::Mask> m_PaintMask;
         ComPtr<ID3D11Texture2D> m_Texture;
         ComPtr<ID3D11ShaderResourceView> m_View;
     };
@@ -384,7 +392,10 @@ namespace dx11z
         // '[Lights] HeadlightsOpponentsRange': reach of the opponents' light as a share of the game's map (1 = as the player's).
         float m_ConfigOpponentsRange = 1.5f;
         // '[Lights] CarLightRadius': cars this close to the camera can light the road (was fixed 100).
-        float m_ConfigCarLightRadius = 250.0f;
+        float m_ConfigCarLightRadius = 300.0f;
+        // '[Lights] CarLightFadeStart' (9.11e): car lights fade out (smoothstep) from here to CarLightRadius instead of a hard cut;
+        // at or beyond the radius the cut stays hard as before.
+        float m_ConfigCarLightFadeStart = 150.0f;
         int m_ConfigMaxCarLights = 16; // [Lights] MaxCarLights: active car lights (opponents and traffic), 1 to MAX_CAR_LIGHTS
         int m_ConfigNightGradeBlended = 1; // [Lights] NightGradeBlended: normal blended draws without depth write (foliage fringe) are darkened too
         std::map<std::uint32_t, std::array<std::uint64_t, 3>> m_NightTextures;
@@ -496,6 +507,14 @@ namespace dx11z
         // colour). Default 41, the rigid top of the cabrios: opponents keep it (LFSP swaps it for the animated top 37 on the
         // player's car only), and on their own 256 pages all its triangles read as paint.
         std::vector<int> m_ConfigCarReflMatteSolid;
+        // '[CarReflections] MatteDarkDistance' (B42 Franky): in MatteSolid parts on a car with a dark main colour, triangles
+        // whose four colour samples all lie within this distance (RGB, 0..255) of the main colour are paint (black rear lid of
+        // a 356 Speedster in variant 2). 0 = off (dark cars keep a matte lid, as before).
+        int m_ConfigCarReflMatteDark = 0;
+        // '[CarReflections] PaintMask' (B42, general fix of B28/B38/B42): 1 = matte parts take paint from the game's own paint
+        // mask of the page (tinted texels, Car_BlitShape), the colour and cell rules stay only for pages without a mask.
+        int m_ConfigCarReflPaintMask = 1;
+        int m_PaintMaskLines = 0; // log lines of masks taken by textures
         // '[CarReflections] SkipAlphaMid' (B34): textures whose share of half transparent texels (alpha 32..224) is at least
         // this get no reflection: grilles and meshes (GT1: part 27, 64 x 64, 58 %); their half covered texels reflected like
         // paint, a small texture blown up into a bright block pattern. 0 = off.
@@ -679,7 +698,11 @@ namespace dx11z
             float m_GlassRef = -1.0f;
             float m_Up[3] = {};
             float m_Front[3] = {}; // B43: front of the car in view space
+            float m_SnowUp[3] = {}; // B50: up of the world in view space (the part's own up when the world is not known)
+            float m_UpSign = 1.0f; // B50: +1 = the part's up points with the world up, -1 = against it (drops run to its -y)
             int m_CarFlow = -1; // track of the car (w5: rain drops flow with its speed), -1 = none
+            bool m_Inside = false; // Paket B2: a glass part of the cockpit pass (0x10), beads seen from inside ('CarDropCockpit')
+            bool m_CockpitDry = false; // Paket B2b: any other part of the cockpit pass: no drops, film, wet gloss or snow
             std::vector<CarReflVertex> m_Vertices;
             std::vector<std::uint16_t> m_Indices;
         };
@@ -716,12 +739,54 @@ namespace dx11z
     public:
         // true: drawn by dx11z (16.4 / 16.5), the game's draw is left out.
         bool OnPrecipDraw( int kind, const void * precipitation, bool begin );
+        // Frame log ('[Debug] FrameLogKey'), also for the hooks outside the class.
+        FrameLog & Frames() { return m_FrameLog; }
+        // While the frame log records: draw what is pending before a section starts, so it stays with the section
+        // it was queued in. No effect otherwise.
+        void FlushForFrameLog()
+        {
+            if (m_FrameLog.Recording())
+                Flush();
+        }
     private:
         bool PrecipDrawOwn( int kind, const void * precipitation );
         int m_ConfigPrecip = 1; // '[Weather] Precip' of lfsp.ini: 1 = own rain and snow (16.4 / 16.5), 0 = the game's
         float m_ConfigPrecipRain = 7000.0f; // '[Weather] PrecipRain': rain streaks at full rain
         float m_ConfigPrecipSnow = 5000.0f; // '[Weather] PrecipSnow': flakes at full snow
         float m_ConfigPrecipBright = 1.0f; // '[Weather] PrecipBright': brightness and opacity
+        // Soft rain streaks (16.4e): '[Weather] PrecipOpacity', PrecipNearBlur, PrecipFocus, PrecipFarBlur, PrecipFarFade,
+        // PrecipRefract, PrecipRefractLift, PrecipRefractLight (rain only, snow unchanged).
+        float m_ConfigPrecipOpacity = 0.35f;
+        float m_ConfigPrecipNearBlur = 4.0f;
+        float m_ConfigPrecipFocus = 1.5f;
+        float m_ConfigPrecipFarBlur = 1.0f;
+        float m_ConfigPrecipFarFade = 0.5f;
+        int m_ConfigPrecipRefract = 1;
+        float m_ConfigPrecipRefractLift = 0.5f;
+        float m_ConfigPrecipRefractLight = 0.25f;
+        // Rain in the light of the cars (16.4f, REFLEXION-WETTER.md 16.4g): '[Weather] PrecipHeadlights' strength (0 = off),
+        // PrecipHeadForward gain against the light, PrecipTailLights share of the tail light glow, PrecipNightMin least
+        // brightness at night. Constants b1 of PRECIP (PrecipLightConstants in driver.cpp), counters for the 10 s log.
+        float m_ConfigPrecipHeadlights = 1.0f;
+        float m_ConfigPrecipHeadForward = 3.0f;
+        float m_ConfigPrecipTailLights = 0.5f;
+        float m_ConfigPrecipNightMin = 0.06f;
+        bool PrecipLightsUpload( const float * clip_of_view, float box );
+        ComPtr<ID3D11Buffer> m_PrecipLights;
+        std::uint64_t m_PrecipLitDraws = 0, m_PrecipLitPlayer = 0, m_PrecipLitOthers = 0, m_PrecipLitRear = 0;
+        float m_PrecipLitEye[3] = {}; // the camera in the light space of the player's light at the last lit draw (log)
+        // B49 (BUGS.md §41): '[Weather] PrecipCabin' 1 = in the cockpit view rain and snow in the cabin of the car are left out
+        // (LFSP LfspCabin), 2 = test picture (drawn red instead), 0 = off. Passes and log every 10 s.
+        int m_ConfigPrecipCabin = 1;
+        std::uint64_t m_PrecipCabinPasses[3] = {}; // driver's view with the cabin, rear view mirror, other camera
+        ULONGLONG m_PrecipCabinLogTick = 0;
+        // The frame before the rain (16.4e, PrecipRefract): resolved once per frame just before the first rain draw.
+        bool PrecipCopyBack();
+        ComPtr<ID3D11Texture2D> m_PrecipBack;
+        ComPtr<ID3D11ShaderResourceView> m_PrecipBackView;
+        std::uint32_t m_PrecipBackFlip = 0xFFFFFFFFu;
+        bool m_PrecipBackValid = false;
+        std::uint64_t m_PrecipBackCopies = 0, m_PrecipBackSkipped = 0;
         ComPtr<ID3D11VertexShader> m_PrecipVs;
         ComPtr<ID3D11PixelShader> m_PrecipPs;
         ComPtr<ID3D11Buffer> m_PrecipConstants;
@@ -751,6 +816,56 @@ namespace dx11z
         int m_PrecipMark = 0; // 1 rain, 2 snow: inside R_DrawPrecipitation
         ULONGLONG m_PrecipNextReport = 0;
         void PrecipMeasureBatch();
+        // Cloud layers in front of the sky dome (REFLEXION-WETTER.md 16.8, Paket F): drawn at the start of the first queue run of
+        // a view (after the sky, before the world), main view and rear view mirror. '[Weather] Clouds' 0 off, 1 with weather (not
+        // on a clear track in 'Original'), 2 always; CloudCover and CloudShade per weather (clear, rain, snow, storm,
+        // thunderstorm), CloudColour, CloudHeight (three layers, m above the camera, 0 = layer off), CloudSpeed, CloudHorizon
+        // (degrees above the horizon where they are gone), CloudDebug (1 only the clouds on black, 2 layers red/green/blue);
+        // CloudScud (ragged low fragments per weather), CloudThickness (slab of each layer, share of its height).
+        void DrawClouds( bool main_view );
+        void CloudFrame();
+        bool MakeCloudNoise();
+        int m_ConfigClouds = 1;
+        float m_ConfigCloudCover[5] = { 0.15f, 0.8f, 0.75f, 0.95f, 0.97f };
+        float m_ConfigCloudShade[5] = { 1.0f, 0.62f, 0.85f, 0.45f, 0.38f };
+        std::uint32_t m_ConfigCloudColour = 0xD8DCE2;
+        float m_ConfigCloudHeight[3] = { 600.0f, 1500.0f, 3000.0f };
+        float m_ConfigCloudScud[5] = { 0.0f, 0.5f, 0.3f, 0.9f, 1.0f };
+        float m_ConfigCloudThickness = 0.35f;
+        float m_ConfigCloudSoftness = 1.0f; // W1: edge width and ramp (0 = hard as before W1, 1, up to 3)
+        float m_ConfigCloudSpeed = 1.0f;
+        float m_ConfigCloudHorizon = 2.0f;
+        int m_ConfigCloudDebug = 0;
+        ComPtr<ID3D11VertexShader> m_CloudVs;
+        ComPtr<ID3D11PixelShader> m_CloudPs;
+        ComPtr<ID3D11Buffer> m_CloudConstants;
+        ComPtr<ID3D11BlendState> m_CloudBlend;
+        ComPtr<ID3D11DepthStencilState> m_CloudDepth;
+        ComPtr<ID3D11RasterizerState> m_CloudRaster;
+        ComPtr<ID3D11SamplerState> m_CloudSampler;
+        ComPtr<ID3D11Texture2D> m_CloudNoise;
+        ComPtr<ID3D11ShaderResourceView> m_CloudNoiseView;
+        bool m_CloudNoiseTried = false;
+        std::uint32_t m_CloudFlip = 0xFFFFFFFFu; // frame of m_CloudDone and of the weather in CloudFrame
+        unsigned m_CloudDone = 0; // 1 main view drawn this frame, 2 rear view mirror drawn
+        bool m_CloudOn = false; // the weather of this frame wants clouds
+        float m_CloudCoverNow = 0.0f, m_CloudScudNow = 0.0f; // mixed over the weathers of this frame
+        float m_CloudLit[3] = {}, m_CloudUnder[3] = {}, m_CloudHorizonColour[4] = {}, m_CloudSun[4] = {};
+        float m_CloudWeights[5] = {}; // clear, rain, snow, storm, thunderstorm
+        float m_CloudFlash = 0.0f, m_CloudFlashDir[3] = { 0.0f, 0.5f, 0.87f };
+        double m_CloudDrift[4][2] = {}; // wind drift per layer (0 scud, 1..3 clouds) in the world (m, x and z)
+        int m_CloudStep = 0;
+        bool m_CloudStepHave = false;
+        // Rain and snow of the game's precipitation objects (+ 0, after LFSP's menu and cover), smoothed: the weather of a
+        // track in 'Original' without '[Wet] Enabled'.
+        float m_CloudPrecipRaw[2] = {}, m_CloudPrecip[2] = {};
+        ULONGLONG m_CloudPrecipTick[2] = {}, m_CloudPrecipLast = 0;
+        std::uint32_t m_CloudFog = 0; // fog colour of the last world draw
+        float m_CloudRows[2][9] = {}, m_CloudPosition[2][3] = {}; // last world camera of the main view and the mirror
+        bool m_CloudCameraValid[2] = {};
+        std::uint64_t m_CloudDraws[2] = {}, m_CloudSkipped[3] = {}; // drawn main/mirror; left out: camera, weather clear, no target
+        ULONGLONG m_CloudNextReport = 0;
+        std::uint64_t m_CloudEdgeFills = 0; // B32 sky edge fill run before the clouds (else it would smear them)
         bool CopyCarReflSource();
         void CarReflBatch();
         const std::vector<std::uint32_t> & CarReflCellColours(
@@ -1234,6 +1349,21 @@ namespace dx11z
         // mouse with the depth of the nearest depth tested triangle under it (1 / rhw, the game's metres).
         int m_ProbeKey = 0;
         bool m_ProbeOn = false;
+        // Frame log, '[Debug] FrameLogKey' / 'FrameLogSeconds' in lfsp.ini: the key starts and stops a CSV of the frame
+        // times (frame_log.h); after FrameLogSeconds (0 = until the key) it stops by itself.
+        FrameLog m_FrameLog;
+        int m_FrameLogKey = 0;
+        bool m_FrameLogKeyDown = false;
+        bool m_FrameLogToggle = false;
+        int m_ConfigFrameLogSeconds = 0;
+        void PollFrameLog();
+        // The context for GPU commands (draws, copies, clears, resolves): sets the frame log's timestamp first.
+        ID3D11DeviceContext * GpuContext()
+        {
+            m_FrameLog.Touch();
+            return m_Context.Get();
+        }
+        void LogLines( const std::string & text );
         bool m_ProbeKeyDown = false;
         float m_ProbeX = -1.0f; // game pixels, this frame
         float m_ProbeY = -1.0f;
@@ -1436,12 +1566,34 @@ namespace dx11z
         float m_CarWeatherLight = 1.0f;
         float m_CarWeatherLightNext = 1.0f;
         // Wetness of the track (LFSP LfspWeatherState, PLAN.md 16.1): rain, snow, wetness, snow cover, roof, wind, -, time s.
-        // Only read and logged so far (16.2 uses it).
+        // 16.2a uses the wetness and the roof over the camera for the wet track surfaces.
         float m_WeatherState[8] = {};
         bool m_WeatherStateOn = false;
         ULONGLONG m_WeatherStateNextReport = 0;
-        float m_CarUpVote = 0.0f; // > 0: "up" of the car (row 1 of object x view) points to the camera side, as expected
-        std::uint64_t m_CarUpVotes[2] = {}; // draws with the camera on the "up" side, on the other side
+        // Wet surfaces darker (16.2a, REFLEXION-WETTER.md): '[Wet] WetDarken' factor on the road at full wetness, WetDarkenRough
+        // on rough ground, WetRoofDry share of the roof over the camera that keeps them dry, WetDebug test view (1 road green,
+        // rough yellow; 2 also other track draws red). m_ConfigWetHook: wanted at all (the track chunk draw is hooked for it).
+        float m_ConfigWetDarken = 0.65f;
+        float m_ConfigWetDarkenRough = 0.75f;
+        float m_ConfigWetRoofDry = 1.0f;
+        int m_ConfigWetDebug = 0;
+        bool m_ConfigWetHook = false;
+        // Per frame: wet amount smoothstep( 0, 0.4, wetness ) x (1 - roof x WetRoofDry); m_WetFrameOn = darkening or test view on.
+        float m_WetAmount = 0.0f;
+        bool m_WetFrameOn = false;
+        // Class of the track chunk being drawn (16.0b): surface = mt+0 bits 0-3 of its render method (-1 not read), class 0 none,
+        // 1 road, 2 rough, 3 other track (surface 0, 6, 8, 14).
+        int m_TrackSurface = -1;
+        int m_TrackClass = 0;
+        // Log every 10 s: chunks per surface 0-15 and unreadable (16); wet draws road, rough, other track.
+        std::uint64_t m_WetChunks[17] = {};
+        std::uint64_t m_WetDraws[3] = {};
+        // B50: up of the world (y, 9.14b) in view space, read at each R3DCarLOD::Draw (the rear view mirror has its own view).
+        // Snow and the density of the drops on the cars follow it, so a car on its side or roof gets snow from above too.
+        bool m_CarWorldUpValid = false;
+        std::uint32_t m_CarWorldUpFlip = 0; // m_FlipCount of the last good read (kept for the draws of the same frame)
+        float m_CarWorldUp[3] = {};
+        std::uint64_t m_CarUpParts[3] = {}; // car parts whose up points with the world up, against it, world up unknown
         std::uint64_t m_CarMirrorParts[2] = {}; // car reflection parts with object x view of positive, negative determinant (w4)
         // Rain drops flowing on the cars (w5): per car its place in the world between game steps, the speed from it and the
         // distance the drops have crept, as a phase in the space of the part (no jump when the speed changes).
@@ -1456,16 +1608,29 @@ namespace dx11z
             int m_Step = 0;
             std::uint32_t m_Flip = 0xFFFFFFFFu;
             bool m_Used = false;
+            const void * m_Object = nullptr; // Paket B2: R3DCarLOD that drew with this track last (one per car and level of detail)
         };
         CarFlowTrack m_CarFlowTracks[16];
         std::uint64_t m_CarFlowStats[2] = {}; // parts with a track, without (no camera, no matrix)
         float m_CarFlowMaxSpeed = 0.0f;
-        int CarFlowTrackFor( const float model_view[16], bool mirrored );
+        // Paket B2 (15.3r point 5, 'zittern'): tracks begun, taken over by another R3DCarLOD (level of detail of the same car or
+        // a car in its place), position jumps (pause, replay, reset); the time of the drops going back (hourly wrap of LFSP).
+        std::uint64_t m_CarFlowNew = 0, m_CarFlowTaken = 0, m_CarFlowJumps = 0, m_CarDropTimeBack = 0;
+        float m_CarDropTimeLast = -1.0f;
+        int CarFlowTrackFor( const float model_view[16], bool mirrored, const void * object );
         float m_ConfigCarDropCells = 110.0f; // '[Weather] CarDropCells' of lfsp.ini: drop cells per metre on the car (larger = smaller drops)
         float m_ConfigCarDropShine = 1.0f; // '[Weather] CarDropShine' of lfsp.ini: brightness of glint and bead (w7)
-        float m_ConfigCarDropMinPixels = 0.0f; // '[Weather] CarDropMinPixels': least radius of a drop on the screen (15.3k, 0 = off)
-        float m_ConfigCarDropFar = 1.0f; // '[Weather] CarDropFar': drops too small to draw roughen the mirror (15.3m, 0 = off)
+        float m_ConfigCarDropEdge = 1.0f; // '[Weather] CarDropEdge': dark rim of a bead, 1 = 30 % (Paket B V1, 0 = none)
+        float m_ConfigCarDropFilm = 0.5f; // '[Weather] CarDropFilm': water film on the wet paint (Paket B V4, 0 = off)
+        bool m_ConfigCarDropGlass = true; // '[Weather] CarDropGlass': beads on glass refract what lies behind (Paket B V5)
+        float m_ConfigCarDropFar = 1.0f; // '[Weather] CarDropFar': beads too small to draw darken and soften the mirror (Paket B V2, 0 = off)
         float m_ConfigCarDropGlints = 1.0f; // '[Weather] CarDropGlints': glints of drops too small to draw (15.3m, 0 = off)
+        float m_ConfigCarDropPaintShine = 0.4f; // '[Weather] CarDropPaintShine': mirror and glint of beads on paint against glass (B2)
+        float m_ConfigCarDropContrast = 1.0f; // '[Weather] CarDropContrast': bead contrast after paint and surroundings (B2, 0 = off)
+        float m_ConfigCarDropSpecks = 1.0f; // '[Weather] CarDropSpecks': dark specks where beads are too small to draw (B2, 0 = off)
+        float m_ConfigCarDropRandom = 1.0f; // '[Weather] CarDropRandom': bent bead grid, finer density patches (B2, 0 = off)
+        int m_ConfigCarDropCockpit = 1; // '[Weather] CarDropCockpit': beads on the glass seen from the cockpit (B2, 0 = off)
+        int m_CarDropCockpitLogged = 0; // B2: glass parts of the cockpit pass logged (draw state, at most 8)
         float m_ConfigCarSnowSoft = 1.0f; // '[Weather] CarSnowSoft' of lfsp.ini: evenness of the car snow (w9; w8: width of its edge)
         float m_ConfigCarSnowFront = 0.8f; // '[Weather] CarSnowFront' of lfsp.ini: snow on faces pointing forward (B43)
         float m_ConfigCarSnowBright = 0.5f; // '[Weather] CarSnowBright' of lfsp.ini: brightness of the car snow (w8)
@@ -1720,8 +1885,10 @@ namespace dx11z
         );
 
         // Around the track chunk draw for both: snow white marks the track draws (m_TrackDrawDepth), then OnDayTrackDraw.
+        // 16.2a: surface = mt+0 bits 0-3 of the chunk's render method (-1 = not readable), only meaningful at begin.
         void OnTrackChunk(
-            bool begin
+            bool begin,
+            int surface = -1
         );
 
         // LFSP LfspWeatherFx once per frame into m_WeatherFx (storm, lightning, snow white). True when LFSP reports any.

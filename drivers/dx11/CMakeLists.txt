@@ -8,6 +8,8 @@ endif()
 add_library( dx11z SHARED
     src/driver.cpp
     src/formats.cpp
+    src/frame_log.cpp
+    src/paint_mask.cpp
     src/thrash_exports.cpp
     ${DX11Z_EXPORTS}
 )
