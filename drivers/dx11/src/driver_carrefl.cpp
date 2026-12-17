@@ -262,16 +262,62 @@ namespace dx11z
         return true;
     }
 
+    // State of one car part between the steps of CarReflBatch.
+    struct Driver::CarReflPart
+    {
+        std::uint32_t mask = 0;
+        const Texture * texture = nullptr;
+        std::uint32_t hash = 0;
+        bool blended = false;
+        std::uint32_t source = 0;
+        std::uint32_t destination = 0;
+        CarReflStats * stats = nullptr;
+        bool glass_part = false;
+        bool glass_page = false;
+        std::size_t count = 0;
+        std::uint64_t cells_key = 0;
+        bool matte_paint = false;
+        bool solid_split = false;
+        float model_view[16] = {};
+        double up[3] = {};
+        double front[3] = {};
+        double snow_up[3] = {};
+        float up_sign = 1.0f;
+        double object_of_view[9] = {};
+        double object_rows[9] = {};
+        double object_raw[9] = {};
+        bool object_valid = false;
+        int car_flow = -1;
+        std::vector<std::array<double, 3>> * corner_normal = nullptr;
+    };
+
+    // Car reflections of one batch of a car part (called from Flush between BeginCarLodDraw and EndCarLodDraw).
     void Driver::CarReflBatch()
     {
         FrameLog::Scope frame_section( m_FrameLog, kFrameCarRefl );
+        CarReflPart part;
+        if (!CarReflSelect( part ))
+            return;
+        CarReflMarkCells( part );
+        if (!CarReflSplitMatte( part ) || !CarReflReady( part ))
+            return;
+        CarReflPartSpace( part );
+        CarReflNormals( part );
+        CarReflVertices( part );
+        CarReflQueue( part );
+    }
+
+    // Step 1: is this batch a car part that reflects (body pass, not skipped)? Glass parts and glass pages are told
+    // apart here. false = not reflected, m_CarReflOutcome says why.
+    bool Driver::CarReflSelect( CarReflPart & part )
+    {
         const std::uint32_t mask = m_CarLodMask;
         const auto & render = m_D3D.m_Render;
 
         if (m_BatchPrimitive != Primitive::TRIANGLES || render[rs::ZENABLE] == 0 || m_BatchIndices.size() < 3)
         {
             m_CarReflOutcome = "no triangles or no depth test";
-            return;
+            return false;
         }
 
         const Texture * texture = m_Bound[0];
@@ -296,21 +342,21 @@ namespace dx11z
         if ((mask & 0x20) != 0 || (mask & 0x50) == 0)
         {
             m_CarReflOutcome = "pass is no body pass";
-            return;
+            return false;
         }
 
         if (std::find( m_ConfigCarReflSkip.begin(), m_ConfigCarReflSkip.end(), hash ) != m_ConfigCarReflSkip.end())
         {
             ++stats.m_Skipped;
             m_CarReflOutcome = "SkipTextures";
-            return;
+            return false;
         }
         // B34: door handle and lamps ('SkipParts'): small grey details, the paint reflection made them a bright ring.
         if (m_CarPart >= 0 && std::find( m_ConfigCarReflSkipParts.begin(), m_ConfigCarReflSkipParts.end(), m_CarPart >> 8 ) != m_ConfigCarReflSkipParts.end())
         {
             ++stats.m_Skipped;
             m_CarReflOutcome = "SkipParts";
-            return;
+            return false;
         }
         // B34: glass parts reflect as a whole as glass (own strength, no paint look); 'GlassStrength' 0 = none at all.
         const bool glass_part = m_CarPart >= 0 &&
@@ -328,7 +374,7 @@ namespace dx11z
             {
                 ++stats.m_Skipped;
                 m_CarReflOutcome = "glass part, GlassStrength 0";
-                return;
+                return false;
             }
         }
         // B34: the windows of most cars are the glass texture on a body part: they reflect as glass, only their see-through texels.
@@ -348,7 +394,7 @@ namespace dx11z
             {
                 ++stats.m_Skipped;
                 m_CarReflOutcome = "second layer of a window";
-                return;
+                return false;
             }
             m_CarReflGlassCount = m_BatchVertices.size();
             m_CarReflGlassFirst[0] = first.m_X;
@@ -368,8 +414,26 @@ namespace dx11z
                     texture->m_Width, texture->m_Height, m_CarPart >> 8, m_CarPart & 0xFF, texture->m_AlphaMid * 100.0f, m_ConfigCarReflSkipAlphaMid );
             }
             m_CarReflOutcome = "SkipAlphaMid (grille)";
-            return;
+            return false;
         }
+
+        part.mask = mask;
+        part.texture = texture;
+        part.hash = hash;
+        part.blended = blended;
+        part.source = source;
+        part.destination = destination;
+        part.stats = &stats;
+        part.glass_part = glass_part;
+        part.glass_page = glass_page;
+        return true;
+    }
+
+    // Step 2: glossy parts mark the texture cells they cover; matte parts later keep only the paint on such cells.
+    void Driver::CarReflMarkCells( CarReflPart & part )
+    {
+        const std::uint32_t mask = part.mask;
+        const std::uint32_t hash = part.hash;
 
         // Cell of a texture coordinate, in 64 x 64 cells of the texture.
         const auto cell = []( float t ) { return std::clamp( static_cast<int>(std::floor( t * 64.0f )), 0, 63 ); };
@@ -439,6 +503,28 @@ namespace dx11z
                     }
             }
         }
+
+        part.count = count;
+        part.cells_key = cells_key;
+    }
+
+    // Step 3: matte parts (cloth tops, MatteParts, MatteSolid): find the triangles of paint in them (game paint mask,
+    // colours, marked cells) into m_CarReflIndices. false = nothing of the part reflects.
+    bool Driver::CarReflSplitMatte( CarReflPart & part )
+    {
+        const std::uint32_t mask = part.mask;
+        const Texture * texture = part.texture;
+        const std::uint32_t hash = part.hash;
+        CarReflStats & stats = *part.stats;
+        const std::size_t count = part.count;
+
+        // Cell of a texture coordinate, in 64 x 64 cells of the texture.
+        const auto cell = []( float t ) { return std::clamp( static_cast<int>(std::floor( t * 64.0f )), 0, 63 ); };
+        const auto corners = [&]( std::size_t i ) -> std::array<std::uint16_t, 3>
+        {
+            const std::uint16_t ia = m_BatchIndices[i], ib = m_BatchIndices[i + 1], ic = m_BatchIndices[i + 2];
+            return { ia, ib, ic };
+        };
 
         // B42: the game's paint mask of this page (tinted texels, paint_mask.h). With it a matte part is split by it alone; the
         // rules by cells and colours below (B28, B38, B42 MatteDarkDistance) stay for pages without a mask.
@@ -712,7 +798,7 @@ namespace dx11z
             log_matte( 0 );
             ++stats.m_Matte;
             m_CarReflOutcome = solid_outcome != nullptr ? solid_outcome : "matte part (MatteParts)";
-            return;
+            return false;
         }
 
         // Paint in a matte part: only the triangles whose centre lies on cells a glossy part covers too (the rear
@@ -905,9 +991,23 @@ namespace dx11z
             {
                 ++stats.m_Matte;
                 m_CarReflOutcome = "matte part, no paint triangles";
-                return;
+                return false;
             }
         }
+
+        part.matte_paint = matte_paint;
+        part.solid_split = solid_split;
+        return true;
+    }
+
+    // Step 4: blend, camera, resources and size allow the reflection. false = not drawn, m_CarReflOutcome says why.
+    bool Driver::CarReflReady( CarReflPart & part )
+    {
+        const bool blended = part.blended;
+        const std::uint32_t source = part.source;
+        const std::uint32_t destination = part.destination;
+        CarReflStats & stats = *part.stats;
+        const std::size_t count = part.count;
 
         // The game blends the whole body (SrcAlpha/InvSrcAlpha), opaque paint and glass are told apart per pixel by alpha
         // (shaders::CAR_REFLECT); other blends (additive lights) are left out.
@@ -915,21 +1015,21 @@ namespace dx11z
         {
             ++stats.m_Blended;
             m_CarReflOutcome = "other blend";
-            return;
+            return false;
         }
 
         if (!m_CarReflCamera)
         {
             ++m_CarReflNoCamera;
             m_CarReflOutcome = "no camera";
-            return;
+            return false;
         }
 
         if (!m_CarReflSourceValid || !m_CarReflVs || !m_CarReflPs || !m_CarReflLayout || !m_CarReflConstants ||
             !m_CarReflVertexBuffer || !m_CarReflIndexBuffer || count > CAR_REFL_VERTICES || m_BatchIndices.size() > CAR_REFL_INDICES)
         {
             m_CarReflOutcome = "not ready or too big";
-            return;
+            return false;
         }
 
         // Small and far parts: a reflection a few pixels wide is not seen ('[CarReflections] MinSize', in pixels of 1440 lines).
@@ -947,10 +1047,17 @@ namespace dx11z
             {
                 ++stats.m_Skipped;
                 m_CarReflOutcome = "MinSize";
-                return;
+                return false;
             }
         }
 
+        return true;
+    }
+
+    // Step 5: space of the part: object x view of the game camera, up and front of the part, the up of the world for
+    // snow, the inverse for the weather on the car and the track of the drops.
+    void Driver::CarReflPartSpace( CarReflPart & part )
+    {
         // Up of the car: row 1 of object x view (camera + 0x188, row vectors, as PrepareHeadMesh) of the part drawn last.
         const std::uintptr_t renderer = *reinterpret_cast<const std::uintptr_t *>(0x0069E0D4);
         std::uintptr_t camera = 0;
@@ -1035,6 +1142,31 @@ namespace dx11z
             car_flow = CarFlowTrackFor( model_view, det < 0.0, m_CarLodObject );
             ++m_CarFlowStats[car_flow >= 0 ? 0 : 1];
         }
+
+        std::memcpy( part.model_view, model_view, sizeof( model_view ) );
+        std::memcpy( part.up, up, sizeof( up ) );
+        std::memcpy( part.front, front, sizeof( front ) );
+        std::memcpy( part.snow_up, snow_up, sizeof( snow_up ) );
+        part.up_sign = up_sign;
+        std::memcpy( part.object_of_view, object_of_view, sizeof( object_of_view ) );
+        std::memcpy( part.object_rows, object_rows, sizeof( object_rows ) );
+        std::memcpy( part.object_raw, object_raw, sizeof( object_raw ) );
+        part.object_valid = object_valid;
+        part.car_flow = car_flow;
+    }
+
+    // Step 6: view position of every corner, corners at the same point welded (cached per part), and the normal of
+    // every corner (from the part space, with creases and seams).
+    void Driver::CarReflNormals( CarReflPart & part )
+    {
+        const auto & render = m_D3D.m_Render;
+        const bool blended = part.blended;
+        const std::size_t count = part.count;
+        const std::uint64_t cells_key = part.cells_key;
+        const float (&model_view)[16] = part.model_view;
+        const double (&object_rows)[9] = part.object_rows;
+        const double (&object_raw)[9] = part.object_raw;
+        const bool object_valid = part.object_valid;
 
         // Camera space of every corner: screen -> clip (xc, yc, wc) -> view, as the water reflections.
         const float * viewport = m_CarReflViewport.data();
@@ -1508,6 +1640,19 @@ namespace dx11z
             }
         }
 
+        part.corner_normal = &corner_normal;
+    }
+
+    // Step 7: the vertices of the reflection pass: position, normal, texture coordinates and the weather position.
+    void Driver::CarReflVertices( CarReflPart & part )
+    {
+        const bool blended = part.blended;
+        const std::size_t count = part.count;
+        const float (&model_view)[16] = part.model_view;
+        const double (&object_of_view)[9] = part.object_of_view;
+        const bool object_valid = part.object_valid;
+        std::vector<std::array<double, 3>> & corner_normal = *part.corner_normal;
+
         m_CarReflVertices.resize( count );
         for (std::size_t i = 0; i < count; ++i)
         {
@@ -1538,6 +1683,28 @@ namespace dx11z
                     ? d[0] * object_of_view[j] + d[1] * object_of_view[3 + j] + d[2] * object_of_view[6 + j]
                     : view[static_cast<std::size_t>(j)]);
         }
+    }
+
+    // Step 8: shader settings of the part, then it joins the pending draw of the same state (drawn by
+    // CarReflDrawPending at the end of R3DCarLOD::Draw).
+    void Driver::CarReflQueue( CarReflPart & part )
+    {
+        const auto & render = m_D3D.m_Render;
+        const std::uint32_t mask = part.mask;
+        const Texture * texture = part.texture;
+        const std::uint32_t hash = part.hash;
+        const bool blended = part.blended;
+        CarReflStats & stats = *part.stats;
+        const bool glass_part = part.glass_part;
+        const bool glass_page = part.glass_page;
+        const std::size_t count = part.count;
+        const bool matte_paint = part.matte_paint;
+        const bool solid_split = part.solid_split;
+        const double (&up)[3] = part.up;
+        const double (&front)[3] = part.front;
+        const double (&snow_up)[3] = part.snow_up;
+        const float up_sign = part.up_sign;
+        const int car_flow = part.car_flow;
 
         // Paint of a matte part: its triangles instead of those of the batch.
         const std::vector<std::uint16_t> & indices = matte_paint || solid_split ? m_CarReflIndices : m_BatchIndices;

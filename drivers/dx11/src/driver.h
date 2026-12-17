@@ -868,6 +868,16 @@ namespace dx11z
         std::uint64_t m_CloudEdgeFills = 0; // B32 sky edge fill run before the clouds (else it would smear them)
         bool CopyCarReflSource();
         void CarReflBatch();
+        // Steps of CarReflBatch, in this order; CarReflPart carries the values from one step to the next.
+        struct CarReflPart;
+        bool CarReflSelect( CarReflPart & part );
+        void CarReflMarkCells( CarReflPart & part );
+        bool CarReflSplitMatte( CarReflPart & part );
+        bool CarReflReady( CarReflPart & part );
+        void CarReflPartSpace( CarReflPart & part );
+        void CarReflNormals( CarReflPart & part );
+        void CarReflVertices( CarReflPart & part );
+        void CarReflQueue( CarReflPart & part );
         const std::vector<std::uint32_t> & CarReflCellColours(
             const Texture * texture
         );
