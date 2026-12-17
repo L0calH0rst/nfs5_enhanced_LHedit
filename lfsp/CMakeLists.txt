@@ -1,5 +1,22 @@
 # lfsp.asi, the LFSP plugin (windows and roof, lights, traffic, racer list). dx11z finds it by module name.
-add_library( lfsp SHARED lfsp.cpp weather.cpp coverage.cpp tyresmoke.cpp )
+add_library( lfsp SHARED
+    lfsp.cpp            # start-up, hook helpers, log, exports for dx11z and nfs5_enhanced
+    config.cpp          # lfsp.ini settings, loading and reloading
+    model.cpp           # car models: state per model, geometry rebuild, model hooks
+    roof_windows.cpp    # side windows and roof (player and opponents)
+    lights.cpp          # lamps, light colour by year, high beam, pop-ups, glow, HUD gauges
+    sound.cpp           # own sounds (MCI) and game volume
+    input.cpp           # keys
+    camera.cpp          # cinematic and action camera, menu camera, camera sound
+    world.cpp           # track detail and culling
+    traffic.cpp         # traffic count, models, colours, following distance
+    carlimit.cpp        # more than 9 cars, replays
+    exhaust.cpp         # exhaust smoke on engine damage
+    debug_model.cpp     # [Debug] Measure: log of the car models
+    debug_render.cpp    # [Debug] ClipDiag
+    debug_freecam.cpp   # free camera ([Camera] FreeCamKey)
+    debug_sim.cpp       # [SimTrace], [Debug] ForceCops and StateLog
+    weather.cpp coverage.cpp tyresmoke.cpp )
 
 set_target_properties( lfsp PROPERTIES
     PREFIX ""
