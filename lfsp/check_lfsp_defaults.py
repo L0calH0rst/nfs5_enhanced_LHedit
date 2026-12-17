@@ -96,7 +96,7 @@ def lfsp_sources(headers=False):
 def code_sites():
     common = [
         (r'(?:GetPrivateProfileIntA|IniInt|ini_int)\(\s*' + S + r',\s*' + S + r',\s*(-?\d+)\s*,', lambda m: (m[1], m[2], m[3])),
-        (r'(?:GetPrivateProfileStringA|IniString|ini_string)\(\s*' + S + r',\s*' + S + r',\s*' + S, lambda m: (m[1], m[2], m[3])),
+        (r'(?:GetPrivateProfileStringA|IniString|ini_string|IniFloat|ini_float)\(\s*' + S + r',\s*' + S + r',\s*' + S, lambda m: (m[1], m[2], m[3])),
         (r'IntMoved\(\s*' + S + r',\s*' + S + r',\s*' + S + r',\s*' + S + r',\s*(-?\d+)\s*,', lambda m: (m[1], m[2], m[5])),
     ]
     lfsp_rules = common + [
@@ -123,7 +123,7 @@ def code_sites():
     })
     for f, rules in files.items():
         for i, line in enumerate(open(os.path.join(ROOT, f), encoding='utf-8').read().splitlines(), 1):
-            if f.endswith('driver_config.cpp') and 'lights_ini' not in line and not re.search(r'(light|water|car|ao)_value|parse_hashes', line):
+            if f.endswith('driver_config.cpp') and 'lights_ini' not in line and not re.search(r'(light|water|car|ao)_value|parse_hashes|ini_float', line):
                 continue  # nfs5_enhanced.ini [Dx11]
             for rx, fn in rules:
                 for m in re.finditer(rx, line):

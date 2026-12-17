@@ -47,7 +47,7 @@ namespace lfsp
     // 2 = also without the range limit per section
     int g_trackDetail = 1;
     // [World] TrackRange: factor on the range per section (only TrackDetail = 1); as 1/factor² on the distance²
-    float g_trackRange = 1.5f;
+    float g_trackRange = 1.6f;
     float g_trackDistScale = 1.0f;
     // [World] TrackRangeFollowsView (3C.4 F2, doc/BUGS.md §2.1): move the range per section with the view distance D
     // of the view being drawn, factor f = max(base, D / 600); base = TrackRange (TrackDetail = 1)
@@ -282,11 +282,7 @@ namespace lfsp
         g_roofVolume = std::clamp(static_cast<int>(IniInt("General", "RoofVolume", 40, ini)), 0, 100);
         g_windowVolume = std::clamp(static_cast<int>(IniInt("General", "WindowVolume", 50, ini)), 0, 100);
         g_soundFollowGame = IniInt("General", "SoundFollowGame", 1, ini) != 0;
-        {
-            char text[32] = {};
-            IniString("General", "SoundDistance", "4", text, sizeof(text), ini);
-            g_soundDistance = std::clamp(static_cast<float>(std::atof(text)), 0.0f, 100.0f);
-        }
+        g_soundDistance = IniFloat("General", "SoundDistance", "4", 0.0f, 100.0f, ini);
         g_oppRoofs = std::clamp(static_cast<int>(IniInt("General", "OpponentRoofs", 1, ini)), 0, 2);
         g_oppRoofsOpen = std::clamp(static_cast<int>(IniInt("General", "OpponentRoofsOpen", 80, ini)), 0, 100);
         g_reloadKey = ReadKey(ini, "ReloadKey", "END");
@@ -303,19 +299,13 @@ namespace lfsp
         g_windowDownSign = static_cast<int>(IniInt("General", "WindowDownSign", -1, ini)) < 0 ? -1 : 1;
         g_windowTimeMs = IniInt("General", "WindowTime", 1200, ini);
         g_windowSideAxis = IniInt("General", "WindowSideAxis", 0, ini);
-        char tilt[32] = {};
-        IniString("General", "WindowTilt", "1.0", tilt, sizeof(tilt), ini);
-        g_windowTilt = static_cast<float>(std::atof(tilt));
-        char sink[32] = {};
-        IniString("General", "WindowSink", "0.33", sink, sizeof(sink), ini);
-        g_windowSink = static_cast<float>(std::atof(sink));
+        g_windowTilt = IniFloat("General", "WindowTilt", "1.0", ini);
+        g_windowSink = IniFloat("General", "WindowSink", "0.33", ini);
         if (g_windowSink < 0.0f)
         {
             g_windowSink = 0.0f;
         }
-        char forward[32] = {};
-        IniString("General", "WindowForward", "0.15", forward, sizeof(forward), ini);
-        g_windowForward = static_cast<float>(std::atof(forward));
+        g_windowForward = IniFloat("General", "WindowForward", "0.15", ini);
         // UINT return: -1 comes as 0xFFFFFFFF
         g_windowForwardSign =
             static_cast<int>(IniInt("General", "WindowForwardSign", -1, ini)) < 0 ? -1 : 1;
@@ -323,9 +313,7 @@ namespace lfsp
         {
             g_windowSideAxis = 0;
         }
-        char depth[32] = {};
-        IniString("General", "WindowDepth", "1.05", depth, sizeof(depth), ini);
-        g_windowDepth = static_cast<float>(std::atof(depth));
+        g_windowDepth = IniFloat("General", "WindowDepth", "1.05", ini);
         if (g_windowAxis < 0 || g_windowAxis > 2)
         {
             g_windowAxis = 1;
@@ -336,9 +324,7 @@ namespace lfsp
         }
 
         g_trackDetail = IniInt("World", "TrackDetail", 1, ini);
-        char range[32] = {};
-        IniString("World", "TrackRange", "1.6", range, sizeof(range), ini);
-        g_trackRange = std::clamp(static_cast<float>(std::atof(range)), 1.0f, 8.0f);
+        g_trackRange = IniFloat("World", "TrackRange", "1.6", 1.0f, 8.0f, ini);
         g_trackDistScale = 1.0f / (g_trackRange * g_trackRange);
         g_trackFollowView = IniInt("World", "TrackRangeFollowsView", 1, ini) != 0 ? 1 : 0;
         g_trackDiag =lfsp_ini::IntMoved("Debug", "TrackDiag", "World", "TrackDiag", 0, ini);

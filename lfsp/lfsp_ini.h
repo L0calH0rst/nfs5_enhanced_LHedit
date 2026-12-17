@@ -7,6 +7,7 @@
 
 #include <windows.h>
 
+#include <algorithm>
 #include <cstdio>
 #include <cstdlib>
 #include <set>
@@ -162,7 +163,22 @@ namespace lfsp_ini
             String(section, key, fallback, out, size, file);
         }
     }
+
+    // A number setting: String, then the number. The second form also limits it to low..high.
+    inline float Float(const char * section, const char * key, const char * fallback, const char * file)
+    {
+        char text[32] = {};
+        String(section, key, fallback, text, sizeof(text), file);
+        return static_cast<float>(std::atof(text));
+    }
+
+    inline float Float(const char * section, const char * key, const char * fallback, float low, float high,
+                       const char * file)
+    {
+        return std::clamp(Float(section, key, fallback, file), low, high);
+    }
 }
 
 #define IniInt lfsp_ini::Int
 #define IniString lfsp_ini::String
+#define IniFloat lfsp_ini::Float

@@ -163,6 +163,22 @@ namespace dx11z
                 check_range( section, key );
             return ::GetPrivateProfileIntA( section, key, fallback, file );
         };
+        // A number setting of lfsp.ini, limited to low..high.
+        const auto ini_float = [&]( const char * section, const char * key, const char * fallback, float low, float high )
+        {
+            char value[32] = {};
+            ini_string( section, key, fallback, value, sizeof( value ), lights_ini.c_str() );
+            return std::clamp( static_cast<float>(std::atof( value )), low, high );
+        };
+        // The text of a setting as a number, limited to low..high.
+        const auto to_float = []( const std::string & text, float low, float high )
+        {
+            return std::clamp( static_cast<float>(std::atof( text.c_str() )), low, high );
+        };
+        const auto to_int = []( const std::string & text, int low, int high )
+        {
+            return std::clamp( std::atoi( text.c_str() ), low, high );
+        };
         if (!reload)
             Log( "Config lfsp.ini: %s", lights_ini.c_str() );
         const auto light_value = [&]( const char * key, const char * fallback ) -> std::string
@@ -191,13 +207,9 @@ namespace dx11z
         Log( "Config NightEdgeLight %d", m_ConfigNightEdgeLight ? 1 : 0 );
         // Wet surfaces darker (16.2a): '[Wet]' of lfsp.ini; the wetness comes from LFSP (LfspWeatherState).
         {
-            char value[32] = {};
-            ini_string( "Wet", "WetDarken", "0.65", value, sizeof( value ), lights_ini.c_str() );
-            m_ConfigWetDarken = std::clamp( static_cast<float>(std::atof( value )), 0.2f, 1.0f );
-            ini_string( "Wet", "WetDarkenRough", "0.75", value, sizeof( value ), lights_ini.c_str() );
-            m_ConfigWetDarkenRough = std::clamp( static_cast<float>(std::atof( value )), 0.2f, 1.0f );
-            ini_string( "Wet", "WetRoofDry", "1", value, sizeof( value ), lights_ini.c_str() );
-            m_ConfigWetRoofDry = std::clamp( static_cast<float>(std::atof( value )), 0.0f, 1.0f );
+            m_ConfigWetDarken = ini_float( "Wet", "WetDarken", "0.65", 0.2f, 1.0f );
+            m_ConfigWetDarkenRough = ini_float( "Wet", "WetDarkenRough", "0.75", 0.2f, 1.0f );
+            m_ConfigWetRoofDry = ini_float( "Wet", "WetRoofDry", "1", 0.0f, 1.0f );
             m_ConfigWetDebug = std::clamp( static_cast<int>(ini_int( "Wet", "WetDebug", 0, lights_ini.c_str() )), 0, 2 );
             m_ConfigWetHook = ini_int( "Wet", "Enabled", 1, lights_ini.c_str() ) != 0 &&
                 (m_ConfigWetDarken < 0.999f || m_ConfigWetDarkenRough < 0.999f || m_ConfigWetDebug > 0);
@@ -208,79 +220,45 @@ namespace dx11z
             char snow[32] = {};
             ini_string( "Weather", "SnowWhite", "0.25", snow, sizeof( snow ), lights_ini.c_str() );
             m_ConfigSnowWhite = ini_int( "Weather", "Enabled", 1, lights_ini.c_str() ) != 0 && std::atof( snow ) > 0.0;
-            char cells[32] = {};
-            ini_string( "Weather", "CarDropCells", "100", cells, sizeof( cells ), lights_ini.c_str() );
-            m_ConfigCarDropCells = std::clamp( static_cast<float>(std::atof( cells )), 4.0f, 400.0f );
-            char flow[32] = {};
-            ini_string( "Weather", "CarDropFlow", "0.005", flow, sizeof( flow ), lights_ini.c_str() );
-            m_ConfigCarDropFlow = std::clamp( static_cast<float>(std::atof( flow )), 0.0f, 0.1f );
-            char shine[32] = {};
-            ini_string( "Weather", "CarDropShine", "1.6", shine, sizeof( shine ), lights_ini.c_str() );
-            m_ConfigCarDropShine = std::clamp( static_cast<float>(std::atof( shine )), 0.0f, 5.0f );
+            m_ConfigCarDropCells = ini_float( "Weather", "CarDropCells", "100", 4.0f, 400.0f );
+            m_ConfigCarDropFlow = ini_float( "Weather", "CarDropFlow", "0.005", 0.0f, 0.1f );
+            m_ConfigCarDropShine = ini_float( "Weather", "CarDropShine", "1.6", 0.0f, 5.0f );
             // Paket B (15.3q): 'CarDropMinPixels' (15.3k) is gone, the beads keep their real size (15.3m).
-            char edge[32] = {};
-            ini_string( "Weather", "CarDropEdge", "1", edge, sizeof( edge ), lights_ini.c_str() );
-            m_ConfigCarDropEdge = std::clamp( static_cast<float>(std::atof( edge )), 0.0f, 3.0f );
-            char film[32] = {};
-            ini_string( "Weather", "CarDropFilm", "0.5", film, sizeof( film ), lights_ini.c_str() );
-            m_ConfigCarDropFilm = std::clamp( static_cast<float>(std::atof( film )), 0.0f, 2.0f );
+            m_ConfigCarDropEdge = ini_float( "Weather", "CarDropEdge", "1", 0.0f, 3.0f );
+            m_ConfigCarDropFilm = ini_float( "Weather", "CarDropFilm", "0.5", 0.0f, 2.0f );
             m_ConfigCarDropGlass = ini_int( "Weather", "CarDropGlass", 1, lights_ini.c_str() ) != 0;
-            char far_drops[32] = {};
-            ini_string( "Weather", "CarDropFar", "1", far_drops, sizeof( far_drops ), lights_ini.c_str() );
-            m_ConfigCarDropFar = std::clamp( static_cast<float>(std::atof( far_drops )), 0.0f, 3.0f );
-            char glints[32] = {};
-            ini_string( "Weather", "CarDropGlints", "1", glints, sizeof( glints ), lights_ini.c_str() );
-            m_ConfigCarDropGlints = std::clamp( static_cast<float>(std::atof( glints )), 0.0f, 3.0f );
+            m_ConfigCarDropFar = ini_float( "Weather", "CarDropFar", "1", 0.0f, 3.0f );
+            m_ConfigCarDropGlints = ini_float( "Weather", "CarDropGlints", "1", 0.0f, 3.0f );
             // Paket B2 (15.3s): beads on paint, contrast, far specks, a less even grid, beads in the cockpit.
             {
-                char value[32] = {};
-                ini_string( "Weather", "CarDropPaintShine", "0.4", value, sizeof( value ), lights_ini.c_str() );
-                m_ConfigCarDropPaintShine = std::clamp( static_cast<float>(std::atof( value )), 0.0f, 2.0f );
-                ini_string( "Weather", "CarDropContrast", "1", value, sizeof( value ), lights_ini.c_str() );
-                m_ConfigCarDropContrast = std::clamp( static_cast<float>(std::atof( value )), 0.0f, 2.0f );
-                ini_string( "Weather", "CarDropSpecks", "1", value, sizeof( value ), lights_ini.c_str() );
-                m_ConfigCarDropSpecks = std::clamp( static_cast<float>(std::atof( value )), 0.0f, 3.0f );
-                ini_string( "Weather", "CarDropRandom", "1", value, sizeof( value ), lights_ini.c_str() );
-                m_ConfigCarDropRandom = std::clamp( static_cast<float>(std::atof( value )), 0.0f, 1.5f );
+                m_ConfigCarDropPaintShine = ini_float( "Weather", "CarDropPaintShine", "0.4", 0.0f, 2.0f );
+                m_ConfigCarDropContrast = ini_float( "Weather", "CarDropContrast", "1", 0.0f, 2.0f );
+                m_ConfigCarDropSpecks = ini_float( "Weather", "CarDropSpecks", "1", 0.0f, 3.0f );
+                m_ConfigCarDropRandom = ini_float( "Weather", "CarDropRandom", "1", 0.0f, 1.5f );
                 m_ConfigCarDropCockpit = ini_int( "Weather", "CarDropCockpit", 1, lights_ini.c_str() ) != 0 ? 1 : 0;
                 Log( "Car drops (Paket B2): paint shine %.2f, contrast %.2f, specks %.2f, random %.2f, cockpit %d",
                     m_ConfigCarDropPaintShine, m_ConfigCarDropContrast, m_ConfigCarDropSpecks, m_ConfigCarDropRandom,
                     m_ConfigCarDropCockpit );
             }
             {
-                char value[32] = {};
                 m_ConfigPrecip = ini_int( "Weather", "Precip", 1, lights_ini.c_str() );
-                ini_string( "Weather", "PrecipRain", "7000", value, sizeof( value ), lights_ini.c_str() );
-                m_ConfigPrecipRain = std::clamp( static_cast<float>(std::atof( value )), 0.0f, 60000.0f );
-                ini_string( "Weather", "PrecipSnow", "5000", value, sizeof( value ), lights_ini.c_str() );
-                m_ConfigPrecipSnow = std::clamp( static_cast<float>(std::atof( value )), 0.0f, 60000.0f );
-                ini_string( "Weather", "PrecipBright", "0.9", value, sizeof( value ), lights_ini.c_str() );
-                m_ConfigPrecipBright = std::clamp( static_cast<float>(std::atof( value )), 0.0f, 4.0f );
+                m_ConfigPrecipRain = ini_float( "Weather", "PrecipRain", "7000", 0.0f, 60000.0f );
+                m_ConfigPrecipSnow = ini_float( "Weather", "PrecipSnow", "5000", 0.0f, 60000.0f );
+                m_ConfigPrecipBright = ini_float( "Weather", "PrecipBright", "0.9", 0.0f, 4.0f );
                 // Soft rain streaks (16.4e).
-                ini_string( "Weather", "PrecipOpacity", "0.35", value, sizeof( value ), lights_ini.c_str() );
-                m_ConfigPrecipOpacity = std::clamp( static_cast<float>(std::atof( value )), 0.0f, 1.0f );
-                ini_string( "Weather", "PrecipNearBlur", "4", value, sizeof( value ), lights_ini.c_str() );
-                m_ConfigPrecipNearBlur = std::clamp( static_cast<float>(std::atof( value )), 0.0f, 20.0f );
-                ini_string( "Weather", "PrecipFocus", "1.5", value, sizeof( value ), lights_ini.c_str() );
-                m_ConfigPrecipFocus = std::clamp( static_cast<float>(std::atof( value )), 0.3f, 10.0f );
-                ini_string( "Weather", "PrecipFarBlur", "1", value, sizeof( value ), lights_ini.c_str() );
-                m_ConfigPrecipFarBlur = std::clamp( static_cast<float>(std::atof( value )), 0.0f, 10.0f );
-                ini_string( "Weather", "PrecipFarFade", "0.5", value, sizeof( value ), lights_ini.c_str() );
-                m_ConfigPrecipFarFade = std::clamp( static_cast<float>(std::atof( value )), 0.0f, 1.0f );
+                m_ConfigPrecipOpacity = ini_float( "Weather", "PrecipOpacity", "0.35", 0.0f, 1.0f );
+                m_ConfigPrecipNearBlur = ini_float( "Weather", "PrecipNearBlur", "4", 0.0f, 20.0f );
+                m_ConfigPrecipFocus = ini_float( "Weather", "PrecipFocus", "1.5", 0.3f, 10.0f );
+                m_ConfigPrecipFarBlur = ini_float( "Weather", "PrecipFarBlur", "1", 0.0f, 10.0f );
+                m_ConfigPrecipFarFade = ini_float( "Weather", "PrecipFarFade", "0.5", 0.0f, 1.0f );
                 m_ConfigPrecipRefract = ini_int( "Weather", "PrecipRefract", 1, lights_ini.c_str() );
-                ini_string( "Weather", "PrecipRefractLift", "0.5", value, sizeof( value ), lights_ini.c_str() );
-                m_ConfigPrecipRefractLift = std::clamp( static_cast<float>(std::atof( value )), 0.0f, 2.0f );
-                ini_string( "Weather", "PrecipRefractLight", "0.25", value, sizeof( value ), lights_ini.c_str() );
-                m_ConfigPrecipRefractLight = std::clamp( static_cast<float>(std::atof( value )), 0.0f, 1.0f );
+                m_ConfigPrecipRefractLift = ini_float( "Weather", "PrecipRefractLift", "0.5", 0.0f, 2.0f );
+                m_ConfigPrecipRefractLight = ini_float( "Weather", "PrecipRefractLight", "0.25", 0.0f, 1.0f );
                 // Rain in the light of the cars (16.4f).
-                ini_string( "Weather", "PrecipHeadlights", "1", value, sizeof( value ), lights_ini.c_str() );
-                m_ConfigPrecipHeadlights = std::clamp( static_cast<float>(std::atof( value )), 0.0f, 5.0f );
-                ini_string( "Weather", "PrecipHeadForward", "3", value, sizeof( value ), lights_ini.c_str() );
-                m_ConfigPrecipHeadForward = std::clamp( static_cast<float>(std::atof( value )), 0.0f, 10.0f );
-                ini_string( "Weather", "PrecipTailLights", "0.5", value, sizeof( value ), lights_ini.c_str() );
-                m_ConfigPrecipTailLights = std::clamp( static_cast<float>(std::atof( value )), 0.0f, 3.0f );
-                ini_string( "Weather", "PrecipNightMin", "0.06", value, sizeof( value ), lights_ini.c_str() );
-                m_ConfigPrecipNightMin = std::clamp( static_cast<float>(std::atof( value )), 0.0f, 0.5f );
+                m_ConfigPrecipHeadlights = ini_float( "Weather", "PrecipHeadlights", "1", 0.0f, 5.0f );
+                m_ConfigPrecipHeadForward = ini_float( "Weather", "PrecipHeadForward", "3", 0.0f, 10.0f );
+                m_ConfigPrecipTailLights = ini_float( "Weather", "PrecipTailLights", "0.5", 0.0f, 3.0f );
+                m_ConfigPrecipNightMin = ini_float( "Weather", "PrecipNightMin", "0.06", 0.0f, 0.5f );
                 m_ConfigPrecipCabin = std::clamp( static_cast<int>(ini_int( "Weather", "PrecipCabin", 1, lights_ini.c_str() )), 0, 2 );
                 Log( "Precipitation (dx11z p2): %s, rain %.0f streaks, snow %.0f flakes, bright %.2f, cabin (B49) %d", m_ConfigPrecip > 0 ? "own" : "the game's",
                     m_ConfigPrecipRain, m_ConfigPrecipSnow, m_ConfigPrecipBright, m_ConfigPrecipCabin );
@@ -319,17 +297,13 @@ namespace dx11z
                 m_ConfigCloudColour = static_cast<std::uint32_t>(std::strtoul( value, nullptr, 16 )) & 0xFFFFFFu;
                 ini_string( "Weather", "CloudHeight", "600,1500,3000", value, sizeof( value ), lights_ini.c_str() );
                 read_list( value, m_ConfigCloudHeight, 3, 0.0f, 20000.0f );
-                ini_string( "Weather", "CloudSpeed", "1", value, sizeof( value ), lights_ini.c_str() );
-                m_ConfigCloudSpeed = std::clamp( static_cast<float>(std::atof( value )), 0.0f, 10.0f );
-                ini_string( "Weather", "CloudHorizon", "2", value, sizeof( value ), lights_ini.c_str() );
-                m_ConfigCloudHorizon = std::clamp( static_cast<float>(std::atof( value )), -5.0f, 30.0f );
+                m_ConfigCloudSpeed = ini_float( "Weather", "CloudSpeed", "1", 0.0f, 10.0f );
+                m_ConfigCloudHorizon = ini_float( "Weather", "CloudHorizon", "2", -5.0f, 30.0f );
                 m_ConfigCloudDebug = std::clamp( static_cast<int>(ini_int( "Weather", "CloudDebug", 0, lights_ini.c_str() )), 0, 2 );
                 ini_string( "Weather", "CloudScud", "0,0.5,0.3,0.9,1", value, sizeof( value ), lights_ini.c_str() );
                 read_list( value, m_ConfigCloudScud, 5, 0.0f, 1.0f );
-                ini_string( "Weather", "CloudThickness", "0.35", value, sizeof( value ), lights_ini.c_str() );
-                m_ConfigCloudThickness = std::clamp( static_cast<float>(std::atof( value )), 0.0f, 1.0f );
-                ini_string( "Weather", "CloudSoftness", "1", value, sizeof( value ), lights_ini.c_str() );
-                m_ConfigCloudSoftness = std::clamp( static_cast<float>(std::atof( value )), 0.0f, 3.0f );
+                m_ConfigCloudThickness = ini_float( "Weather", "CloudThickness", "0.35", 0.0f, 1.0f );
+                m_ConfigCloudSoftness = ini_float( "Weather", "CloudSoftness", "1", 0.0f, 3.0f );
                 Log( "Clouds (16.8): %d, cover %.2f %.2f %.2f %.2f %.2f, shade %.2f %.2f %.2f %.2f %.2f, colour %06X, heights %.0f %.0f %.0f m, "
                     "speed %.2f, horizon %.1f deg, test view %d, scud %.2f %.2f %.2f %.2f %.2f, thickness %.2f, softness %.2f", m_ConfigClouds, m_ConfigCloudCover[0], m_ConfigCloudCover[1],
                     m_ConfigCloudCover[2], m_ConfigCloudCover[3], m_ConfigCloudCover[4], m_ConfigCloudShade[0], m_ConfigCloudShade[1],
@@ -338,53 +312,47 @@ namespace dx11z
                     m_ConfigCloudScud[0], m_ConfigCloudScud[1], m_ConfigCloudScud[2], m_ConfigCloudScud[3], m_ConfigCloudScud[4],
                     m_ConfigCloudThickness, m_ConfigCloudSoftness );
             }
-            char snow_soft[32] = {};
-            ini_string( "Weather", "CarSnowSoft", "1.0", snow_soft, sizeof( snow_soft ), lights_ini.c_str() );
-            m_ConfigCarSnowSoft = std::clamp( static_cast<float>(std::atof( snow_soft )), 0.0f, 5.0f );
-            char snow_bright[32] = {};
-            ini_string( "Weather", "CarSnowBright", "0.5", snow_bright, sizeof( snow_bright ), lights_ini.c_str() );
-            m_ConfigCarSnowBright = std::clamp( static_cast<float>(std::atof( snow_bright )), 0.0f, 2.0f );
-            char snow_front[32] = {};
-            ini_string( "Weather", "CarSnowFront", "0.8", snow_front, sizeof( snow_front ), lights_ini.c_str() );
-            m_ConfigCarSnowFront = std::clamp( static_cast<float>(std::atof( snow_front )), 0.0f, 1.0f );
+            m_ConfigCarSnowSoft = ini_float( "Weather", "CarSnowSoft", "1.0", 0.0f, 5.0f );
+            m_ConfigCarSnowBright = ini_float( "Weather", "CarSnowBright", "0.5", 0.0f, 2.0f );
+            m_ConfigCarSnowFront = ini_float( "Weather", "CarSnowFront", "0.8", 0.0f, 1.0f );
             Log( "Weather fx (dx11z weather w1: storm, lightning, snow white): SnowWhite %s, track draw hook %s", snow,
                 m_ConfigSnowWhite ? "wanted" : "not needed" );
         }
-        m_ConfigHeadlights = std::clamp( std::atoi( light_value( "Headlights", "1" ).c_str() ), 0, 2 );
-        m_ConfigHeadlightsDay = std::clamp( std::atoi( light_value( "HeadlightsDay", "1" ).c_str() ), 0, 2 );
-        m_ConfigDayStrength = std::clamp( static_cast<float>(std::atof( light_value( "HeadlightsDayStrength", "1.0" ).c_str() )), 0.0f, 4.0f );
+        m_ConfigHeadlights = to_int( light_value( "Headlights", "1" ), 0, 2 );
+        m_ConfigHeadlightsDay = to_int( light_value( "HeadlightsDay", "1" ), 0, 2 );
+        m_ConfigDayStrength = to_float( light_value( "HeadlightsDayStrength", "1.0" ), 0.0f, 4.0f );
         m_ConfigDayColour = static_cast<std::uint32_t>(std::strtoul( light_value( "HeadlightsDayColour", "808080" ).c_str(), nullptr, 16 )) & 0xFFFFFFu;
-        m_ConfigDayRange = std::clamp( static_cast<float>(std::atof( light_value( "HeadlightsDayRange", "0.9" ).c_str() )), 0.25f, 4.0f );
+        m_ConfigDayRange = to_float( light_value( "HeadlightsDayRange", "0.9" ), 0.25f, 4.0f );
 
         m_ConfigHeadMapFile = light_value( "HeadlightsMap", "drivers\\headlights_low.bmp" );
         if (!m_ConfigHeadMapFile.empty() && m_ConfigHeadMapFile.find( ':' ) == std::string::npos)
             m_ConfigHeadMapFile = (slash != std::string::npos ? std::string( path, slash + 1 ) : std::string()) + m_ConfigHeadMapFile;
 
-        m_ConfigHighRange = std::clamp( static_cast<float>(std::atof( light_value( "HeadlightsHighRange", "1.5" ).c_str() )), 1.0f, 4.0f );
-        m_ConfigHighWidth = std::clamp( static_cast<float>(std::atof( light_value( "HeadlightsHighWidth", "1.2" ).c_str() )), 0.25f, 2.0f );
-        m_ConfigHighStrength = std::clamp( static_cast<float>(std::atof( light_value( "HeadlightsHighStrength", "1.5" ).c_str() )), 0.0f, 4.0f );
+        m_ConfigHighRange = to_float( light_value( "HeadlightsHighRange", "1.5" ), 1.0f, 4.0f );
+        m_ConfigHighWidth = to_float( light_value( "HeadlightsHighWidth", "1.2" ), 0.25f, 2.0f );
+        m_ConfigHighStrength = to_float( light_value( "HeadlightsHighStrength", "1.5" ), 0.0f, 4.0f );
         // 'HeadlightsHighHeight' is the height reach on walls (1 = as low beam, 2 = twice as high); the shader takes the
         // inverse as factor on the vertical falloff
-        m_ConfigHighHeight = 1.0f / std::clamp( static_cast<float>(std::atof( light_value( "HeadlightsHighHeight", "1.5" ).c_str() )), 0.5f, 10.0f );
+        m_ConfigHighHeight = 1.0f / to_float( light_value( "HeadlightsHighHeight", "1.5" ), 0.5f, 10.0f );
         Log( "Config high beam: range %.2f width %.2f strength %.2f height %.2f", m_ConfigHighRange, m_ConfigHighWidth, m_ConfigHighStrength,
             m_ConfigHighHeight );
 
-        m_ConfigTailGlow = std::clamp( std::atoi( light_value( "TailGlow", "1" ).c_str() ), 0, 1 );
+        m_ConfigTailGlow = to_int( light_value( "TailGlow", "1" ), 0, 1 );
         m_ConfigTailColour = static_cast<std::uint32_t>(std::strtoul( light_value( "TailGlowColour", "FF1A0A" ).c_str(), nullptr, 16 )) & 0xFFFFFFu;
-        m_ConfigTailStrength = std::clamp( static_cast<float>(std::atof( light_value( "TailGlowStrength", "0" ).c_str() )), 0.0f, 4.0f );
-        m_ConfigTailBrake = std::clamp( static_cast<float>(std::atof( light_value( "TailGlowBrake", "0.3" ).c_str() )), 0.0f, 4.0f );
-        m_ConfigTailSignals = std::clamp( static_cast<float>(std::atof( light_value( "TailGlowSignals", "0.3" ).c_str() )), 0.0f, 4.0f );
-        m_ConfigTailLights = std::clamp( static_cast<float>(std::atof( light_value( "TailGlowLights", "0.2" ).c_str() )), 0.0f, 4.0f );
-        m_ConfigTailReverse = std::clamp( static_cast<float>(std::atof( light_value( "TailGlowReverse", "0.35" ).c_str() )), 0.0f, 4.0f );
-        m_ConfigTailOffset = std::clamp( static_cast<float>(std::atof( light_value( "TailGlowOffset", "2.3" ).c_str() )), 0.0f, 10.0f );
-        m_ConfigTailReach = std::clamp( static_cast<float>(std::atof( light_value( "TailGlowReach", "1.5" ).c_str() )), 0.1f, 20.0f );
-        m_ConfigTailWidth = std::clamp( static_cast<float>(std::atof( light_value( "TailGlowWidth", "0.6" ).c_str() )), 0.0f, 3.0f );
-        m_ConfigTailSpread = std::clamp( static_cast<float>(std::atof( light_value( "TailGlowSpread", "0.5" ).c_str() )), 0.05f, 5.0f );
+        m_ConfigTailStrength = to_float( light_value( "TailGlowStrength", "0" ), 0.0f, 4.0f );
+        m_ConfigTailBrake = to_float( light_value( "TailGlowBrake", "0.3" ), 0.0f, 4.0f );
+        m_ConfigTailSignals = to_float( light_value( "TailGlowSignals", "0.3" ), 0.0f, 4.0f );
+        m_ConfigTailLights = to_float( light_value( "TailGlowLights", "0.2" ), 0.0f, 4.0f );
+        m_ConfigTailReverse = to_float( light_value( "TailGlowReverse", "0.35" ), 0.0f, 4.0f );
+        m_ConfigTailOffset = to_float( light_value( "TailGlowOffset", "2.3" ), 0.0f, 10.0f );
+        m_ConfigTailReach = to_float( light_value( "TailGlowReach", "1.5" ), 0.1f, 20.0f );
+        m_ConfigTailWidth = to_float( light_value( "TailGlowWidth", "0.6" ), 0.0f, 3.0f );
+        m_ConfigTailSpread = to_float( light_value( "TailGlowSpread", "0.5" ), 0.05f, 5.0f );
         Log( "Config tail glow %d colour %06X strength %.2f lights %.2f brake %.2f signals %.2f reverse %.2f, offset %.2f reach %.2f "
             "width %.2f spread %.2f", m_ConfigTailGlow, m_ConfigTailColour, m_ConfigTailStrength, m_ConfigTailLights, m_ConfigTailBrake,
             m_ConfigTailSignals, m_ConfigTailReverse, m_ConfigTailOffset, m_ConfigTailReach, m_ConfigTailWidth, m_ConfigTailSpread );
 
-        m_ConfigHeadlightsObjects = std::clamp( std::atoi( light_value( "HeadlightsObjects", "1" ).c_str() ), 0, 1 );
+        m_ConfigHeadlightsObjects = to_int( light_value( "HeadlightsObjects", "1" ), 0, 1 );
         Log( "Config HeadlightsObjects %d", m_ConfigHeadlightsObjects );
 
         // Water reflections, '[Water]' of lfsp.ini (doc/BUGS.md B15 §12).
@@ -396,49 +364,46 @@ namespace dx11z
                 return value;
             };
 
-            m_ConfigReflections = std::clamp( std::atoi( water_value( "Reflections", "1" ).c_str() ), 0, 1 );
-            m_ConfigReflectionStrength = std::clamp( static_cast<float>(std::atof( water_value( "ReflectionStrength", "0.6" ).c_str() )), 0.0f, 1.0f );
+            m_ConfigReflections = to_int( water_value( "Reflections", "1" ), 0, 1 );
+            m_ConfigReflectionStrength = to_float( water_value( "ReflectionStrength", "0.6" ), 0.0f, 1.0f );
             m_ConfigReflectionTint = static_cast<std::uint32_t>(std::strtoul( water_value( "ReflectionTint", "C8D2DC" ).c_str(), nullptr, 16 )) & 0xFFFFFFu;
             m_ConfigGuardBand = ini_int( "World", "GuardBand", 0, lights_ini.c_str() ) != 0;
             {
-                char bias[32] = {};
-                ini_string( "World", "SkidDepthBias", "0.003", bias, sizeof( bias ), lights_ini.c_str() );
-                m_ConfigSkidBias = std::clamp( static_cast<float>(std::atof( bias )), 0.0f, 0.1f );
-                ini_string( "World", "TextureLodBias", "0", bias, sizeof( bias ), lights_ini.c_str() );
-                m_ConfigTextureLodBias = std::clamp( static_cast<float>(std::atof( bias )), -2.0f, 4.0f );
+                m_ConfigSkidBias = ini_float( "World", "SkidDepthBias", "0.003", 0.0f, 0.1f );
+                m_ConfigTextureLodBias = ini_float( "World", "TextureLodBias", "0", -2.0f, 4.0f );
             }
             m_ConfigForceMips = ini_int( "World", "ForceMips", 0, lights_ini.c_str() ) != 0;
             m_ConfigReflectionDebug = std::clamp( static_cast<int>(ini_int( "Water", "ReflectionDebug", 0, lights_ini.c_str() )), 0, 4 );
-            m_ConfigReflectionTwoSided = std::clamp( std::atoi( water_value( "ReflectionTwoSided", "1" ).c_str() ), 0, 1 );
-            m_ConfigReflectionWaves = std::clamp( static_cast<float>(std::atof( water_value( "ReflectionWaves", "1" ).c_str() )), 0.0f, 20.0f );
-            m_ConfigReflectionBlur = std::clamp( static_cast<float>(std::atof( water_value( "ReflectionBlur", "3" ).c_str() )), 0.0f, 20.0f );
-            m_ConfigReflectionFresnel = std::clamp( static_cast<float>(std::atof( water_value( "ReflectionFresnel", "0.3" ).c_str() )), 0.0f, 1.0f );
-            m_ConfigShoreFade = std::clamp( static_cast<float>(std::atof( water_value( "ShoreFade", "0.27" ).c_str() )), 0.0f, 0.9f );
-            m_ConfigShoreWaterLight = std::clamp( static_cast<float>(std::atof( water_value( "ShoreWaterLight", "1" ).c_str() )), 0.0f, 1.0f );
+            m_ConfigReflectionTwoSided = to_int( water_value( "ReflectionTwoSided", "1" ), 0, 1 );
+            m_ConfigReflectionWaves = to_float( water_value( "ReflectionWaves", "1" ), 0.0f, 20.0f );
+            m_ConfigReflectionBlur = to_float( water_value( "ReflectionBlur", "3" ), 0.0f, 20.0f );
+            m_ConfigReflectionFresnel = to_float( water_value( "ReflectionFresnel", "0.3" ), 0.0f, 1.0f );
+            m_ConfigShoreFade = to_float( water_value( "ShoreFade", "0.27" ), 0.0f, 0.9f );
+            m_ConfigShoreWaterLight = to_float( water_value( "ShoreWaterLight", "1" ), 0.0f, 1.0f );
             Log( "Config water: ShoreWaterLight %.2f", m_ConfigShoreWaterLight );
-            m_ConfigWaterFarFade = std::clamp( static_cast<float>(std::atof( water_value( "FarFade", "0.3" ).c_str() )), 0.0f, 0.9f );
-            m_ConfigWaterEvenColour = std::clamp( std::atoi( water_value( "WaterEvenColour", "2" ).c_str() ), 0, 2 );
-            m_ConfigReflectionScale = std::clamp( static_cast<float>(std::atof( water_value( "ReflectionScale", "0.5" ).c_str() )), 0.25f, 1.0f );
-            m_ConfigReflectionGrazing = std::clamp( static_cast<float>(std::atof( water_value( "ReflectionGrazing", "1" ).c_str() )), 0.0f, 1.0f );
-            m_ConfigWaterEdgeFade = std::clamp( static_cast<float>(std::atof( water_value( "EdgeFade", "120" ).c_str() )), 0.0f, 200.0f );
-            m_ConfigReflectionSky = std::clamp( std::atoi( water_value( "ReflectionSky", "1" ).c_str() ), 0, 1 );
-            m_ConfigRemoveBaked = std::clamp( std::atoi( water_value( "RemoveBakedReflections", "1" ).c_str() ), 0, 1 );
+            m_ConfigWaterFarFade = to_float( water_value( "FarFade", "0.3" ), 0.0f, 0.9f );
+            m_ConfigWaterEvenColour = to_int( water_value( "WaterEvenColour", "2" ), 0, 2 );
+            m_ConfigReflectionScale = to_float( water_value( "ReflectionScale", "0.5" ), 0.25f, 1.0f );
+            m_ConfigReflectionGrazing = to_float( water_value( "ReflectionGrazing", "1" ), 0.0f, 1.0f );
+            m_ConfigWaterEdgeFade = to_float( water_value( "EdgeFade", "120" ), 0.0f, 200.0f );
+            m_ConfigReflectionSky = to_int( water_value( "ReflectionSky", "1" ), 0, 1 );
+            m_ConfigRemoveBaked = to_int( water_value( "RemoveBakedReflections", "1" ), 0, 1 );
             // Cheaper reflections (REFLEXION-WETTER.md 9.13d), each as before by default.
-            m_ConfigReflectionSimpleShader = std::clamp( std::atoi( water_value( "ReflectionSimpleShader", "1" ).c_str() ), 0, 1 );
-            m_ConfigReflectionMinSize = std::clamp( static_cast<float>(std::atof( water_value( "ReflectionMinSize", "20" ).c_str() )), 0.0f, 200.0f );
-            m_ConfigReflectionMirrorView = std::clamp( std::atoi( water_value( "ReflectionMirrorView", "0" ).c_str() ), 0, 1 );
+            m_ConfigReflectionSimpleShader = to_int( water_value( "ReflectionSimpleShader", "1" ), 0, 1 );
+            m_ConfigReflectionMinSize = to_float( water_value( "ReflectionMinSize", "20" ), 0.0f, 200.0f );
+            m_ConfigReflectionMirrorView = to_int( water_value( "ReflectionMirrorView", "0" ), 0, 1 );
             m_ConfigReflectionSkyScale = std::atof( water_value( "ReflectionSkyScale", "0.5" ).c_str() ) < 0.75 ? 0.5f : 1.0f;
-            m_ConfigReflectionLights = std::clamp( std::atoi( water_value( "ReflectionLights", "1" ).c_str() ), 0, 1 );
-            m_ConfigReflectionLightBoost = std::clamp( static_cast<float>(std::atof( water_value( "ReflectionLightBoost", "3" ).c_str() )), 0.0f, 16.0f );
-            m_ConfigReflectionLightStreak = std::clamp( static_cast<float>(std::atof( water_value( "ReflectionLightStreak", "6.5" ).c_str() )), 0.0f, 40.0f );
+            m_ConfigReflectionLights = to_int( water_value( "ReflectionLights", "1" ), 0, 1 );
+            m_ConfigReflectionLightBoost = to_float( water_value( "ReflectionLightBoost", "3" ), 0.0f, 16.0f );
+            m_ConfigReflectionLightStreak = to_float( water_value( "ReflectionLightStreak", "6.5" ), 0.0f, 40.0f );
             // Waves fixed on the water, sun glint, strength at night (REFLEXION-WETTER.md 9.14b), off by default.
-            m_ConfigReflectionWorldWaves = std::clamp( std::atoi( water_value( "ReflectionWorldWaves", "1" ).c_str() ), 0, 1 );
-            m_ConfigReflectionWaveSlope = std::clamp( static_cast<float>(std::atof( water_value( "ReflectionWaveSlope", "0.053" ).c_str() )), 0.0f, 0.5f );
-            m_ConfigReflectionSunGlint = std::clamp( static_cast<float>(std::atof( water_value( "ReflectionSunGlint", "3" ).c_str() )), 0.0f, 20.0f );
-            m_ConfigReflectionWaveSize = std::clamp( static_cast<float>(std::atof( water_value( "ReflectionWaveSize", "7.09" ).c_str() )), 0.25f, 16.0f );
+            m_ConfigReflectionWorldWaves = to_int( water_value( "ReflectionWorldWaves", "1" ), 0, 1 );
+            m_ConfigReflectionWaveSlope = to_float( water_value( "ReflectionWaveSlope", "0.053" ), 0.0f, 0.5f );
+            m_ConfigReflectionSunGlint = to_float( water_value( "ReflectionSunGlint", "3" ), 0.0f, 20.0f );
+            m_ConfigReflectionWaveSize = to_float( water_value( "ReflectionWaveSize", "7.09" ), 0.25f, 16.0f );
             m_ConfigReflectionWaveDirection = static_cast<float>(std::atof( water_value( "ReflectionWaveDirection", "108" ).c_str() ));
-            m_ConfigReflectionWaveSpread = std::clamp( static_cast<float>(std::atof( water_value( "ReflectionWaveSpread", "2.55" ).c_str() )), 0.0f, 3.0f );
-            m_ConfigReflectionWaveHeight = std::clamp( static_cast<float>(std::atof( water_value( "ReflectionWaveHeight", "0.72" ).c_str() )), 0.0f, 6.0f );
+            m_ConfigReflectionWaveSpread = to_float( water_value( "ReflectionWaveSpread", "2.55" ), 0.0f, 3.0f );
+            m_ConfigReflectionWaveHeight = to_float( water_value( "ReflectionWaveHeight", "0.72" ), 0.0f, 6.0f );
             {
                 char strength[32] = {};
                 std::snprintf( strength, sizeof( strength ), "%.3f", m_ConfigReflectionStrength );
@@ -479,18 +444,18 @@ namespace dx11z
                 m_ConfigReflectionStrength, m_ConfigReflectionTint, m_ConfigRemoveBaked, baked.c_str(), m_ConfigWaterTextures.size(), list.c_str() );
         }
 
-        m_ConfigOpponents = std::clamp( std::atoi( light_value( "HeadlightsOpponents", "1" ).c_str() ), 0, 1 );
-        m_ConfigOpponentsStrength = std::clamp( static_cast<float>(std::atof( light_value( "HeadlightsOpponentsStrength", "0.8" ).c_str() )), 0.0f, 4.0f );
-        m_ConfigTrafficGlow = std::clamp( static_cast<float>(std::atof( light_value( "TrafficHeadlightGlow", "0.35" ).c_str() )), 0.0f, 4.0f );
-        m_ConfigTrafficRange = std::clamp( static_cast<float>(std::atof( light_value( "TrafficHeadlightRange", "1.0" ).c_str() )), 0.1f, 2.0f );
-        m_ConfigOpponentsRange = std::clamp( static_cast<float>(std::atof( light_value( "HeadlightsOpponentsRange", "1.5" ).c_str() )), 0.25f, 4.0f );
-        m_ConfigCarLightRadius = std::clamp( static_cast<float>(std::atof( light_value( "CarLightRadius", "300" ).c_str() )), 50.0f, 1000.0f );
-        m_ConfigCarLightFadeStart = std::clamp( static_cast<float>(std::atof( light_value( "CarLightFadeStart", "150" ).c_str() )), 0.0f, 1000.0f );
+        m_ConfigOpponents = to_int( light_value( "HeadlightsOpponents", "1" ), 0, 1 );
+        m_ConfigOpponentsStrength = to_float( light_value( "HeadlightsOpponentsStrength", "0.8" ), 0.0f, 4.0f );
+        m_ConfigTrafficGlow = to_float( light_value( "TrafficHeadlightGlow", "0.35" ), 0.0f, 4.0f );
+        m_ConfigTrafficRange = to_float( light_value( "TrafficHeadlightRange", "1.0" ), 0.1f, 2.0f );
+        m_ConfigOpponentsRange = to_float( light_value( "HeadlightsOpponentsRange", "1.5" ), 0.25f, 4.0f );
+        m_ConfigCarLightRadius = to_float( light_value( "CarLightRadius", "300" ), 50.0f, 1000.0f );
+        m_ConfigCarLightFadeStart = to_float( light_value( "CarLightFadeStart", "150" ), 0.0f, 1000.0f );
         m_ConfigMaxCarLights = std::clamp( std::atoi( light_value( "MaxCarLights", "16" ).c_str() ), 1, MAX_CAR_LIGHTS );
-        m_ConfigCoverageMid = std::clamp( static_cast<float>(std::atof( light_value( "AlphaCoverageMid", "0.12" ).c_str() )), 0.0f, 1.0f );
-        m_ConfigEarlyZ = std::clamp( std::atoi( light_value( "EarlyZ", "2" ).c_str() ), 0, 2 );
-        m_ConfigLightCulling = std::clamp( std::atoi( light_value( "LightCulling", "1" ).c_str() ), 0, 1 );
-        m_ConfigNightGradeBlended = std::clamp( std::atoi( light_value( "NightGradeBlended", "1" ).c_str() ), 0, 1 );
+        m_ConfigCoverageMid = to_float( light_value( "AlphaCoverageMid", "0.12" ), 0.0f, 1.0f );
+        m_ConfigEarlyZ = to_int( light_value( "EarlyZ", "2" ), 0, 2 );
+        m_ConfigLightCulling = to_int( light_value( "LightCulling", "1" ), 0, 1 );
+        m_ConfigNightGradeBlended = to_int( light_value( "NightGradeBlended", "1" ), 0, 1 );
         Log( "Config lights from '%s' [Lights] (missing keys from [Dx11]): HeadlightsOpponents %d strength %.2f range %.2f, traffic range %.2f, "
             "CarLightRadius %.0f, fade from %.0f%s", lights_ini.c_str(), m_ConfigOpponents, m_ConfigOpponentsStrength, m_ConfigOpponentsRange,
             m_ConfigTrafficRange, m_ConfigCarLightRadius, m_ConfigCarLightFadeStart,
@@ -510,20 +475,20 @@ namespace dx11z
                     text.pop_back();
                 return text;
             };
-            m_ConfigCarRefl = std::clamp( std::atoi( car_value( "Reflections", "1" ).c_str() ), 0, 1 );
-            m_ConfigCarReflStrength = std::clamp( static_cast<float>(std::atof( car_value( "Strength", "0.35" ).c_str() )), 0.0f, 1.0f );
-            m_ConfigCarReflF0 = std::clamp( static_cast<float>(std::atof( car_value( "Reflectance", "0.06" ).c_str() )), 0.0f, 1.0f );
-            m_ConfigCarReflBlur = std::clamp( static_cast<float>(std::atof( car_value( "Blur", "2.0" ).c_str() )), 0.0f, 8.0f );
-            m_ConfigCarReflFresnel = std::clamp( static_cast<float>(std::atof( car_value( "Fresnel", "5" ).c_str() )), 1.0f, 8.0f );
-            m_ConfigCarReflInterval = std::clamp( std::atoi( car_value( "UpdateInterval", "1" ).c_str() ), 1, 8 );
-            m_ConfigCarReflMinSize = std::clamp( static_cast<float>(std::atof( car_value( "MinSize", "0" ).c_str() )), 0.0f, 400.0f );
-            m_ConfigCarReflDebug = std::clamp( std::atoi( car_value( "Debug", "0" ).c_str() ), 0, 3 );
+            m_ConfigCarRefl = to_int( car_value( "Reflections", "1" ), 0, 1 );
+            m_ConfigCarReflStrength = to_float( car_value( "Strength", "0.35" ), 0.0f, 1.0f );
+            m_ConfigCarReflF0 = to_float( car_value( "Reflectance", "0.06" ), 0.0f, 1.0f );
+            m_ConfigCarReflBlur = to_float( car_value( "Blur", "2.0" ), 0.0f, 8.0f );
+            m_ConfigCarReflFresnel = to_float( car_value( "Fresnel", "5" ), 1.0f, 8.0f );
+            m_ConfigCarReflInterval = to_int( car_value( "UpdateInterval", "1" ), 1, 8 );
+            m_ConfigCarReflMinSize = to_float( car_value( "MinSize", "0" ), 0.0f, 400.0f );
+            m_ConfigCarReflDebug = to_int( car_value( "Debug", "0" ), 0, 3 );
             // '[CarReflections] MatteKeep' (B28): the paint/cloth split of a matte part decided once per car and kept.
-            m_ConfigCarReflMatteKeep = std::clamp( std::atoi( car_value( "MatteKeep", "1" ).c_str() ), 0, 1 );
-            m_ConfigCarReflMatteGrey = std::clamp( std::atoi( car_value( "MatteGrey", "0" ).c_str() ), 0, 1 );
-            m_ConfigCarReflMatteDark = std::clamp( std::atoi( car_value( "MatteDarkDistance", "0" ).c_str() ), 0, 64 );
-            m_ConfigCarReflPaintMask = std::clamp( std::atoi( car_value( "PaintMask", "1" ).c_str() ), 0, 1 );
-            m_ConfigCarReflSkipAlphaMid = std::clamp( static_cast<float>(std::atof( car_value( "SkipAlphaMid", "0.3" ).c_str() )), 0.0f, 1.0f );
+            m_ConfigCarReflMatteKeep = to_int( car_value( "MatteKeep", "1" ), 0, 1 );
+            m_ConfigCarReflMatteGrey = to_int( car_value( "MatteGrey", "0" ), 0, 1 );
+            m_ConfigCarReflMatteDark = to_int( car_value( "MatteDarkDistance", "0" ), 0, 64 );
+            m_ConfigCarReflPaintMask = to_int( car_value( "PaintMask", "1" ), 0, 1 );
+            m_ConfigCarReflSkipAlphaMid = to_float( car_value( "SkipAlphaMid", "0.3" ), 0.0f, 1.0f );
             {
                 const std::string glass = car_value( "GlassParts", "35,47,48,50,54" );
                 m_ConfigCarReflGlassParts.clear();
@@ -538,9 +503,9 @@ namespace dx11z
                     }
                     at = end + 1;
                 }
-                m_ConfigCarReflGlassStrength = std::clamp( static_cast<float>(std::atof( car_value( "GlassStrength", "0.5" ).c_str() )), 0.0f, 1.0f );
-                m_ConfigCarReflGlassF0 = std::clamp( static_cast<float>(std::atof( car_value( "GlassReflectance", "0.12" ).c_str() )), 0.0f, 1.0f );
-                m_ConfigCarReflGlassSkyBoost = std::clamp( static_cast<float>(std::atof( car_value( "GlassSkyBoost", "2" ).c_str() )), 1.0f, 8.0f );
+                m_ConfigCarReflGlassStrength = to_float( car_value( "GlassStrength", "0.5" ), 0.0f, 1.0f );
+                m_ConfigCarReflGlassF0 = to_float( car_value( "GlassReflectance", "0.12" ), 0.0f, 1.0f );
+                m_ConfigCarReflGlassSkyBoost = to_float( car_value( "GlassSkyBoost", "2" ), 1.0f, 8.0f );
                 const std::string skip_parts = car_value( "SkipParts", "19,20,21,40" );
                 m_ConfigCarReflSkipParts.clear();
                 for (std::size_t at = 0; at < skip_parts.size();)
@@ -561,32 +526,32 @@ namespace dx11z
             // '[CarReflections] SourceScale' (9.13d): size of the frame copy, 1 = full, 0.5 = half (the blur level keeps the look).
             m_ConfigCarReflSourceScale = std::atof( car_value( "SourceScale", "0.5" ).c_str() ) < 0.75 ? 0.5f : 1.0f;
             // '[CarReflections] BlurChain' (9.16a): the blur from the shared soft chain instead of the mip levels of the copy.
-            m_ConfigCarReflBlurChain = std::clamp( std::atoi( car_value( "BlurChain", "1" ).c_str() ), 0, 1 );
+            m_ConfigCarReflBlurChain = to_int( car_value( "BlurChain", "1" ), 0, 1 );
             // '[CarReflections] Sky' (9.15a): above the frame the sky image of the water reflection (previous frame) instead of the fog colour.
-            m_ConfigCarReflSky = std::clamp( std::atoi( car_value( "Sky", "1" ).c_str() ), 0, 1 );
-            m_ConfigCarReflSkyHold = std::clamp( static_cast<float>(std::atof( car_value( "SkyHold", "-1" ).c_str() )), -1.0f, 3600.0f );
+            m_ConfigCarReflSky = to_int( car_value( "Sky", "1" ), 0, 1 );
+            m_ConfigCarReflSkyHold = to_float( car_value( "SkyHold", "-1" ), -1.0f, 3600.0f );
             Log( "Config car reflections: Sky %d (sky image of the water reflection, needs '[Water] ReflectionSky'), SkyHold %.1f s",
                 m_ConfigCarReflSky, m_ConfigCarReflSkyHold );
-            m_ConfigCarReflSkyPanorama = std::clamp( std::atoi( car_value( "SkyByDirection", "1" ).c_str() ), 0, 1 );
+            m_ConfigCarReflSkyPanorama = to_int( car_value( "SkyByDirection", "1" ), 0, 1 );
             Log( "Config car reflections: SkyByDirection %d (B36)", m_ConfigCarReflSkyPanorama );
             // 9.15b: highlights, crease angle of the normals, clearcoat; all off by default.
-            m_ConfigCarReflHighlightBoost = std::clamp( static_cast<float>(std::atof( car_value( "HighlightBoost", "3.4" ).c_str() )), 0.0f, 16.0f );
-            m_ConfigCarReflHighlightThreshold = std::clamp( static_cast<float>(std::atof( car_value( "HighlightThreshold", "0.69" ).c_str() )), 0.0f, 1.0f );
+            m_ConfigCarReflHighlightBoost = to_float( car_value( "HighlightBoost", "3.4" ), 0.0f, 16.0f );
+            m_ConfigCarReflHighlightThreshold = to_float( car_value( "HighlightThreshold", "0.69" ), 0.0f, 1.0f );
             {
-                const float crease = std::clamp( static_cast<float>(std::atof( car_value( "CreaseAngle", "55" ).c_str() )), 0.0f, 180.0f );
+                const float crease = to_float( car_value( "CreaseAngle", "55" ), 0.0f, 180.0f );
                 m_ConfigCarReflCreaseDeg = crease;
                 m_ConfigCarReflCreaseCos = crease > 0.0f && crease < 180.0f ? std::cos( crease * 0.01745329f ) : -2.0f;
             }
-            m_ConfigCarReflClearCoat = std::clamp( std::atoi( car_value( "ClearCoat", "1" ).c_str() ), 0, 1 );
-            m_ConfigCarReflBaseCoat = std::clamp( static_cast<float>(std::atof( car_value( "BaseCoat", "0.15" ).c_str() )), 0.0f, 1.0f );
-            m_ConfigCarReflBaseBlur = std::clamp( static_cast<float>(std::atof( car_value( "BaseCoatBlur", "4.2" ).c_str() )), 0.0f, 6.0f );
-            m_ConfigCarReflBaseTint = std::clamp( static_cast<float>(std::atof( car_value( "BaseCoatTint", "0.64" ).c_str() )), 0.0f, 1.0f );
+            m_ConfigCarReflClearCoat = to_int( car_value( "ClearCoat", "1" ), 0, 1 );
+            m_ConfigCarReflBaseCoat = to_float( car_value( "BaseCoat", "0.15" ), 0.0f, 1.0f );
+            m_ConfigCarReflBaseBlur = to_float( car_value( "BaseCoatBlur", "4.2" ), 0.0f, 6.0f );
+            m_ConfigCarReflBaseTint = to_float( car_value( "BaseCoatTint", "0.64" ), 0.0f, 1.0f );
             Log( "Config car reflections 9.15b: HighlightBoost %.2f, HighlightThreshold %.2f, CreaseAngle cos %.3f, ClearCoat %d, BaseCoat %.2f, BaseCoatBlur %.1f, BaseCoatTint %.2f",
                 m_ConfigCarReflHighlightBoost, m_ConfigCarReflHighlightThreshold, m_ConfigCarReflCreaseCos, m_ConfigCarReflClearCoat, m_ConfigCarReflBaseCoat,
                 m_ConfigCarReflBaseBlur, m_ConfigCarReflBaseTint );
             // 9.15e: normals in the space of the part with one orientation per batch; off by default.
-            m_ConfigCarReflObjectNormals = std::clamp( std::atoi( car_value( "ObjectNormals", "1" ).c_str() ), 0, 1 );
-            m_ConfigCarReflSeamFix = std::clamp( std::atoi( car_value( "SeamFix", "1" ).c_str() ), 0, 1 );
+            m_ConfigCarReflObjectNormals = to_int( car_value( "ObjectNormals", "1" ), 0, 1 );
+            m_ConfigCarReflSeamFix = to_int( car_value( "SeamFix", "1" ), 0, 1 );
             Log( "Config car reflections 9.15e: ObjectNormals %d, SeamFix %d (needs ObjectNormals)", m_ConfigCarReflObjectNormals,
                 m_ConfigCarReflSeamFix );
             // Ambient occlusion ('[AmbientOcclusion]').
@@ -597,7 +562,7 @@ namespace dx11z
                     ini_string( "AmbientOcclusion", key, fallback, value, sizeof( value ), lights_ini.c_str() );
                     return value;
                 };
-                m_ConfigAo = std::clamp( std::atoi( ao_value( "Enable", "1" ).c_str() ), 0, 1 );
+                m_ConfigAo = to_int( ao_value( "Enable", "1" ), 0, 1 );
                 // 'Quality' 0 low, 1 medium, 2 high. Without it the old 'SampleQuality' (0 ... 6) maps to the nearest
                 // remaining level: 0/1 -> low, 2 -> medium, 3 and above -> high.
                 {
@@ -606,14 +571,14 @@ namespace dx11z
                         m_ConfigAoQuality = std::clamp( std::atoi( quality.c_str() ), 0, 2 );
                     else
                     {
-                        const int old = std::clamp( std::atoi( ao_value( "SampleQuality", "2" ).c_str() ), 0, 6 );
+                        const int old = to_int( ao_value( "SampleQuality", "2" ), 0, 6 );
                         m_ConfigAoQuality = old <= 1 ? 0 : (old == 2 ? 1 : 2);
                     }
                 }
-                m_ConfigAoShadingRate = std::clamp( std::atoi( ao_value( "ShadingRate", "1" ).c_str() ), 0, 1 );
-                m_ConfigAoRadius = std::clamp( static_cast<float>(std::atof( ao_value( "SampleRadius", "0.959" ).c_str() )), 0.5f, 10.0f );
-                m_ConfigAoGrow = std::clamp( std::atoi( ao_value( "IncreaseRadiusWithDistance", "1" ).c_str() ), 0, 1 );
-                m_ConfigAoAmount = std::clamp( static_cast<float>(std::atof( ao_value( "Amount", "1.10" ).c_str() )), 0.0f, 2.0f );
+                m_ConfigAoShadingRate = to_int( ao_value( "ShadingRate", "1" ), 0, 1 );
+                m_ConfigAoRadius = to_float( ao_value( "SampleRadius", "0.959" ), 0.5f, 10.0f );
+                m_ConfigAoGrow = to_int( ao_value( "IncreaseRadiusWithDistance", "1" ), 0, 1 );
+                m_ConfigAoAmount = to_float( ao_value( "Amount", "1.10" ), 0.0f, 2.0f );
                 // 'FadeDistance' in metres. INIs before it have 'FadeDepth' (0 ... 1 on the normalised depth with far plane
                 // 'FadeFarPlane'); those keep working unchanged as long as 'FadeDistance' is missing.
                 {
@@ -625,22 +590,22 @@ namespace dx11z
                     {
                         m_ConfigAoFadeDistance = -1.0f;
                         m_ConfigAoFade = std::clamp( static_cast<float>(std::atof( old_fade.c_str() )), 0.01f, 1.0f );
-                        m_ConfigAoFarPlane = std::clamp( static_cast<float>(std::atof( ao_value( "FadeFarPlane", "1000" ).c_str() )), 10.0f, 100000.0f );
+                        m_ConfigAoFarPlane = to_float( ao_value( "FadeFarPlane", "1000" ), 10.0f, 100000.0f );
                     }
                 }
-                m_ConfigAoFilter = std::clamp( std::atoi( ao_value( "FilterQuality", "1" ).c_str() ), 0, 2 );
-                m_ConfigAoDebug = std::clamp( std::atoi( ao_value( "Debug", "0" ).c_str() ), 0, 1 );
+                m_ConfigAoFilter = to_int( ao_value( "FilterQuality", "1" ), 0, 2 );
+                m_ConfigAoDebug = to_int( ao_value( "Debug", "0" ), 0, 1 );
                 // 9zd: exact weighting, thickness, depth pyramid, accumulation over the frames, multi bounce, fog.
-                m_ConfigAoMethod = std::clamp( std::atoi( ao_value( "Method", "1" ).c_str() ), 0, 1 );
-                m_ConfigAoThickness = std::clamp( static_cast<float>(std::atof( ao_value( "Thickness", "0.57" ).c_str() )), 0.1f, 4.0f );
-                m_ConfigAoAngleBias = std::clamp( static_cast<float>(std::atof( ao_value( "AngleBias", "10" ).c_str() )), 0.0f, 30.0f );
-                m_ConfigAoFill = std::clamp( static_cast<float>(std::atof( ao_value( "Fill", "0.35" ).c_str() )), 0.0f, 1.0f );
-                m_ConfigAoDepthMips = std::clamp( std::atoi( ao_value( "DepthMips", "1" ).c_str() ), 0, 1 );
-                m_ConfigAoHalfRes = std::clamp( std::atoi( ao_value( "HalfRes", "0" ).c_str() ), 0, 1 );
-                m_ConfigAoTemporal = std::clamp( std::atoi( ao_value( "Temporal", "0" ).c_str() ), 0, 1 );
-                m_ConfigAoTemporalBlend = std::clamp( static_cast<float>(std::atof( ao_value( "TemporalBlend", "0.15" ).c_str() )), 0.0f, 0.97f );
-                m_ConfigAoMultiBounce = std::clamp( std::atoi( ao_value( "MultiBounce", "1" ).c_str() ), 0, 1 );
-                m_ConfigAoFogFade = std::clamp( std::atoi( ao_value( "FogFade", "1" ).c_str() ), 0, 1 );
+                m_ConfigAoMethod = to_int( ao_value( "Method", "1" ), 0, 1 );
+                m_ConfigAoThickness = to_float( ao_value( "Thickness", "0.57" ), 0.1f, 4.0f );
+                m_ConfigAoAngleBias = to_float( ao_value( "AngleBias", "10" ), 0.0f, 30.0f );
+                m_ConfigAoFill = to_float( ao_value( "Fill", "0.35" ), 0.0f, 1.0f );
+                m_ConfigAoDepthMips = to_int( ao_value( "DepthMips", "1" ), 0, 1 );
+                m_ConfigAoHalfRes = to_int( ao_value( "HalfRes", "0" ), 0, 1 );
+                m_ConfigAoTemporal = to_int( ao_value( "Temporal", "0" ), 0, 1 );
+                m_ConfigAoTemporalBlend = to_float( ao_value( "TemporalBlend", "0.15" ), 0.0f, 0.97f );
+                m_ConfigAoMultiBounce = to_int( ao_value( "MultiBounce", "1" ), 0, 1 );
+                m_ConfigAoFogFade = to_int( ao_value( "FogFade", "1" ), 0, 1 );
                 Log( "Config ambient occlusion: Enable %d, Quality %d, ShadingRate %d, SampleRadius %.3f, IncreaseRadiusWithDistance %d, Amount %.2f, FadeDistance %.0f m%s, FilterQuality %d, Debug %d",
                     m_ConfigAo, m_ConfigAoQuality, m_ConfigAoShadingRate, m_ConfigAoRadius, m_ConfigAoGrow, m_ConfigAoAmount,
                     m_ConfigAoFadeDistance > 0.0f ? m_ConfigAoFadeDistance : 0.0f, m_ConfigAoFadeDistance > 0.0f ? "" : " (old FadeDepth/FadeFarPlane)",
@@ -654,9 +619,7 @@ namespace dx11z
                     m_ConfigAoFogFade );
             }
             {
-                char soft[32] = {};
-                ini_string( "Particles", "SoftDistance", "0.2", soft, sizeof( soft ), lights_ini.c_str() );
-                m_ConfigSoftDistance = std::clamp( static_cast<float>(std::atof( soft )), 0.0f, 5.0f );
+                m_ConfigSoftDistance = ini_float( "Particles", "SoftDistance", "0.2", 0.0f, 5.0f );
                 Log( "Config particles: SoftDistance %.2f m%s", m_ConfigSoftDistance, m_ConfigSoftDistance > 0.0f ? "" : " (soft particles off)" );
             }
             // The game's light decal (Y2T1, Y2T2, doc/LICHT.md 12) is blended over the body with the same state as glass.
@@ -669,7 +632,7 @@ namespace dx11z
                     m_ConfigCarReflSkip.push_back( static_cast<std::uint32_t>(std::strtoul( skip.substr( at, end - at ).c_str(), nullptr, 16 )) );
                 at = end + 1;
             }
-            m_ConfigCarReflGround = std::clamp( static_cast<float>(std::atof( car_value( "Ground", "0.35" ).c_str() )), 0.0f, 1.0f );
+            m_ConfigCarReflGround = to_float( car_value( "Ground", "0.35" ), 0.0f, 1.0f );
             // Cloth tops 37 (folding) and 41 (fixed), the interior and what lies under the car; the numbers are the same
             // for all cars (part list of the Carparts Editor, doc/LICHT.md 12). "part/variant" for one variant.
             const std::string matte = car_value( "MatteParts", "9,11,12,15,23,24,25,26,28,29,30,33,37,41,43,44,45,46,49,56,59" );
