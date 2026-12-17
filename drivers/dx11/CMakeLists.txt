@@ -7,6 +7,22 @@ endif()
 
 add_library( dx11z SHARED
     src/driver.cpp
+    src/driver_ao.cpp
+    src/driver_car.cpp
+    src/driver_carrefl.cpp
+    src/driver_config.cpp
+    src/driver_debug.cpp
+    src/driver_draw.cpp
+    src/driver_frame.cpp
+    src/driver_hooks.cpp
+    src/driver_lamps.cpp
+    src/driver_lights.cpp
+    src/driver_pipeline.cpp
+    src/driver_reflect.cpp
+    src/driver_state.cpp
+    src/driver_texture.cpp
+    src/driver_weather.cpp
+    src/driver_window.cpp
     src/formats.cpp
     src/frame_log.cpp
     src/paint_mask.cpp

@@ -24,3 +24,26 @@ a shader that emulates the fixed function pipeline.
 Copy `dx11z.dll` to the game's `Drivers` folder and set `ThrashDriver = dx11` under `[Compat]` in
 `nfs5_enhanced.ini`, or set the registry value Thrash Driver to `dx11`. The driver writes `dx11z.log`
 next to itself.
+
+## Source files
+
+`src/driver.h` declares the `Driver` class; its methods are spread over files by feature:
+
+| File | Content |
+| --- | --- |
+| `driver.cpp` | Device, shaders, start up, release and the shared helpers |
+| `driver_window.cpp` | Game window, swap chain, render size, video modes |
+| `driver_config.cpp` | `[Dx11]` of `nfs5_enhanced.ini`, the dx11z keys of `lfsp.ini`, reload while running |
+| `driver_frame.cpp` | THRASH frame buffer calls: clear, page flip, present, lock, movies, read and write |
+| `driver_texture.cpp`, `driver_state.cpp` | Textures; D3D7 render states and the state cache |
+| `driver_draw.cpp`, `driver_pipeline.cpp` | Batches and `Flush`; `ApplyPipeline` (shaders, blend, depth, constants) |
+| `driver_hooks.cpp` | Hooks into `Porsche.exe` and patch helpers |
+| `driver_lights.cpp`, `driver_lamps.cpp` | Headlights, tail lights, high beam; lamp glow visibility |
+| `driver_car.cpp`, `driver_carrefl.cpp` | Car parts, glass, depth bias; car reflections |
+| `driver_reflect.cpp`, `driver_ao.cpp` | Water and mirror reflections, sky edge; ambient occlusion |
+| `driver_weather.cpp` | Rain, snow, clouds, wet surfaces |
+| `driver_debug.cpp` | Debug and measuring code (trace, pixel probe, smoke panel, measure logs) |
+| `frame_log.cpp`, `paint_mask.cpp`, `formats.cpp` | Frame log, paint mask of the cars, pixel formats |
+| `thrash_exports.cpp` | The exported THRASH entry points |
+| `driver_internal.h` | Helpers that more than one of the files above use |
+| `shaders.h` | HLSL sources, one header per feature (`shaders_scene.h`, `shaders_reflect.h`, ...) |

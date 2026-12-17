@@ -766,7 +766,7 @@ namespace dx11z
         float m_ConfigPrecipRefractLight = 0.25f;
         // Rain in the light of the cars (16.4f, REFLEXION-WETTER.md 16.4g): '[Weather] PrecipHeadlights' strength (0 = off),
         // PrecipHeadForward gain against the light, PrecipTailLights share of the tail light glow, PrecipNightMin least
-        // brightness at night. Constants b1 of PRECIP (PrecipLightConstants in driver.cpp), counters for the 10 s log.
+        // brightness at night. Constants b1 of PRECIP (PrecipLightConstants in driver_weather.cpp), counters for the 10 s log.
         float m_ConfigPrecipHeadlights = 1.0f;
         float m_ConfigPrecipHeadForward = 3.0f;
         float m_ConfigPrecipTailLights = 0.5f;

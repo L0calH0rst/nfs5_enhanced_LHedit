@@ -1,0 +1,254 @@
+// driver_lamps.cpp – Lamp glows: which glow sprites stay visible (occlusion test).
+// Part of the Driver class (driver.h); shared helpers are in driver_internal.h.
+
+#include "driver_internal.h"
+
+namespace dx11z
+{
+    void Driver::BeginLampGlow(
+        std::uint32_t lod,
+        std::uint32_t entry,
+        std::uint32_t site,
+        const float * lamp,
+        float strength
+    )
+    {
+        ++m_GlowWindowGlows;
+        m_GlowCurrent = -1;
+        if (m_GlowProbes.size() >= 1024)
+            return;
+
+        LampGlowProbe probe;
+        probe.m_Site = site;
+        probe.m_Entry = entry;
+        probe.m_Mirror = site == LAMP_GLOW_CALLS[1];
+        SafeCopy( reinterpret_cast<const void *>(lod + 4), &probe.m_Model, 4 );
+        probe.m_Key = (static_cast<std::uint64_t>(probe.m_Model) << 32) | (entry | (probe.m_Mirror ? 1u : 0u));
+        probe.m_Strength = strength;
+
+        // Lamp data (LICHT.md 9.6): position +0, head +0x44 (lamp number at +0xC), flags +0x48, glow type +0x4C,
+        // number of the mirrored half +0x4E. Read from the entry (ebp; the game copies 0x50 bytes of it for the mirrored
+        // half, 0x43DAD6); the mirrored half has x of the position negated.
+        std::uint8_t data[0x50] = {};
+        const void * source = entry != 0 ? reinterpret_cast<const void *>(entry) : static_cast<const void *>(lamp);
+        if (source != nullptr && SafeCopy( source, data, sizeof( data ) ))
+        {
+            std::memcpy( probe.m_Position, data, sizeof( probe.m_Position ) );
+            if (probe.m_Mirror)
+                probe.m_Position[0] = -probe.m_Position[0];
+            probe.m_Flags = data[0x48];
+            probe.m_Type = data[0x4C];
+            if (probe.m_Mirror)
+                probe.m_Lamp = data[0x4E];
+            else
+            {
+                std::uint32_t head = 0;
+                std::uint8_t number = 0;
+                std::memcpy( &head, data + 0x44, 4 );
+                if (head != 0 && SafeCopy( reinterpret_cast<const void *>(head + 0xC), &number, 1 ))
+                    probe.m_Lamp = number;
+            }
+        }
+        probe.m_List = m_QueueList;
+        const auto & render = m_D3D.m_Render;
+        probe.m_Src = render[rs::SRCBLEND];
+        probe.m_Dst = render[rs::DESTBLEND];
+        probe.m_ZWrite = render[rs::ZWRITEENABLE];
+        probe.m_ZFunc = render[rs::ZFUNC];
+        m_GlowProbes.push_back( probe );
+        m_GlowCurrent = static_cast<int>(m_GlowProbes.size()) - 1;
+    }
+
+    void Driver::NoteLampGlowVertex(
+        const TlVertex & vertex
+    )
+    {
+        LampGlowProbe & probe = m_GlowProbes[static_cast<std::size_t>(m_GlowCurrent)];
+        if (probe.m_Count == 0 && probe.m_Other == 0)
+        {
+            probe.m_Z = vertex.m_Z;
+            probe.m_Rhw = vertex.m_Rhw;
+            probe.m_Bias = m_DepthBias;
+            // Blend of the sprite itself (set by the glow, not the state before it).
+            const auto & render = m_D3D.m_Render;
+            probe.m_Src = render[rs::SRCBLEND];
+            probe.m_Dst = render[rs::DESTBLEND];
+            probe.m_ZWrite = render[rs::ZWRITEENABLE];
+            probe.m_ZFunc = render[rs::ZFUNC];
+        }
+        if (std::fabs( vertex.m_Z - probe.m_Z ) <= 1e-6f && std::fabs( vertex.m_Rhw - probe.m_Rhw ) <= 1e-6f * std::max( 1.0f, probe.m_Rhw ))
+        {
+            probe.m_SumX += vertex.m_X;
+            probe.m_SumY += vertex.m_Y;
+            ++probe.m_Count;
+        }
+        else
+            ++probe.m_Other;
+    }
+
+    void Driver::TestLampGlows()
+    {
+        FrameLog::Scope frame_section( m_FrameLog, kFrameLights );
+        if (!m_ConfigLampGlowMeasure)
+            return;
+        PollLampGlows();
+        std::vector<LampGlowProbe> probes;
+        probes.swap( m_GlowProbes );
+        m_GlowCurrent = -1;
+        if (probes.empty() || !m_FrameView || !m_DepthView || !m_ClearVs || !m_ClearPs || !m_ClearConstants || !m_ClearDepthOnlyBlend)
+            return;
+        Flush();
+
+        if (!m_GlowTestDepth)
+        {
+            D3D11_DEPTH_STENCIL_DESC desc = {};
+            desc.DepthEnable = TRUE;
+            desc.DepthWriteMask = D3D11_DEPTH_WRITE_MASK_ZERO;
+            desc.DepthFunc = D3D11_COMPARISON_LESS_EQUAL;
+            if (FAILED( m_Device->CreateDepthStencilState( &desc, m_GlowTestDepth.Put() ) ))
+                return;
+        }
+
+        UINT samples = 1;
+        if (m_Frame)
+        {
+            D3D11_TEXTURE2D_DESC frame = {};
+            m_Frame->GetDesc( &frame );
+            samples = std::max<UINT>( 1, frame.SampleDesc.Count );
+        }
+
+        ID3D11RenderTargetView * target = m_FrameView.Get();
+        m_Context->OMSetRenderTargets( 1, &target, m_DepthView.Get() );
+        D3D11_VIEWPORT viewport = { 0, 0, static_cast<float>(m_RenderWidth), static_cast<float>(m_RenderHeight), 0, 1 };
+        m_Context->RSSetViewports( 1, &viewport );
+        m_Context->RSSetState( m_PlainRaster.Get() );
+        InvalidatePipeline();
+        const float factor[4] = {};
+        m_Context->OMSetBlendState( m_ClearDepthOnlyBlend.Get(), factor, 0xFFFFFFFF );
+        m_Context->OMSetDepthStencilState( m_GlowTestDepth.Get(), 0 );
+        m_Context->IASetInputLayout( nullptr );
+        m_Context->IASetPrimitiveTopology( D3D11_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP );
+        m_Context->VSSetShader( m_ClearVs.Get(), nullptr, 0 );
+        m_Context->PSSetShader( m_ClearPs.Get(), nullptr, 0 );
+        ID3D11Buffer * buffer = m_ClearConstants.Get();
+        m_Context->VSSetConstantBuffers( 0, 1, &buffer );
+        m_Context->PSSetConstantBuffers( 0, 1, &buffer );
+
+        constexpr float half = 2.0f; // test quad 4 x 4 render pixels
+        constexpr float tolerance[LAMP_GLOW_SLOTS] = { 0.0f, 0.0f, 0.05f, 0.15f, 0.40f };
+        std::set<std::uint64_t> seen;
+        for (const LampGlowProbe & probe : probes)
+        {
+            if (probe.m_Count == 0)
+            {
+                ++m_GlowWindowNoVertex;
+                continue;
+            }
+            if (!seen.insert( probe.m_Key ).second)
+                ++m_GlowWindowDupes;
+
+            if (m_GlowStats.size() >= 4096 && m_GlowStats.find( probe.m_Key ) == m_GlowStats.end())
+                continue;
+            LampGlowStat & stat = m_GlowStats[probe.m_Key];
+            if (stat.m_First.m_Key == 0)
+                stat.m_First = probe;
+            ++stat.m_Draws;
+            const float w = probe.m_Rhw > 0.0f && probe.m_Rhw < 1e30f ? 1.0f / probe.m_Rhw : 0.0f;
+            const float near_w = (1.0f - probe.m_Z) * w; // z = 1 - n / w
+            if (w <= 0.0f || near_w <= 0.0f)
+                continue;
+            stat.m_DistMin = std::min( stat.m_DistMin, w );
+            stat.m_DistMax = std::max( stat.m_DistMax, w );
+            const float shift = std::fabs( probe.m_Bias ) * w / std::max( 1e-6f, 1.0f - probe.m_Z );
+            stat.m_ShiftMin = std::min( stat.m_ShiftMin, shift );
+            stat.m_ShiftMax = std::max( stat.m_ShiftMax, shift );
+            if (m_ReflViewIsMain)
+                ++stat.m_MainTests;
+
+            const float x = static_cast<float>(probe.m_SumX / probe.m_Count) * m_ScaleX;
+            const float y = static_cast<float>(probe.m_SumY / probe.m_Count) * m_ScaleY;
+            if (x < half || y < half || x > static_cast<float>(m_RenderWidth) - half || y > static_cast<float>(m_RenderHeight) - half)
+                continue;
+
+            for (int slot = 0; slot < LAMP_GLOW_SLOTS; ++slot)
+            {
+                if (m_GlowPending.size() >= 4096)
+                {
+                    ++m_GlowWindowDropped;
+                    break;
+                }
+                float depth = probe.m_Z;
+                if (slot == 0)
+                    depth = probe.m_Z + probe.m_Bias;
+                else if (tolerance[slot] > 0.0f)
+                    depth = w - tolerance[slot] > near_w ? 1.0f - near_w / (w - tolerance[slot]) : 0.0f;
+                depth = std::clamp( depth, 0.0f, 1.0f );
+
+                ComPtr<ID3D11Query> query;
+                if (!m_GlowQueryFree.empty())
+                {
+                    query = m_GlowQueryFree.back();
+                    m_GlowQueryFree.pop_back();
+                }
+                else
+                {
+                    D3D11_QUERY_DESC desc = { D3D11_QUERY_OCCLUSION, 0 };
+                    if (FAILED( m_Device->CreateQuery( &desc, query.Put() ) ))
+                        break;
+                }
+
+                ClearConstants constants = {};
+                constants.m_Rect[0] = x - half;
+                constants.m_Rect[1] = y - half;
+                constants.m_Rect[2] = half * 2.0f;
+                constants.m_Rect[3] = half * 2.0f;
+                constants.m_Target[0] = static_cast<float>(m_RenderWidth);
+                constants.m_Target[1] = static_cast<float>(m_RenderHeight);
+                constants.m_Target[2] = depth;
+                D3D11_MAPPED_SUBRESOURCE mapped = {};
+                if (FAILED( m_Context->Map( m_ClearConstants.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped ) ))
+                    break;
+                std::memcpy( mapped.pData, &constants, sizeof( constants ) );
+                m_Context->Unmap( m_ClearConstants.Get(), 0 );
+
+                m_Context->Begin( query.Get() );
+                GpuContext()->Draw( 4, 0 );
+                m_Context->End( query.Get() );
+
+                LampGlowPending pending;
+                pending.m_Query = query;
+                pending.m_Key = probe.m_Key;
+                pending.m_Slot = slot;
+                pending.m_Samples = half * half * 4.0f * static_cast<float>(samples);
+                m_GlowPending.push_back( pending );
+            }
+        }
+        InvalidatePipeline();
+    }
+
+    void Driver::PollLampGlows()
+    {
+        std::size_t done = 0;
+        while (done < m_GlowPending.size())
+        {
+            LampGlowPending & pending = m_GlowPending[done];
+            UINT64 passed = 0;
+            const HRESULT result = m_Context->GetData( pending.m_Query.Get(), &passed, sizeof( passed ), D3D11_ASYNC_GETDATA_DONOTFLUSH );
+            if (result != S_OK)
+                break; // in order: the later ones are not ready either
+            auto found = m_GlowStats.find( pending.m_Key );
+            if (found != m_GlowStats.end())
+            {
+                LampGlowStat & stat = found->second;
+                ++stat.m_Tests[pending.m_Slot];
+                if (passed > 0)
+                    ++stat.m_Visible[pending.m_Slot];
+                stat.m_Share[pending.m_Slot] += std::min( 1.0, static_cast<double>(passed) / pending.m_Samples );
+            }
+            m_GlowQueryFree.push_back( pending.m_Query );
+            ++done;
+        }
+        if (done > 0)
+            m_GlowPending.erase( m_GlowPending.begin(), m_GlowPending.begin() + static_cast<std::ptrdiff_t>(done) );
+    }
+}

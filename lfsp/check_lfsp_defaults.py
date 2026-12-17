@@ -113,7 +113,7 @@ def code_sites():
             (r'\bwet\(\s*' + S + r',\s*' + S, lambda m: ('Wet', m[1], m[2])),
         ],
         'lfsp/coverage.cpp': common,
-        'drivers/dx11/src/driver.cpp': common + [
+        'drivers/dx11/src/driver_config.cpp': common + [
             (r'light_value\(\s*' + S + r',\s*' + S, lambda m: ('Lights', m[1], m[2])),
             (r'water_value\(\s*' + S + r',\s*' + S, lambda m: ('Water', m[1], m[2])),
             (r'parse_hashes\(\s*' + S + r',\s*' + S, lambda m: ('Water', m[1], m[2])),
@@ -123,7 +123,7 @@ def code_sites():
     })
     for f, rules in files.items():
         for i, line in enumerate(open(os.path.join(ROOT, f), encoding='utf-8').read().splitlines(), 1):
-            if f.endswith('driver.cpp') and 'lights_ini' not in line and not re.search(r'(light|water|car|ao)_value|parse_hashes', line):
+            if f.endswith('driver_config.cpp') and 'lights_ini' not in line and not re.search(r'(light|water|car|ao)_value|parse_hashes', line):
                 continue  # nfs5_enhanced.ini [Dx11]
             for rx, fn in rules:
                 for m in re.finditer(rx, line):
