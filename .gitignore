@@ -8,5 +8,6 @@ release/
 *.7z
 *.zip
 *.rar
-# Projekt-Doku mit Spieladressen und Aufbau nur lokal (Wunsch 2026-10-25)
-doc/
+# Project docs stay local (since 2026-10-25), except the public bug list doc/BUGS.md
+doc/*
+!doc/BUGS.md
