@@ -1,8 +1,8 @@
-"""Erzeugt windows_table.h aus dem Patch "Window Opener" (owindow = offen, cwindow = Original).
+"""Makes windows_table.h from the patch "Window Opener" (owindow = open, cwindow = original).
 
-Je Fahrzeug und Style wird der letzte Wert von geometry 35/47 genommen (die Engine überschreibt
-frühere Einträge, FENSTER-VERDECK.md §2). Eingetragen wird nur, was sich gegenüber dem Original ändert.
-Aufruf: python -I gen_windows_table.py <Mod-Window Opener/GameData> <windows_table.h>
+Per car and style the last value of geometry 35/47 is taken (the engine overwrites
+earlier entries, FENSTER-VERDECK.md §2). Only what differs from the original is written.
+Usage: python -I gen_windows_table.py <Mod-Window Opener/GameData> <windows_table.h>
 """
 import re
 import sys
@@ -44,9 +44,9 @@ def main(src, dst):
             key = f'"{car}.{style}",'
             lines.append(f"    {{ {key:<14} {outer}, {inner} }}, // {name}")
 
-    head = """// Erzeugt mit gen_windows_table.py aus "Mod-Window Opener" (owindow vs. cwindow), nicht von Hand ändern.
-// Mesh-Variante der Seitenscheiben im offenen Zustand: Fahrzeug.N = außen (Teil 35), innen (Teil 47),
-// N wie [styleN] in der .tpg; 0 = Teil nicht ändern. lfsp.ini [Windows] kann einzelne Einträge ersetzen.
+    head = """// Made with gen_windows_table.py from "Mod-Window Opener" (owindow vs. cwindow), do not change by hand.
+// Mesh variant of the side windows when open: car.N = outer (part 35), inner (part 47),
+// N as [styleN] in the .tpg; 0 = do not change the part. lfsp.ini [Windows] can replace single entries.
 #pragma once
 
 struct WindowTableEntry
@@ -59,7 +59,7 @@ struct WindowTableEntry
 constexpr WindowTableEntry kWindowTable[] = {
 """
     Path(dst).write_text(head + "\n".join(lines) + "\n};\n", encoding="utf-8")
-    print(f"{len(lines)} Eintraege -> {dst}")
+    print(f"{len(lines)} entries -> {dst}")
 
 
 if __name__ == "__main__":

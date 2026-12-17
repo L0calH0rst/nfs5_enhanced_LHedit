@@ -1,10 +1,10 @@
-// lfsp_defaults.h – eingebaute Werte aller Schlüssel der lfsp.ini, eine Tabelle für lfsp.asi (lfsp_ini.h) und dx11z
-// (Driver::ReadLfspConfig). Fehlt ein Schlüssel in der Datei, gilt dieser Wert; liegt ein Zahlenwert außerhalb von
-// min/max, meldet das Log das und lfsp_ini.h begrenzt ihn (dx11z an seiner Lesestelle). Wird mitkompiliert, ist
-// also im Release enthalten.
-// Pflege: Wert hier, in config/lfsp.ini ("Default"-Angabe und Wert), an der Lesestelle und beim Startwert der Variablen
-// gleich setzen. `python lfsp/check_lfsp_defaults.py` prüft das alles; läuft bei jedem Build von lfsp.asi und dx11z
-// (CMake-Ziel lfsp_check_defaults, bricht bei Abweichung ab) und im Release-Workflow.
+// lfsp_defaults.h – built-in values of all keys of lfsp.ini, one table for lfsp.asi (lfsp_ini.h) and dx11z
+// (Driver::ReadLfspConfig). If a key is missing in the file, this value applies; if a number lies outside
+// min/max, the log reports it and lfsp_ini.h limits it (dx11z at its read site). It is compiled in, so it is
+// part of the release.
+// Upkeep: set the value the same here, in config/lfsp.ini ("Default" note and value), at the read site and at the
+// start value of the variable. `python lfsp/check_lfsp_defaults.py` checks all of that; it runs at every build of
+// lfsp.asi and dx11z (CMake target lfsp_check_defaults, stops on a difference) and in the release workflow.
 #pragma once
 
 #include <cstdlib>
@@ -12,21 +12,21 @@
 
 enum LfspDefaultFlags : unsigned
 {
-    kLfspLegacy = 1,   // alter Schlüssel, nur noch gelesen, wenn der neue fehlt: nie als fehlend melden
-    kLfspDerived = 2,  // eingebauter Wert wird aus anderen Schlüsseln abgeleitet (Wert an der Lesestelle gilt);
-                       // doc nennt den Wert, den die INI als Default angibt
-    kLfspOptional = 4, // Test-Sektion, steht nicht in der Vorlage: nicht als fehlend melden
+    kLfspLegacy = 1,   // old key, only read if the new one is missing: never report it as missing
+    kLfspDerived = 2,  // built-in value is derived from other keys (the value at the read site applies);
+                       // doc names the value that the INI gives as default
+    kLfspOptional = 4, // test section, not in the template: do not report it as missing
 };
 
 struct LfspDefault
 {
     const char * section;
     const char * key;
-    const char * value; // eingebauter Wert wie in der INI geschrieben
-    const char * min;   // Bereich für Zahlenwerte, "" = keiner
+    const char * value; // built-in value as written in the INI
+    const char * min;   // range for numbers, "" = none
     const char * max;
     unsigned flags;
-    const char * doc;   // nur kLfspDerived: Default-Angabe der INI
+    const char * doc;   // only kLfspDerived: default note of the INI
 };
 
 inline constexpr LfspDefault kLfspDefaults[] = {
@@ -492,8 +492,8 @@ inline const LfspDefault * LfspFindDefault(const char * section, const char * ke
     return nullptr;
 }
 
-// Eingebauter Wert eines Schlüssels; fallback nur, wenn er (noch) nicht in der Tabelle steht.
-// Abgeleitete Werte (kLfspDerived) behalten den Wert der Lesestelle.
+// Built-in value of a key; fallback only if it is not (yet) in the table.
+// Derived values (kLfspDerived) keep the value of the read site.
 inline const char * LfspDefaultText(const char * section, const char * key, const char * fallback)
 {
     const LfspDefault * d = LfspFindDefault(section, key);
@@ -512,7 +512,7 @@ inline float LfspDefaultFloat(const char * section, const char * key, float fall
     return d && !(d->flags & kLfspDerived) ? static_cast<float>(std::atof(d->value)) : fallback;
 }
 
-// Text eines Zahlenwerts außerhalb von min/max? (Nicht-Zahlen und Schlüssel ohne Bereich: nein)
+// Is the text a number outside min/max? (Not numbers and keys without a range: no)
 inline bool LfspOutOfRange(const LfspDefault * d, const char * text)
 {
     if (!d || !text || !d->min[0] || !d->max[0])

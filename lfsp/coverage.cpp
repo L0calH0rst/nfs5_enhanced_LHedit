@@ -1,8 +1,8 @@
-// coverage.cpp – LFSP: Funktionsabdeckung ([Coverage] in lfsp.ini, doc/re/OFFEN.md, Messung für die Funktionen mit ◐).
-// Setzt nach einer Wartezeit an den Anfang jeder Funktion aus der Liste einen Einmal-Haltepunkt (INT3). Der erste
-// Aufruf schreibt Funktion, Aufrufer (Rücksprungadresse), Faden und Spielzustand in eine Tabelle; danach steht das
-// Originalbyte wieder da und die Funktion läuft ohne Kosten weiter. Stellen, deren Bytes nicht mehr der
-// Porsche.exe auf der Platte entsprechen (Hooks von LFSP, dx11z/safetyhook, GameplayFixes), bleiben aus.
+// coverage.cpp – LFSP: function coverage ([Coverage] in lfsp.ini, doc/re/OFFEN.md, measuring for the functions with ◐).
+// After a wait it puts a one-time breakpoint (INT3) at the start of every function in the list. The first
+// call writes function, caller (return address), thread and game state into a table; after that the original
+// byte is back and the function runs on without cost. Places whose bytes no longer match the
+// Porsche.exe on disk (hooks of LFSP, dx11z/safetyhook, GameplayFixes) stay off.
 
 #include <windows.h>
 
@@ -28,7 +28,7 @@ namespace
     using namespace lfsp_addr;
     lfsp_coverage::LogFn Log = nullptr;
 
-    // ---- Spielzustand (Porsche.exe v3.5, doc/re/07-SPIELABLAUF.md, 08-FRONTEND.md) ----
+    // ---- Game state (Porsche.exe v3.5, doc/re/07-SPIELABLAUF.md, 08-FRONTEND.md) ----
     constexpr std::uintptr_t kFeGameType = 0x6573E8; // FEGAME_TYPE
     constexpr std::uintptr_t kRaceType   = 0x6573EC; // RACE_TYPE
     constexpr std::uintptr_t kReplay     = 0x657424; // Game_gReplayRequest (REPLAY)
@@ -51,16 +51,16 @@ namespace
         volatile LONG ready;
     };
 
-    std::vector<Entry> g_entries;     // nach Adresse sortiert
-    std::vector<Record> g_records;    // je Funktion höchstens ein Treffer
+    std::vector<Entry> g_entries;     // sorted by address
+    std::vector<Record> g_records;    // at most one hit per function
     volatile LONG g_recordCount = 0;
     std::string g_outPath;
     int g_delay = 15;
-    // Seitenschutz von .text ändern und Bytes schreiben: immer unter dieser Sperre (Setzen im Faden, Zurückschreiben
-    // im Handler auf beliebigen Fäden), sonst stellt ein Faden den Schutz zurück, während ein anderer noch schreibt.
+    // Change the page protection of .text and write bytes: always under this lock (setting in the thread, writing back
+    // in the handler on any thread), else one thread restores the protection while another is still writing.
     SRWLOCK g_codeLock = SRWLOCK_INIT;
 
-    // Ein Byte im Code schreiben, Seitenschutz danach wie vorher
+    // Write one byte in the code, page protection afterwards as before
     void WriteCodeByte(std::uint32_t addr, unsigned char value)
     {
         AcquireSRWLockExclusive(&g_codeLock);
@@ -93,7 +93,7 @@ namespace
             return EXCEPTION_CONTINUE_SEARCH;
         }
         CONTEXT & c = *info->ContextRecord;
-        // Windows meldet bei INT3 die Adresse des Haltepunkts selbst (Eip steht schon wieder darauf)
+        // For INT3 Windows reports the address of the breakpoint itself (Eip already points to it again)
         const std::uint32_t addr = static_cast<std::uint32_t>(
             reinterpret_cast<std::uintptr_t>(info->ExceptionRecord->ExceptionAddress));
         Entry * e = Find(addr);
@@ -101,7 +101,7 @@ namespace
         {
             return EXCEPTION_CONTINUE_SEARCH;
         }
-        // Mehrere Fäden können den Haltepunkt gleichzeitig treffen: zurückschreiben ist harmlos, gezählt wird einmal
+        // Several threads can hit the breakpoint at the same time: writing back is harmless, it is counted once
         WriteCodeByte(addr, e->orig);
         c.Eip = addr;
         if (InterlockedExchange(&e->hit, 1) == 0)
@@ -126,7 +126,7 @@ namespace
         return EXCEPTION_CONTINUE_EXECUTION;
     }
 
-    // Liste: je Zeile "ADRESSE NAME" (hex), # = Kommentar
+    // List: per line "ADDRESS NAME" (hex), # = comment
     bool LoadList(const std::string & path)
     {
         FILE * f = std::fopen(path.c_str(), "r");
@@ -202,7 +202,7 @@ namespace
             }
         }
 
-        // Originalbytes direkt aus der Datei (LoadLibraryEx gäbe das laufende Modul zurück)
+        // Original bytes right from the file (LoadLibraryEx would return the running module)
         char exePath[MAX_PATH] = {};
         GetModuleFileNameA(nullptr, exePath, MAX_PATH);
         std::vector<unsigned char> fileBytes;
@@ -225,10 +225,10 @@ namespace
         }
         if (fileBytes.empty() || !textSec || !textLo)
         {
-            Log("Coverage: %s nicht lesbar, Abbruch", exePath);
+            Log("Coverage: %s cannot be read, stop", exePath);
             return 0;
         }
-        // Adresse in .text -> Byte in der Datei
+        // address in .text -> byte in the file
         const auto diskAt = [&](std::uint32_t a) -> const unsigned char * {
             const std::size_t off = textSec->PointerToRawData + (a - textLo);
             return off + 16 <= fileBytes.size() ? fileBytes.data() + off : nullptr;
@@ -252,12 +252,12 @@ namespace
             }
             kept.push_back(e);
         }
-        // Tabelle vor dem ersten Haltepunkt festlegen (der Handler sucht darin)
+        // Fix the table before the first breakpoint (the handler searches in it)
         g_entries.swap(kept);
         g_records.assign(g_entries.size(), Record{});
         AddVectoredExceptionHandler(1, &CoverageVeh);
-        // Unter der Sperre: ein Haltepunkt kann schon auslösen, bevor alle gesetzt sind, der Handler wartet dann.
-        // Danach hat .text wieder den Schutz von vorher (nicht dauerhaft beschreibbar).
+        // Under the lock: a breakpoint can fire before all are set, the handler then waits.
+        // After that .text has the protection from before again (not writable for good).
         AcquireSRWLockExclusive(&g_codeLock);
         DWORD old = 0;
         if (VirtualProtect(reinterpret_cast<void *>(textLo), textHi - textLo, PAGE_EXECUTE_READWRITE, &old))
@@ -273,17 +273,17 @@ namespace
         }
         FlushInstructionCache(GetCurrentProcess(), reinterpret_cast<void *>(textLo), textHi - textLo);
         ReleaseSRWLockExclusive(&g_codeLock);
-        Log("Coverage: %d Haltepunkte gesetzt, %d ausgelassen (Code geändert/Hook), %d ausserhalb .text; Ausgabe %s",
+        Log("Coverage: %d breakpoints set, %d left out (code changed/hook), %d outside .text; output %s",
             armed, changed, outside, g_outPath.c_str());
 
         FILE * out = std::fopen(g_outPath.c_str(), "w");
         if (!out)
         {
-            Log("Coverage: %s nicht beschreibbar", g_outPath.c_str());
+            Log("Coverage: %s cannot be written", g_outPath.c_str());
             return 0;
         }
-        std::fprintf(out, "# tick;adresse;name;aufrufer;faden;frontend;gamemode;fegame_type;race_type;cops;replay\n");
-        std::fprintf(out, "# gesetzt %d, ausgelassen %d, ausserhalb %d, Wartezeit %d s\n", armed, changed, outside, g_delay);
+        std::fprintf(out, "# tick;address;name;caller;thread;frontend;gamemode;fegame_type;race_type;cops;replay\n");
+        std::fprintf(out, "# set %d, left out %d, outside %d, wait %d s\n", armed, changed, outside, g_delay);
         LONG written = 0;
         for (;;)
         {
@@ -310,12 +310,12 @@ namespace lfsp_coverage
         g_outPath = std::string(dir) + name;
         if (!LoadList(list))
         {
-            Log("Coverage: Liste %s fehlt", list.c_str());
+            Log("Coverage: list %s missing", list.c_str());
             return;
         }
         HANDLE t = CreateThread(nullptr, 0, &CoverageThread, nullptr, 0, nullptr);
-        Log("Coverage: %u Funktionen in %s, Start in %d s, Thread %s", static_cast<unsigned>(g_entries.size()),
-            list.c_str(), g_delay, t ? "gestartet" : "fehlgeschlagen");
+        Log("Coverage: %u functions in %s, start in %d s, thread %s", static_cast<unsigned>(g_entries.size()),
+            list.c_str(), g_delay, t ? "started" : "failed");
         if (t)
         {
             CloseHandle(t);

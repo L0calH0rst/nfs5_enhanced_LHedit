@@ -4,12 +4,12 @@
 
 namespace lfsp
 {
-    // ---- Freecam (Testzwecke): ersetzt Position und Drehung der fertigen Kamera ----
+    // ---- Free camera (for tests): replaces position and rotation of the finished camera ----
     FreeCamState g_free;
 
     volatile LONG g_freeWheel = 0;
 
-    // Maus einfangen (unsichtbar, im Fenster gehalten) bzw. freigeben
+    // Capture the mouse (hidden, kept in the window) or let it go
     void FreeCamCapture(bool on)
     {
         if (on == g_free.captured)
@@ -38,7 +38,7 @@ namespace lfsp
         return (GetAsyncKeyState(vk) & 0x8000) != 0;
     }
 
-    // Dreht die Zeilen a und b in ihrer Ebene: a -> a·c + b·s
+    // Turns the rows a and b in their plane: a -> a·c + b·s
     void RotatePair(float * a, float * b, float s, float c)
     {
         for (int i = 0; i < 3; ++i)
@@ -71,7 +71,7 @@ namespace lfsp
                 f.fov = g_freeFov;
             }
             InterlockedExchange(&g_freeWheel, 0);
-            Log("Kamera: Freecam an bei %.1f %.1f %.1f", f.pos[0], f.pos[1], f.pos[2]);
+            Log("Camera: free camera on at %.1f %.1f %.1f", f.pos[0], f.pos[1], f.pos[2]);
         }
         const float dt =
             std::fmin(0.1f, static_cast<float>(now.QuadPart - f.last.QuadPart) / static_cast<float>(freq.QuadPart));
@@ -81,26 +81,26 @@ namespace lfsp
         DWORD pid = 0;
         GetWindowThreadProcessId(fg, &pid);
         const bool active = pid == GetCurrentProcessId();
-        FreeCamCapture(active); // Alt+Tab gibt die Maus frei
+        FreeCamCapture(active); // Alt+Tab lets the mouse go
         if (active && dt > 0.0f)
         {
             float * right = f.rot;
             float * up = f.rot + 3;
             float * fwd = f.rot + 6;
-            // Numpad 0: zurück an die Kamera des Spiels
+            // Numpad 0: back to the camera of the game
             static bool resetDown = false;
             if (KeyPressed(VK_NUMPAD0, resetDown))
             {
                 f.valid = false;
                 return;
             }
-            // Blick: Gieren um die senkrechte Weltachse, Nicken um die Kamera-Querachse
-            float yaw = 0.0f;   // Grad, + = nach rechts
-            float pitch = 0.0f; // Grad, + = nach oben
+            // Look: yaw around the vertical world axis, pitch around the camera side axis
+            float yaw = 0.0f;   // degrees, + = to the right
+            float pitch = 0.0f; // degrees, + = up
             const float turn = 90.0f * dt;
             yaw += (KeyHeld(VK_MULTIPLY) ? turn : 0.0f) - (KeyHeld(VK_DIVIDE) ? turn : 0.0f);
             pitch += (KeyHeld(VK_NUMPAD7) ? turn : 0.0f) - (KeyHeld(VK_NUMPAD1) ? turn : 0.0f);
-            // Maus ohne Taste: Abstand zur Fenstermitte, danach zurück in die Mitte
+            // Mouse without a button: distance to the window centre, then back to the centre
             if (const HWND window = *reinterpret_cast<HWND *>(kGameWindow))
             {
                 RECT rc = {};
@@ -113,18 +113,18 @@ namespace lfsp
                 pitch -= (cursor.y - center.y) * g_freeMouse;
                 SetCursorPos(center.x, center.y);
             }
-            // Mausrad: Tempo je Raste × 1,25; Numpad + / -: FOV
+            // Mouse wheel: speed per notch × 1.25; numpad + / -: FOV
             const LONG wheel = InterlockedExchange(&g_freeWheel, 0);
             if (wheel != 0)
             {
                 f.speedScale = std::fmax(0.02f, std::fmin(f.speedScale * std::pow(1.25f, wheel / 120.0f), 50.0f));
-                Log("Kamera: Freecam Tempo %.1f m/s", g_freeSpeed * f.speedScale);
+                Log("Camera: free camera speed %.1f m/s", g_freeSpeed * f.speedScale);
             }
             f.fov += ((KeyHeld(VK_SUBTRACT) ? 30.0f : 0.0f) - (KeyHeld(VK_ADD) ? 30.0f : 0.0f)) * dt;
             f.fov = std::fmax(10.0f, std::fmin(f.fov, 150.0f));
             if (yaw != 0.0f)
             {
-                // Richtung so, dass "vorn" zum tatsächlichen Rechts wandert (Händigkeit der Engine unbekannt)
+                // direction so that "forward" moves to the real right (handedness of the engine unknown)
                 float probe[3] = { fwd[0], fwd[1], fwd[2] };
                 const float a = yaw * 0.0174533f;
                 Yaw(probe, std::sin(a), std::cos(a));
@@ -139,7 +139,7 @@ namespace lfsp
             }
             if (pitch != 0.0f)
             {
-                // nicht über die Senkrechte hinaus nicken
+                // do not pitch beyond the vertical
                 const float cur = std::asin(std::fmax(-1.0f, std::fmin(fwd[1], 1.0f))) * 57.2958f;
                 const float next = std::fmax(-89.0f, std::fmin(cur + pitch, 89.0f));
                 const float a = (next - cur) * 0.0174533f;
@@ -158,7 +158,7 @@ namespace lfsp
                              (KeyHeld(VK_NUMPAD5) || KeyHeld(VK_NUMPAD2) ? 1.0f : 0.0f);
             const float ms = ((KeyHeld(VK_NUMPAD6) ? 1.0f : 0.0f) - (KeyHeld(VK_NUMPAD4) ? 1.0f : 0.0f)) * f.sideSign;
             const float mu = (KeyHeld(VK_NUMPAD9) ? 1.0f : 0.0f) - (KeyHeld(VK_NUMPAD3) ? 1.0f : 0.0f);
-            // weich anfahren und abbremsen (0,12 s)
+            // start and stop softly (0.12 s)
             for (int i = 0; i < 3; ++i)
             {
                 const float target = (fwd[i] * mf + right[i] * ms + (i == 1 ? mu : 0.0f)) * speed;
@@ -178,7 +178,7 @@ namespace lfsp
         if (g_measure && tick - g_camLogTick >= 1000)
         {
             g_camLogTick = tick;
-            Log("Kamera: Freecam %.1f %.1f %.1f, vorn %.2f %.2f %.2f", f.pos[0], f.pos[1], f.pos[2], f.rot[6],
+            Log("Camera: free camera %.1f %.1f %.1f, forward %.2f %.2f %.2f", f.pos[0], f.pos[1], f.pos[2], f.rot[6],
                 f.rot[7], f.rot[8]);
         }
     }

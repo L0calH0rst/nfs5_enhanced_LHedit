@@ -4,7 +4,7 @@
 
 namespace lfsp
 {
-    // Messlog: erster Vertex jedes animierten Teils der Schicht 1 (ohne Verdeck)
+    // Measure log: first vertex of every animated part of layer 1 (without the roof)
     void LogPoses(void * model, ModelState & st, const char * why)
     {
         for (const auto & l : st.layers)
@@ -19,14 +19,14 @@ namespace lfsp
                     return;
                 }
                 const float * v = At<float *>(e, 0x40);
-                Log("  Pose %s: Modell %p Animation %d Puffer %p (%u Vertices) v0 = %.3f %.3f %.3f, Wert %.2f", why,
+                Log("  pose %s: model %p animation %d buffer %p (%u vertices) v0 = %.3f %.3f %.3f, value %.2f", why,
                     model, slot, v, AnimVertexCount(At<unsigned char *>(e, 0), 1), v[0], v[1], v[2],
                     SlotValue(model, slot));
             });
         }
     }
 
-    // ---- Messlog ----
+    // ---- Measure log ----
     void MeasureModel(void * model, ModelState & st)
     {
         const bool fe = InFrontend();
@@ -46,8 +46,8 @@ namespace lfsp
         }
         if (!st.seen || roof != st.roof || style != st.style || table[35] != st.t35 || table[47] != st.t47)
         {
-            Log("Modell %p '%s' %s: [style%d], Car.Roof(+0x510) %d, +0x594 %d, 35=%d 47=%d, Liste %d, Flags 0x%X",
-                model, st.name.c_str(), fe ? "Menue" : "Rennen", style + 1, roof,
+            Log("Model %p '%s' %s: [style%d], Car.Roof(+0x510) %d, +0x594 %d, 35=%d 47=%d, list %d, flags 0x%X",
+                model, st.name.c_str(), fe ? "menu" : "race", style + 1, roof,
                 *reinterpret_cast<int *>(car + kCarHasRoof), table[35], table[47],
                 At<unsigned char>(model, kModelListOn), *reinterpret_cast<unsigned *>(car + kCarFlags));
             st.roof = roof;
@@ -56,7 +56,7 @@ namespace lfsp
             st.t47 = table[47];
         }
 
-        // Mesh-Animationen; im Rennen laufen 4–7 ständig (Nadeln, Lichter), dort nur 1 und 2.
+        // Mesh animations; in the race 4–7 run all the time (needles, lights), so there only 1 and 2.
         const DWORD now = GetTickCount();
         for (int s = 0; s < kAnimSlotCount; ++s)
         {
@@ -71,7 +71,7 @@ namespace lfsp
                                  || cur.max != last.max;
             if (changed && (now - st.slotLogged[s] >= 100 || !st.seen))
             {
-                Log("Modell %p '%s' Animation %d: Bild %d + %.3f (max %.2f)", model, st.name.c_str(), s, cur.frame,
+                Log("Model %p '%s' animation %d: frame %d + %.3f (max %.2f)", model, st.name.c_str(), s, cur.frame,
                     cur.frac, cur.max);
                 last = cur;
                 st.slotLogged[s] = now;
@@ -106,7 +106,7 @@ namespace lfsp
             }
             line += buf;
         }
-        Log("Teile Schicht 1 Modell %p (%s, %d):%s", model, why, count, line.c_str());
+        Log("Parts layer 1 model %p (%s, %d):%s", model, why, count, line.c_str());
     }
 
     void LogTable(void * model, const ModelState & st)
@@ -127,12 +127,12 @@ namespace lfsp
                 line += buf;
             }
         }
-        Log("Tabelle Modell %p '%s' (%s):%s", model, st.name.c_str(), InFrontend() ? "Menue" : "Rennen", line.c_str());
+        Log("Table model %p '%s' (%s):%s", model, st.name.c_str(), InFrontend() ? "menu" : "race", line.c_str());
     }
 
     void LogCatalog(const std::string & name, const std::vector< PartInfo > & parts)
     {
-        Log("Katalog '%s': %u Teile (Teil/Variante)", name.c_str(),
+        Log("Catalogue '%s': %u parts (part/variant)", name.c_str(),
             static_cast<unsigned>(parts.size()));
         std::string line;
         for (const auto & p : parts)

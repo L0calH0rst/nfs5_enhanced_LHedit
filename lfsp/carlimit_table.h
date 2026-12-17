@@ -1,20 +1,20 @@
-// Erzeugt von gen_carlimit_table.py, nicht von Hand ändern (VERKEHR.md §6.6).
-// Stellen je Bereich: LIST_ALL 65, LIST_ALL2 9, LIST_ALL3 6, LIST_AI 3, LIST_TRAFFIC 1, AI_OBJECTS 23, SOUND 8, DESC 106, AI_STATES 11, AI_STATE_USED 10, RESULTS 13, BLINK_TIME 2, BLINK_COLOR 3; ausgelassen (Ende der Tabelle davor): 8
+// Made by gen_carlimit_table.py, do not change by hand (VERKEHR.md §6.6).
+// Places per area: LIST_ALL 65, LIST_ALL2 9, LIST_ALL3 6, LIST_AI 3, LIST_TRAFFIC 1, AI_OBJECTS 23, SOUND 8, DESC 106, AI_STATES 11, AI_STATE_USED 10, RESULTS 13, BLINK_TIME 2, BLINK_COLOR 3; left out (end of the table before): 8
 #pragma once
 
 struct CarLimitSite
 {
-    std::uint32_t site;   // Adresse des 4-Byte-Operanden
-    std::uint32_t value;  // erwarteter alter Wert
+    std::uint32_t site;   // address of the 4 byte operand
+    std::uint32_t value;  // expected old value
     std::uint8_t region;  // Index in kCarLimitRegion*
-    std::uint8_t end;     // 1 = Schleifenende (alter Wert = Ende des Bereichs)
+    std::uint8_t end;     // 1 = loop end (old value = end of the area)
 };
 
 constexpr std::uint32_t kCarLimitRegionCount = 13;
 constexpr std::uint32_t kCarLimitRegionStart[] = { 0x5E8B34, 0x5E8B88, 0x5E8BAC, 0x5E8AEC, 0x5E8B60, 0x5E6774, 0x6563C8, 0x65808C, 0x5E6E38, 0x5E7484, 0x5E75A0, 0x60FDA8, 0x5CD158 };
 constexpr std::uint32_t kCarLimitRegionEnd[] = { 0x5E8B58, 0x5E8BAC, 0x5E8BD0, 0x5E8B10, 0x5E8B84, 0x5E6798, 0x6563E8, 0x65B20C, 0x5E7478, 0x5E74AC, 0x5E8AB8, 0x60FDCC, 0x5CD17C };
 constexpr std::uint32_t kCarLimitRegionElem[] = { 0x4, 0x4, 0x4, 0x4, 0x4, 0x4, 0x4, 0x580, 0xA0, 0x4, 0x258, 0x4, 0x4 };
-constexpr std::uint32_t kCarLimitRegionFactor[] = { 1, 1, 1, 1, 1, 1, 1, 1, 2, 2, 1, 1, 1 }; // neue Anzahl = Faktor x MaxCars
+constexpr std::uint32_t kCarLimitRegionFactor[] = { 1, 1, 1, 1, 1, 1, 1, 1, 2, 2, 1, 1, 1 }; // new count = factor x MaxCars
 
 const CarLimitSite kCarLimitSites[] = {
     { 0x401132, 0x5E8B34, 0, 0 }, // MOV EBP,0x5e8b34

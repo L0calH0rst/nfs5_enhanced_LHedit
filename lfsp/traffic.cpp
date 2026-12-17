@@ -4,16 +4,16 @@
 
 namespace lfsp
 {
-    // ---- Verkehr (Phase 12): Messung ----
-    // Rennaufbau im Menü kRaceSetup schreibt die Befehlsliste für das Rennen; Verkehrsautos legt er mit
-    // kRaceCar (Typ 4, Name "Traffic") an, Modell aus dem Strecken-Datensatz +0x7C (7 IDs, i % 7).
+    // ---- Traffic (phase 12): measuring ----
+    // The race setup in the menu kRaceSetup writes the command list for the race; it makes traffic cars with
+    // kRaceCar (type 4, name "Traffic"), model from the track record +0x7C (7 IDs, i % 7).
     constexpr std::uintptr_t kRaceSetup   = 0x4ECF00;
     constexpr std::uintptr_t kRaceCar     = 0x4EEDA0;
     constexpr std::uintptr_t kModelById   = 0x4F4400;
     constexpr std::uintptr_t kSimAiConfig = 0x4068F0;
-    constexpr std::uintptr_t kFeMode      = 0x690AAC; // Spielart im Menü (0 Einzelrennen, 4 Turnier ...)
-    constexpr std::uintptr_t kCarModels   = 0x6919FC; // Zeiger auf Vektor der Fahrzeugmodelle (erstes short = ID)
-    // Porsches (Art +0x1F4 = 0) mit vorhandener .crp (FE_RefreshCarListsForGameType)
+    constexpr std::uintptr_t kFeMode      = 0x690AAC; // game mode in the menu (0 single race, 4 tournament ...)
+    constexpr std::uintptr_t kCarModels   = 0x6919FC; // pointer to the vector of the car models (first short = ID)
+    // Porsches (kind +0x1F4 = 0) that have a .crp (FE_RefreshCarListsForGameType)
     constexpr std::uintptr_t kPorscheModels = 0x6919F0;
 
     using RaceSetupFn   = void(__cdecl *)(int *);
@@ -26,7 +26,7 @@ namespace lfsp
     SimAiConfigFn g_origSimAiConfig = nullptr;
     std::uint32_t g_raceSetupEcx = 0;
 
-    // Erste lesbare Zeichenkette in den ersten 0x100 Byte eines Datensatzes (nur Messung, Layout unbekannt)
+    // First readable string in the first 0x100 bytes of a record (only for measuring, layout unknown)
     std::string FirstText(const void * rec)
     {
         const auto * b = static_cast<const unsigned char *>(rec);
@@ -59,15 +59,15 @@ namespace lfsp
         done = true;
         auto ** begin = static_cast<void **>(vec[0]);
         auto ** end = static_cast<void **>(vec[1]);
-        Log("Verkehr: %d Fahrzeugmodelle", static_cast<int>(end - begin));
+        Log("Traffic: %d car models", static_cast<int>(end - begin));
         for (auto ** it = begin; it < end; ++it)
         {
-            Log("Verkehr:  Modell ID %d @%08X %s", *static_cast<short *>(*it), reinterpret_cast<unsigned>(*it),
+            Log("Traffic:  model ID %d @%08X %s", *static_cast<short *>(*it), reinterpret_cast<unsigned>(*it),
                 FirstText(*it).c_str());
         }
     }
 
-    // Name eines Verkehrsmodells: Zeichenkette ab Datensatz + 2 (wie FEData/Data/nfs5.car, z. B. "EAS10", "Eden 1 Traffic")
+    // Name of a traffic model: string from record + 2 (like FEData/Data/nfs5.car, e.g. "EAS10", "Eden 1 Traffic")
     const char * ModelName(void * rec)
     {
         return static_cast<const char *>(rec) + 2;
@@ -85,7 +85,7 @@ namespace lfsp
         return false;
     }
 
-    // Darf das Modell auf dieser Strecke fahren? track = Strecken-Datensatz (7 Verkehrs-IDs bei +0x7C, nfs5.trk)
+    // May the model drive on this track? track = track record (7 traffic IDs at +0x7C, nfs5.trk)
     bool InTrafficPool(void * rec, const char * track)
     {
         if (!g_trafficPoolNames.empty() && !NameInList(g_trafficPoolNames, rec))
@@ -108,14 +108,14 @@ namespace lfsp
         return false;
     }
 
-    // Zufälliges Verkehrsmodell aus dem Pool; Beutel-Verfahren: jedes Modell einmal, dann neu mischen.
-    // Der Beutel gilt je Strecke: neue Strecke = neu füllen (Schneepflug-Regel hängt an der Strecke).
+    // Random traffic model from the pool; bag method: each model once, then shuffle again.
+    // The bag is per track: new track = fill again (the snow plough rule depends on the track).
     void * PickTrafficModel(const char * track)
     {
         static std::vector<void *> bag;
         static const char * bagTrack = nullptr;
-        static void * bagModels = nullptr; // Anfang der Modellliste beim Füllen: neue Liste = Zeiger im Beutel ungültig
-        static int bagGeneration = -1;     // g_configGeneration beim Füllen: Models/TrackOnly per ReloadKey geändert
+        static void * bagModels = nullptr; // start of the model list when filled: new list = pointers in the bag not valid
+        static int bagGeneration = -1;     // g_configGeneration when filled: Models/TrackOnly changed by ReloadKey
         static std::uint32_t seed = GetTickCount() | 1;
         auto * vec = *reinterpret_cast<void ***>(kCarModels);
         if (!vec)
@@ -140,7 +140,7 @@ namespace lfsp
             }
             if (bag.empty())
             {
-                Log("Verkehr: Models passt auf kein Modell, nehme die Strecke");
+                Log("Traffic: Models matches no model, using the track");
                 return nullptr;
             }
         }
@@ -151,21 +151,21 @@ namespace lfsp
         return rec;
     }
 
-    // Rücksprung des Modell-Lookups in der Verkehrsschleife von kRaceSetup (Aufruf bei 0x4ED4DB)
+    // Return of the model lookup in the traffic loop of kRaceSetup (call at 0x4ED4DB)
     constexpr std::uintptr_t kTrafficLookupReturn = 0x4ED4E0;
 
-    // ESI an der Aufrufstelle 0x4ED4DB = Strecken-Datensatz (das Spiel liest dort mov dx,[esi+edx*2+0x7C])
+    // ESI at the call site 0x4ED4DB = track record (the game reads mov dx,[esi+edx*2+0x7C] there)
     std::uintptr_t g_lookupEsi = 0;
 
-    // 12.6: Porsche statt Verkehrsmodell. Alle Fahrzeuge aus nfs5.car haben denselben Datensatz (Art +0x1F4:
-    // 0 Porsche, 1 Verkehr, 2 Polizei); die Polizei-Porsches gehen schon denselben Weg (kCarInstance, kRaceCar).
-    // Beutel wie oben, über alle verfügbaren Porsches.
+    // 12.6: Porsche instead of a traffic model. All cars from nfs5.car have the same record (kind +0x1F4:
+    // 0 Porsche, 1 traffic, 2 police); the police Porsches already go the same way (kCarInstance, kRaceCar).
+    // Bag as above, over all available Porsches.
     std::uint32_t g_porscheSeed = GetTickCount() | 1;
 
     void * PickPorsche()
     {
         static std::vector<void *> bag;
-        static void * bagModels = nullptr; // wie PickTrafficModel
+        static void * bagModels = nullptr; // like PickTrafficModel
         auto * vec = *reinterpret_cast<void ***>(kPorscheModels);
         if (!vec)
         {
@@ -210,24 +210,24 @@ namespace lfsp
                 if (void * porsche = PickPorsche())
                 {
                     pick = porsche;
-                    Log("Verkehr: Porsche '%s' (ID %d) als Verkehrsauto", ModelName(pick), *static_cast<short *>(pick));
+                    Log("Traffic: Porsche '%s' (ID %d) as a traffic car", ModelName(pick), *static_cast<short *>(pick));
                 }
             }
         }
         if (g_trafficMeasure)
         {
             const bool found = rec && *static_cast<short *>(rec) == id;
-            Log("Verkehr: Modell-Lookup ID %d -> @%08X%s %s%s%s", id, reinterpret_cast<unsigned>(rec),
-                found ? "" : " (nicht gefunden, erstes Modell)", rec ? FirstText(rec).c_str() : "",
-                pick ? ", zufaellig ersetzt durch " : "", pick ? ModelName(pick) : "");
+            Log("Traffic: model lookup ID %d -> @%08X%s %s%s%s", id, reinterpret_cast<unsigned>(rec),
+                found ? "" : " (not found, first model)", rec ? FirstText(rec).c_str() : "",
+                pick ? ", replaced at random by " : "", pick ? ModelName(pick) : "");
         }
         return pick ? pick : rec;
     }
 
-    // ---- Verkehr (12.2): Anzahl je Menüstufe ----
-    // kTrackRecord (cdecl, ECX wird durchgereicht) liefert in *traffic die Anzahl; im Einzelrennen 0/2/5/7 je Stufe.
-    // Nur der Aufruf im Rennaufbau (0x4ED2B5) wird umgerechnet, danach kürzt das Spiel auf 9 Autos gesamt bzw. mit
-    // [Cars] MaxCars auf MaxCars (InstallCarLimit setzt die Grenze in kRaceSetup).
+    // ---- Traffic (12.2): count per menu level ----
+    // kTrackRecord (cdecl, ECX is passed on) returns the count in *traffic; in a single race 0/2/5/7 per level.
+    // Only the call in the race setup (0x4ED2B5) is changed, after it the game cuts to 9 cars in total or, with
+    // [Cars] MaxCars, to MaxCars (InstallCarLimit sets the limit in kRaceSetup).
     constexpr std::uintptr_t kTrackRecord = 0x4FC0B0;
     constexpr std::uintptr_t kTrafficCountReturn = 0x4ED2BA;
     using TrackRecordFn = char *(__cdecl *)(int, int *, char *, char *, int *);
@@ -246,7 +246,7 @@ namespace lfsp
     {
         const bool setup = reinterpret_cast<std::uintptr_t>(_ReturnAddress()) == kTrafficCountReturn;
         char * rec = reinterpret_cast<TrackRecordFn>(&TrackRecordOrig)(mode, laps, rev, mirror, traffic);
-        // Spielart 0/1 Einzelrennen, 2 Knockout: Menüwert. Turnier/Karriere (Tabellen 0/2/4/8) bleiben.
+        // Game mode 0/1 single race, 2 knockout: menu value. Tournament/career (tables 0/2/4/8) stay.
         if (setup && traffic && mode >= 0 && mode <= 2)
         {
             static const int kGame[4] = { 0, 2, 5, 7 };
@@ -254,7 +254,7 @@ namespace lfsp
             {
                 if (*traffic == kGame[stage])
                 {
-                    Log("Verkehr: Stufe %d, Spiel %d -> %d Autos", stage, *traffic, g_trafficCount[stage]);
+                    Log("Traffic: level %d, game %d -> %d cars", stage, *traffic, g_trafficCount[stage]);
                     *traffic = g_trafficCount[stage];
                     break;
                 }
@@ -271,7 +271,7 @@ namespace lfsp
         }
     }
 
-    // Vorstufe: ESI des Aufrufers sichern, dann normal in HookModelById (cdecl, gleiche Argumente)
+    // Pre-step: save the caller's ESI, then on into HookModelById as normal (cdecl, same arguments)
     __declspec(naked) void HookModelByIdStub()
     {
         __asm {
@@ -285,7 +285,7 @@ namespace lfsp
     {
         if (obj)
         {
-            Log("Verkehr: Auto Slot %d Typ %d Name '%s' Datei '%s' Spec '%s'", slot, type, name ? name : "",
+            Log("Traffic: car slot %d type %d name '%s' file '%s' spec '%s'", slot, type, name ? name : "",
                 static_cast<char *>(obj) + 0x38, static_cast<char *>(obj) + 0x83);
         }
         g_origRaceCar(obj, nullptr, slot, cursor, type, name, mode, p6, p7, p8);
@@ -293,26 +293,26 @@ namespace lfsp
 
     void __cdecl RaceSetupBefore(int *)
     {
-        Log("Verkehr: Rennaufbau beginnt, Spielart %d", *reinterpret_cast<int *>(kFeMode));
+        Log("Traffic: race setup starts, game mode %d", *reinterpret_cast<int *>(kFeMode));
         if (g_forceCops)
         {
-            // [Debug] ForceCops: Cheat 5 (Maske 0x65B940) macht aus dem Einzelrennen (Spielart 0) eine Verfolgungsjagd:
-            // kRaceSetup legt dann 4 Polizeiautos (Modelle Strecke +0x8A) an und schreibt COPS = 1 (Befehl 0x15)
+            // [Debug] ForceCops: cheat 5 (mask 0x65B940) turns the single race (game mode 0) into a pursuit:
+            // kRaceSetup then makes 4 police cars (models track +0x8A) and writes COPS = 1 (command 0x15)
             *reinterpret_cast<unsigned *>(0x65B940) |= 1u << 5;
-            Log("ForceCops: Cheat 5 gesetzt (Verfolgungsjagd im Einzelrennen)");
+            Log("ForceCops: cheat 5 set (pursuit in a single race)");
         }
         LogModelList();
     }
 
     void __cdecl RaceSetupAfter(int * cursor)
     {
-        // Letzter Befehl des Aufbaus ist (0x26, Gesamtzahl der Autos)
+        // The last command of the setup is (0x26, total number of cars)
         const int * end = reinterpret_cast<int *>(*cursor);
-        Log("Verkehr: Rennaufbau fertig, letzter Befehl 0x%X = %d", end[-2], end[-1]);
+        Log("Traffic: race setup done, last command 0x%X = %d", end[-2], end[-1]);
     }
 
-    // kRaceSetup endet mit ret (cdecl, ein Argument), Ghidra zeigt es als thiscall. v7k/v7l hängten sich als
-    // thiscall ein (ret 4) und zerstörten den Stapel. ECX wird unverändert ans Original weitergegeben.
+    // kRaceSetup ends with ret (cdecl, one argument), Ghidra shows it as thiscall. v7k/v7l hooked in as
+    // thiscall (ret 4) and broke the stack. ECX is passed to the original unchanged.
     __declspec(naked) void HookRaceSetup()
     {
         __asm {
@@ -335,7 +335,7 @@ namespace lfsp
     {
         g_origSimAiConfig();
         const int count = *reinterpret_cast<int *>(kCarListCount);
-        Log("Verkehr: Simulation %d Autos (NUMCARS %d, Objekte %d), TRAFFIC_DENSITY %d", count,
+        Log("Traffic: simulation %d cars (NUMCARS %d, objects %d), TRAFFIC_DENSITY %d", count,
             *reinterpret_cast<int *>(0x658080), *reinterpret_cast<int *>(0x65807C), *reinterpret_cast<int *>(0x657420));
         for (int i = 0; i < count && i < g_maxCars; ++i)
         {
@@ -343,8 +343,8 @@ namespace lfsp
             if (car)
             {
                 const unsigned flags = *reinterpret_cast<unsigned *>(car + 0x52C);
-                Log("Verkehr:  Auto %d @%08X Flags 0x%X%s", i, reinterpret_cast<unsigned>(car), flags,
-                    (flags & 0x10) ? " (Verkehr)" : (flags & 0x20) ? " (Polizei)" : "");
+                Log("Traffic:  car %d @%08X flags 0x%X%s", i, reinterpret_cast<unsigned>(car), flags,
+                    (flags & 0x10) ? " (traffic)" : (flags & 0x20) ? " (police)" : "");
             }
         }
     }
@@ -352,15 +352,15 @@ namespace lfsp
     void InstallTrafficCount()
     {
         static const unsigned char kTrackBytes[] = { 0x81, 0xEC, 0xD8, 0x00, 0x00, 0x00 };
-        InstallHook("Verkehr Anzahl je Stufe", kTrackRecord, kTrackBytes, sizeof(kTrackBytes),
+        InstallHook("traffic count per level", kTrackRecord, kTrackBytes, sizeof(kTrackBytes),
                     reinterpret_cast<void *>(&HookTrackRecordStub), &g_origTrackRecord);
     }
 
-    // 12.4g: Einsetzen der Verkehrsautos (VERKEHR.md §4d). Ein Auto, das aus dem Bild fällt, wartet im Zustand
-    // AIState_Purgatory zufällig 1..Tabelle[Anzahl Verkehrsautos] Takte (0x5CC4A0, 12 Einträge 25..1200) und fährt
-    // wieder ein, solange weniger als Tabelle 0x5CC480 (5, im Modus 1: 1) fahren. Ab 12 Verkehrsautos las das Spiel
-    // hinter der Tabelle (Index 15 = 12 Takte): alle warteten fast nicht, mehrere setzten an derselben Stelle ein.
-    // Index ist die Anzahl der Verkehrsautos, höchstens MaxCars - 1; ein Eintrag Reserve.
+    // 12.4g: putting the traffic cars in (VERKEHR.md §4d). A car that drops out of the picture waits in the state
+    // AIState_Purgatory for a random 1..table[number of traffic cars] ticks (0x5CC4A0, 12 entries 25..1200) and drives
+    // in again while fewer than table 0x5CC480 (5, in mode 1: 1) are driving. From 12 traffic cars the game read
+    // behind the table (index 15 = 12 ticks): all waited almost not at all, several came in at the same place.
+    // The index is the number of traffic cars, at most MaxCars - 1; one spare entry.
     std::int32_t g_trafficDelay[kMaxCarsLimit + 1] = {};
     std::int32_t g_trafficActiveTable[8] = {};
 
@@ -388,50 +388,50 @@ namespace lfsp
         std::memcpy(act + 3, &activeAddr, 4);
         if (g_maxCars > kGameCars)
         {
-            PatchBytes("Verkehr Wartezeit je Anzahl", 0x40DEA0, kDelayBytes, delay, sizeof(delay));
+            PatchBytes("traffic waiting time per count", 0x40DEA0, kDelayBytes, delay, sizeof(delay));
         }
         if (g_trafficActive != 5)
         {
-            PatchBytes("Verkehr gleichzeitig", 0x40E09C, kActiveBytes, act, sizeof(act));
+            PatchBytes("traffic at the same time", 0x40E09C, kActiveBytes, act, sizeof(act));
         }
     }
 
-    // 12.7: Spurwahl (VERKEHR.md §4c). AI_ScoreOncomingLane zieht von der Wertung der Spuren auf der Gegenfahrbahn für
-    // Verkehrsautos nur 12 ab; ein langsameres Auto davor wiegt mehr, also schert der Verkehr aus, ohne schneller zu
-    // sein. Mit Overtake = 0 wird der Abzug -1000: Verkehr bleibt auf seiner Seite und kehrt sonst dorthin zurück.
+    // 12.7: lane choice (VERKEHR.md §4c). AI_ScoreOncomingLane only takes 12 off the score of the lanes on the oncoming
+    // side for traffic cars; a slower car in front weighs more, so the traffic pulls out without being faster.
+    // With Overtake = 0 the deduction becomes -1000: traffic stays on its side and else goes back there.
     void InstallTrafficOvertake()
     {
         static const unsigned char kOld[] = { 0xC7, 0x44, 0x24, 0x08, 0x00, 0x00, 0x40, 0xC1 }; // MOV [ESP+8],-12.0f
         static const unsigned char kNew[] = { 0xC7, 0x44, 0x24, 0x08, 0x00, 0x00, 0x7A, 0xC4 }; // MOV [ESP+8],-1000.0f
-        PatchBytes("Verkehr nicht ueber die Gegenfahrbahn", 0x401A21, kOld, kNew, sizeof(kOld));
+        PatchBytes("traffic not over the oncoming lane", 0x401A21, kOld, kNew, sizeof(kOld));
     }
 
-    // 12.7b/B31: Folgeregel (VERKEHR.md §4c, BUGS.md B31). AI_ScoreCarsInLanes 0x401F20 gibt je Spur ein Höchsttempo
-    // = Tempo des Vordermanns + max(0, round(d) − 2) · k. d ist Mitte zu Mitte (AI_RouteDistExact), über ±12 m nur in
-    // 6-m-Abschnitten. Folgen: Verkehr ist bei jeder echten Lücke schneller als der Vordermann (bei Berührung
-    // d ≈ 4,5 m noch +0,33 m/s, hinter einem Bus mehr), und unter dem Sollabstand gibt es nichts, was ihn zurückfallen
-    // lässt. Der alte Byte-Patch (Sollabstand G statt 2) half nur halb: Mitte zu Mitte ohne Länge, bei 18 m (Abschnitt)
-    // noch +7,5 m/s, ab 12 m sofort Tempo des Vordermanns ohne Bremsweg, danach kein Zurückfallen.
-    // Hook an 0x402095 (nach der Fensterprüfung, vor der Zuschlagsrechnung): für Verkehr (Flag 0x10) Lücke Stoßstange
-    // zu Stoßstange (halbe Längen +0x3B0 beider Autos abziehen), Soll = FollowGap + Zeitlücke × eigenes Tempo,
-    // darüber Annäherung mit halber Bremsverzögerung (trafcfg [+0x1014]+0x80), darunter langsamer als der Vordermann,
-    // nie rückwärts. Gegner und Polizei rechnen wie das Spiel.
+    // 12.7b/B31: following rule (VERKEHR.md §4c, BUGS.md B31). AI_ScoreCarsInLanes 0x401F20 gives a top speed per lane
+    // = speed of the car in front + max(0, round(d) − 2) · k. d is centre to centre (AI_RouteDistExact), beyond ±12 m only in
+    // 6 m sections. Result: with every real gap the traffic is faster than the car in front (when touching
+    // d ≈ 4.5 m still +0.33 m/s, more behind a bus), and below the wanted gap nothing makes it fall back.
+    // The old byte patch (wanted gap G instead of 2) only helped half: centre to centre without length, at 18 m (section)
+    // still +7.5 m/s, from 12 m at once the speed of the car in front without braking distance, then no falling back.
+    // Hook at 0x402095 (after the window check, before the extra calculation): for traffic (flag 0x10) the gap bumper
+    // to bumper (take off the half lengths +0x3B0 of both cars), wanted = FollowGap + time gap × own speed,
+    // above it closing in with half the braking deceleration (trafcfg [+0x1014]+0x80), below it slower than the car in
+    // front, never backwards. Opponents and police compute as in the game.
     int g_followLogCount = 0;
 
     void __cdecl TrafficFollowLimits(const std::uint8_t * self, const std::uint8_t * other, std::uint8_t * frame)
     {
-        auto & outA = *reinterpret_cast<float *>(frame - 0x08); // rein: Abstand roh (AI_RouteDistExact), raus: Grenze A
-        auto & outB = *reinterpret_cast<float *>(frame - 0x14); // raus: Grenze B
+        auto & outA = *reinterpret_cast<float *>(frame - 0x08); // in: raw distance (AI_RouteDistExact), out: limit A
+        auto & outB = *reinterpret_cast<float *>(frame - 0x14); // out: limit B
         const float kA = *reinterpret_cast<const float *>(frame - 0x0C);
         const float kB = *reinterpret_cast<const float *>(frame - 0x10);
         const float raw = outA;
         const int dir = *reinterpret_cast<const std::int32_t *>(self + 0xEB0);
         const float vLead = *reinterpret_cast<const float *>(other + 0xEC0);
         const std::uint32_t flags = *reinterpret_cast<const std::uint32_t *>(self + 0x52C);
-        // FollowGap 0 (per ReloadKey, der Hook bleibt bis zum Neustart) heißt wie bei Verkehr "wie das Spiel"
+        // FollowGap 0 (by ReloadKey, the hook stays until the restart) means "as in the game", as for the traffic
         if ((flags & 0x10) == 0 || g_trafficFollowGap <= 0)
         {
-            // wie das Spiel (0x402095..0x402115)
+            // as in the game (0x402095..0x402115)
             int s;
             if (dir == 1)
             {
@@ -496,13 +496,13 @@ namespace lfsp
         if (g_followLogCount < 8 && (g_trafficMeasure || g_followLogCount < 3))
         {
             ++g_followLogCount;
-            Log("Verkehr Abstand: halbe Laengen %.2f/%.2f, Luecke %.1f m, Soll %.1f m, Bremse %.2f, Vordermann %.1f m/s, "
-                "eigen %.1f m/s -> %.1f m/s", halfSelf, halfOther, gap, want, brake, vLeadF, vOwn, vA);
+            Log("Traffic gap: half lengths %.2f/%.2f, gap %.1f m, wanted %.1f m, brake %.2f, car in front %.1f m/s, "
+                "own %.1f m/s -> %.1f m/s", halfSelf, halfOther, gap, want, brake, vLeadF, vOwn, vA);
         }
     }
 
-    // Ersetzt 0x402095 CMP ECX,1 / JNZ (5 Byte). ESI = eigenes Auto, EDI = Vordermann, EBP = Rahmen.
-    // Weiter bei 0x402118 mit den Flags von TEST [EDI+0xEA8],[EBP-0x2C] und EAX = Maske der eigenen Spur.
+    // Replaces 0x402095 CMP ECX,1 / JNZ (5 bytes). ESI = own car, EDI = car in front, EBP = frame.
+    // Goes on at 0x402118 with the flags of TEST [EDI+0xEA8],[EBP-0x2C] and EAX = mask of the own lane.
     __declspec(naked) void TrafficFollowDetour()
     {
         __asm
@@ -525,7 +525,7 @@ namespace lfsp
 
     unsigned char * FindParticleNode(unsigned char * node, unsigned char * head, std::uint32_t tag, int depth)
     {
-        // Zur Sicherheit: jeder Zeiger wird geprueft, Fehlgriffe werden abgefangen
+        // To be safe: every pointer is checked, bad accesses are caught
         __try
         {
             while (node && node != head && depth < 64)
@@ -552,43 +552,43 @@ namespace lfsp
     void __fastcall HookLoadParticles(void * holder)
     {
         g_origLoadParticles(holder);
-        // Erste Fassung nahm map als Kopf und las bei +4 die Anzahl (0x47) als Wurzel -> Absturz.
+        // The first version took map as the head and read the count (0x47) at +4 as the root -> crash.
         auto * map = holder && !IsBadReadPtr(holder, 4) ? *static_cast<unsigned char **>(holder) : nullptr;
         auto * head = map && !IsBadReadPtr(map, 8) ? *reinterpret_cast<unsigned char **>(map) : nullptr;
         unsigned char * node = head && !IsBadReadPtr(head, 0x10) ? FindParticleNode(*reinterpret_cast<unsigned char **>(head + 4), head, kSprayTag, 0) : nullptr;
         if (!node)
         {
-            Log("Gischt: System WTSP nicht gefunden (%u Systeme), Farbe unveraendert", map && !IsBadReadPtr(map, 8) ? reinterpret_cast<unsigned *>(map)[1] : 0u);
+            Log("Spray: system WTSP not found (%u systems), colour unchanged", map && !IsBadReadPtr(map, 8) ? reinterpret_cast<unsigned *>(map)[1] : 0u);
             return;
         }
         auto * colour = reinterpret_cast<std::uint32_t *>(node + 0x14 + 0x6C);
         if (colour[0] != 0x38599BD0u || colour[1] != 0x1C5A9ABCu)
         {
-            Log("Gischt: Farben %08X/%08X nicht original, unveraendert", colour[0], colour[1]);
+            Log("Spray: colours %08X/%08X not original, unchanged", colour[0], colour[1]);
             return;
         }
         const std::uint32_t rgb = static_cast<std::uint32_t>(g_sprayColour);
         colour[0] = (colour[0] & 0xFF000000u) | rgb;
         colour[1] = (colour[1] & 0xFF000000u) | rgb;
-        Log("Gischt: Farbe %08X/%08X", colour[0], colour[1]);
+        Log("Spray: colour %08X/%08X", colour[0], colour[1]);
     }
 
     void InstallTrafficFollowGap()
     {
         static const unsigned char kOld[] = { 0x83, 0xF9, 0x01, 0x75, 0x2A }; // CMP ECX,1 / JNZ 0x4020C4
-        PatchJump("Verkehr Abstand (Luecke + Zeitluecke)", 0x402095, kOld, sizeof(kOld),
+        PatchJump("traffic gap (gap + time gap)", 0x402095, kOld, sizeof(kOld),
                   reinterpret_cast<void *>(&TrafficFollowDetour));
     }
 
-    // 12.8: Lacke des Verkehrs (VERKEHR.md §3). Die Verkehrsschleife von kRaceSetup würfelt vier Zufallsbytes
-    // (Sys_Rand) und gibt sie als alle vier Farben (ARGB, wie car[N].colorconfig in fe_out.txt) an kCarInstance
-    // (thiscall, ret 0x1C). LFSP leitet nur diesen Aufruf (0x4ED542) um und setzt eine Farbe aus [Traffic] Colours,
-    // nach Gewicht gezogen und in der Helligkeit leicht gestreut.
+    // 12.8: paints of the traffic (VERKEHR.md §3). The traffic loop of kRaceSetup rolls four random bytes
+    // (Sys_Rand) and passes them as all four colours (ARGB, like car[N].colorconfig in fe_out.txt) to kCarInstance
+    // (thiscall, ret 0x1C). LFSP only redirects this call (0x4ED542) and sets a colour from [Traffic] Colours,
+    // drawn by weight and with the brightness spread slightly.
     constexpr std::uintptr_t kCarInstance = 0x4EE3B0;
     constexpr std::uintptr_t kTrafficColourCall = 0x4ED542;
     std::uint32_t g_colourSeed = GetTickCount() | 1;
 
-    // Gewichte aller Lacke; 0 = keine Lacke (Liste leer, z. B. nach dem Neuladen mit leerem Colours)
+    // Weights of all paints; 0 = no paints (empty list, e.g. after a reload with empty Colours)
     int TrafficColourTotal()
     {
         int total = 0;
@@ -599,7 +599,7 @@ namespace lfsp
         return total;
     }
 
-    // Nur mit TrafficColourTotal() > 0 aufrufen
+    // Only call with TrafficColourTotal() > 0
     std::uint32_t PickTrafficColour(int total)
     {
         g_colourSeed = g_colourSeed * 1664525u + 1013904223u;
@@ -614,7 +614,7 @@ namespace lfsp
             }
             roll -= c.second;
         }
-        // Helligkeit ±6 %, damit gleiche Lacke nicht völlig gleich aussehen
+        // brightness ±6 %, so that the same paints do not look fully the same
         g_colourSeed = g_colourSeed * 1664525u + 1013904223u;
         const float scale = 0.94f + 0.12f * static_cast<float>((g_colourSeed >> 8) & 0xFF) / 255.0f;
         std::uint32_t out = 0xFF000000u;
@@ -629,8 +629,8 @@ namespace lfsp
     void * __fastcall HookTrafficColour(void * self, void *, int * rec, int c0, int c1, int c2, int c3, int p6, int p7)
     {
         using CarInstanceFn = void *(__fastcall *)(void *, void *, int *, int, int, int, int, int, int);
-        // ColourRandom: dieser Anteil behält die Zufallsfarbe des Spiels. Ohne Lacke (Colours nach dem Neuladen leer)
-        // immer die Zufallsfarbe, sonst teilte PickTrafficColour durch 0.
+        // ColourRandom: this share keeps the random colour of the game. Without paints (Colours empty after a reload)
+        // always the random colour, else PickTrafficColour would divide by 0.
         const int total = TrafficColourTotal();
         g_colourSeed = g_colourSeed * 1664525u + 1013904223u;
         if (total <= 0 || static_cast<int>((g_colourSeed >> 8) % 100) < g_trafficColourRandom)
@@ -648,13 +648,13 @@ namespace lfsp
         const auto rel = static_cast<std::int32_t>(reinterpret_cast<std::uintptr_t>(&HookTrafficColour) -
                                                    (kTrafficColourCall + 5));
         std::memcpy(call + 1, &rel, 4);
-        PatchBytes("Verkehr Lacke", kTrafficColourCall, kOld, call, sizeof(call));
+        PatchBytes("traffic paints", kTrafficColourCall, kOld, call, sizeof(call));
     }
 
     void InstallTrafficModels()
     {
         static const unsigned char kModelBytes[] = { 0xA1, 0xFC, 0x19, 0x69, 0x00 };
-        InstallHook("Verkehr Modell-Lookup", kModelById, kModelBytes, sizeof(kModelBytes),
+        InstallHook("traffic model lookup", kModelById, kModelBytes, sizeof(kModelBytes),
                     reinterpret_cast<void *>(&HookModelByIdStub), reinterpret_cast<void **>(&g_origModelById));
     }
 
@@ -663,11 +663,11 @@ namespace lfsp
         static const unsigned char kSetupBytes[] = { 0x83, 0xEC, 0x2C, 0x53, 0x55 };
         static const unsigned char kCarBytes[]   = { 0x81, 0xEC, 0x28, 0x01, 0x00, 0x00 };
         static const unsigned char kSimBytes[]   = { 0x83, 0xEC, 0x64, 0x53, 0x56 };
-        InstallHook("Verkehr Rennaufbau", kRaceSetup, kSetupBytes, sizeof(kSetupBytes),
+        InstallHook("traffic race setup", kRaceSetup, kSetupBytes, sizeof(kSetupBytes),
                     reinterpret_cast<void *>(&HookRaceSetup), reinterpret_cast<void **>(&g_origRaceSetup));
-        InstallHook("Verkehr Auto-Befehle", kRaceCar, kCarBytes, sizeof(kCarBytes),
+        InstallHook("traffic car commands", kRaceCar, kCarBytes, sizeof(kCarBytes),
                     reinterpret_cast<void *>(&HookRaceCar), reinterpret_cast<void **>(&g_origRaceCar));
-        InstallHook("Verkehr KI-Aufbau", kSimAiConfig, kSimBytes, sizeof(kSimBytes),
+        InstallHook("traffic AI setup", kSimAiConfig, kSimBytes, sizeof(kSimBytes),
                     reinterpret_cast<void *>(&HookSimAiConfig), reinterpret_cast<void **>(&g_origSimAiConfig));
     }
 }

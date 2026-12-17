@@ -1,6 +1,6 @@
-// Erzeugt mit gen_windows_table.py aus "Mod-Window Opener" (owindow vs. cwindow), nicht von Hand ändern.
-// Mesh-Variante der Seitenscheiben im offenen Zustand: Fahrzeug.N = außen (Teil 35), innen (Teil 47),
-// N wie [styleN] in der .tpg; 0 = Teil nicht ändern. lfsp.ini [Windows] kann einzelne Einträge ersetzen.
+// Made with gen_windows_table.py from "Mod-Window Opener" (owindow vs. cwindow), do not change by hand.
+// Mesh variant of the side windows when open: car.N = outer (part 35), inner (part 47),
+// N as [styleN] in the .tpg; 0 = do not change the part. lfsp.ini [Windows] can replace single entries.
 #pragma once
 
 struct WindowTableEntry

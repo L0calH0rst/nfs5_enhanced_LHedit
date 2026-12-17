@@ -1,7 +1,7 @@
-"""Extrahiert Geräusche aus einer EA-Soundbank (BNKl v4, PT-Header, EA-XA v1, mono/stereo) als WAV.
+"""Extracts sounds from an EA sound bank (BNKl v4, PT header, EA-XA v1, mono/stereo) as WAV.
 
-Aufruf: python -I extract_bnk_sound.py <fesfx.bnk> <Nummer> <Ausgabe.wav>
-        python -I extract_bnk_sound.py <fesfx.bnk> alle <Ordner>
+Usage: python -I extract_bnk_sound.py <fesfx.bnk> <number> <output.wav>
+       python -I extract_bnk_sound.py <fesfx.bnk> all <folder>
 """
 import os
 import struct
@@ -12,9 +12,9 @@ EA_XA_TABLE = [0, 240, 460, 392, 0, 0, -208, -220]
 
 
 def parse_pt(d, p):
-    """PT-Header ab p ('PT\\0\\0'), liefert {Tag: Wert}. Tags: 0x80 Version, 0x82 Kanäle, 0x83 Codec,
-    0x84 Rate, 0x85 Samples, 0x88 Datenoffset."""
-    assert d[p:p + 2] == b"PT", "kein PT-Header"
+    """PT header from p ('PT\\0\\0'), returns {tag: value}. Tags: 0x80 version, 0x82 channels, 0x83 codec,
+    0x84 rate, 0x85 samples, 0x88 data offset."""
+    assert d[p:p + 2] == b"PT", "no PT header"
     q = p + 4
     vals = {}
     while q < len(d):
@@ -41,9 +41,9 @@ def xa_sample(nib, shift, c1, c2, h1, h2):
 
 
 def decode_ea_xa(d, off, samples, channels):
-    """EA-XA v1. Rahmen je Kanal 15 Byte = Kopf (Koeffizient<<4 | Shift) + 14 Byte Nibbles (hoch zuerst).
-    Stereo: Rahmen L und R folgen direkt aufeinander (30 Byte je 28 Samples, aus den Daten abgelesen).
-    Liefert verschachtelte 16-Bit-Samples."""
+    """EA-XA v1. Frame per channel 15 bytes = head (coefficient<<4 | shift) + 14 bytes of nibbles (high first).
+    Stereo: frames L and R follow right after each other (30 bytes per 28 samples, read from the data).
+    Returns interleaved 16 bit samples."""
     chans = [[] for _ in range(channels)]
     hist = [[0, 0] for _ in range(channels)]
     while len(chans[0]) < samples and off + 15 * channels <= len(d):
@@ -86,20 +86,20 @@ def extract(d, index, vals, wav):
     codec = vals.get(0x83, -1)
     rate = vals.get(0x84, 22050)
     samples = vals[0x85]
-    assert codec in (-1, 0x0A), f"Codec {codec} nicht umgesetzt"
+    assert codec in (-1, 0x0A), f"codec {codec} not supported"
     pcm = decode_ea_xa(d, vals[0x88], samples, channels)
     write_wav(wav, pcm, channels, rate)
     peak = max((abs(x) for x in pcm), default=0)
-    print(f"Nr. {index:2d}: {channels} Kanal/Kanäle, {rate} Hz, {samples / rate:5.2f} s, Daten {vals[0x88]}, Spitze {peak}"
+    print(f"no. {index:2d}: {channels} channel(s), {rate} Hz, {samples / rate:5.2f} s, data {vals[0x88]}, peak {peak}"
           f" -> {wav}")
 
 
 def main(bnk, which, out):
-    """which = Nummer -> out ist die WAV-Datei; which = 'alle' -> out ist ein Ordner (<bank>_NN.wav)."""
+    """which = number -> out is the WAV file; which = 'all' (or the old 'alle') -> out is a folder (<bank>_NN.wav)."""
     d = open(bnk, "rb").read()
     assert d[:4] == b"BNKl"
     found = dict(entries(d))
-    if which == "alle":
+    if which in ("all", "alle"):
         os.makedirs(out, exist_ok=True)
         stem = os.path.splitext(os.path.basename(bnk))[0]
         for index, vals in found.items():

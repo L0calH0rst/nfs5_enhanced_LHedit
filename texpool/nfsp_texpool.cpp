@@ -1,16 +1,16 @@
-// nfsp_texpool.asi – vergrößert den Texturpool „DTEX“ von Need for Speed Porsche (HD-Texturen, Aufgabe 2.1).
-// Ziel: Porsche.exe v3.5 (TimeDateStamp 0x393C2E8F). Herleitung: doc/knowledge.md (Texturpool DTEX).
-// Im Rennen legt das Spiel den Pool mit FUN_00553fc0(0x1800000) = 24 MB an. Eine 1024²-Textur 8888
-// mit Mips braucht 5,6 MB; läuft der Pool über, stürzt FUN_00554ad0 ab (0x554AE6).
-// Die ASI ersetzt die Größe an beiden Aufrufstellen (und im Log-Text daneben) durch TexturePoolMB.
-// Dazu der Hauptspeicher „RAM“ (Pool 0): Sys_PlatformInit ruft Mem_InitPools(0x1800000, …) auf (push bei 0x4A541F),
-// ebenfalls fest 24 MB. Daraus legt das Spiel u. a. die Texturseiten der Autos als Fenster an (LoadTexPages ->
-// Sys_WindowCreateDefault); ist er voll, stürzt Car_BlitShape ab (0x444627). Größe aus RamPoolMB.
-// Dazu die Speicherabfrage Sys_GetTotalPhys (0x53C3D0, GlobalMemoryStatus.dwTotalPhys): Porsche.exe ist Large Address
-// Aware, ab 4 GB RAM liefert Windows dort 0xFFFFFFFF. Fast alle Aufrufer werten das vorzeichenbehaftet aus (−1 bzw.
-// „0 MB“): gröbere Auto-LOD in R3DCar__SelectLod, Grafikstufen-Erkennung R_Detect*, FE_IsLowMemory (Menü „lite“,
-// Gegnerwahl ohne „random car“, doc/BUGS.md B27). TotalPhysFix leitet die Funktion auf eine eigene um, die den
-// Speicher über GlobalMemoryStatusEx liest und auf 0x7FFFFFFF (2 GB) begrenzt.
+// nfsp_texpool.asi – enlarges the texture pool "DTEX" of Need for Speed Porsche (HD textures, task 2.1).
+// Target: Porsche.exe v3.5 (TimeDateStamp 0x393C2E8F). Derivation: doc/knowledge.md (texture pool DTEX).
+// In the race the game makes the pool with FUN_00553fc0(0x1800000) = 24 MB. A 1024² texture 8888
+// with mips needs 5.6 MB; if the pool overflows, FUN_00554ad0 crashes (0x554AE6).
+// The ASI replaces the size at both call sites (and in the log text next to them) with TexturePoolMB.
+// Also the main memory "RAM" (pool 0): Sys_PlatformInit calls Mem_InitPools(0x1800000, …) (push at 0x4A541F),
+// also fixed at 24 MB. From it the game makes, among others, the texture pages of the cars as windows (LoadTexPages ->
+// Sys_WindowCreateDefault); if it is full, Car_BlitShape crashes (0x444627). Size from RamPoolMB.
+// Also the memory query Sys_GetTotalPhys (0x53C3D0, GlobalMemoryStatus.dwTotalPhys): Porsche.exe is Large Address
+// Aware, from 4 GB RAM Windows returns 0xFFFFFFFF there. Almost all callers read that as signed (−1 or
+// "0 MB"): coarser car LOD in R3DCar__SelectLod, graphics level detection R_Detect*, FE_IsLowMemory (menu "lite",
+// opponent choice without "random car", doc/BUGS.md B27). TotalPhysFix redirects the function to an own one that
+// reads the memory through GlobalMemoryStatusEx and limits it to 0x7FFFFFFF (2 GB).
 
 #include <windows.h>
 
@@ -25,12 +25,12 @@ namespace
     constexpr std::uint32_t kExpectedTimestamp = 0x393C2E8F;
     constexpr std::uint32_t kOriginalSize = 0x1800000;
 
-    // Adresse des imm32 von „push 0x1800000“: je Aufruf FUN_00553fc0 und das Argument der Log-Ausgabe danach
+    // address of the imm32 of "push 0x1800000": per call FUN_00553fc0 and the argument of the log output after it
     constexpr std::uintptr_t kSites[] = {0x4679DB, 0x4679EA, 0x467F46, 0x467F55};
 
-    // imm32 von „push 0x1800000“ vor dem Aufruf Mem_InitPools in Sys_PlatformInit
+    // imm32 of "push 0x1800000" before the call Mem_InitPools in Sys_PlatformInit
     constexpr std::uintptr_t kRamSite = 0x4A5420;
-    // Mem_gPoolTable: Eintrag 0 ist „RAM“, gesetzt erst durch Mem_InitPools
+    // Mem_gPoolTable: entry 0 is "RAM", set only by Mem_InitPools
     constexpr std::uintptr_t kPoolTable = 0x6B4F20;
 
     // Sys_GetTotalPhys: sub esp,0x20 / lea eax,[esp]
@@ -72,18 +72,18 @@ namespace
 
         if (*reinterpret_cast<std::uint32_t*>(kPoolTable) != 0)
         {
-            Log("Hauptspeicher: schon angelegt, als die ASI geladen wurde, bleibt 24 MB");
+            Log("Main memory: already made when the ASI was loaded, stays 24 MB");
             return;
         }
         auto* value = reinterpret_cast<std::uint32_t*>(kRamSite);
         if (*reinterpret_cast<std::uint8_t*>(kRamSite - 1) != 0x68 || *value != kOriginalSize)
         {
-            Log("Stelle %08X hat unerwartete Bytes, Hauptspeicher nicht geändert", static_cast<unsigned>(kRamSite));
+            Log("Place %08X has unexpected bytes, main memory not changed", static_cast<unsigned>(kRamSite));
             return;
         }
         WriteImm32(kRamSite, static_cast<std::uint32_t>(megabytes) << 20);
         FlushInstructionCache(GetCurrentProcess(), nullptr, 0);
-        Log("Hauptspeicher: %d MB statt 24 MB", megabytes);
+        Log("Main memory: %d MB instead of 24 MB", megabytes);
     }
 
     SIZE_T __cdecl TotalPhys()
@@ -102,7 +102,7 @@ namespace
         auto* code = reinterpret_cast<std::uint8_t*>(kTotalPhys);
         if (std::memcmp(code, kTotalPhysBytes, sizeof(kTotalPhysBytes)) != 0)
         {
-            Log("Stelle %08X hat unerwartete Bytes, Speicherabfrage nicht geändert", static_cast<unsigned>(kTotalPhys));
+            Log("Place %08X has unexpected bytes, memory query not changed", static_cast<unsigned>(kTotalPhys));
             return;
         }
         DWORD old;
@@ -112,7 +112,7 @@ namespace
             static_cast<std::int32_t>(reinterpret_cast<std::uintptr_t>(&TotalPhys) - (kTotalPhys + 5));
         VirtualProtect(code, 5, old, &old);
         FlushInstructionCache(GetCurrentProcess(), code, 5);
-        Log("Speicherabfrage: %u MB gemeldet (begrenzt auf 2048)", static_cast<unsigned>(TotalPhys() >> 20));
+        Log("Memory query: %u MB reported (limited to 2048)", static_cast<unsigned>(TotalPhys() >> 20));
     }
 
     void Install(HMODULE self)
@@ -129,7 +129,7 @@ namespace
         auto* nt = reinterpret_cast<IMAGE_NT_HEADERS*>(exe + dos->e_lfanew);
         if (reinterpret_cast<std::uintptr_t>(exe) != 0x400000 || nt->FileHeader.TimeDateStamp != kExpectedTimestamp)
         {
-            Log("Falsche Porsche.exe (TimeDateStamp 0x%08X), nichts geändert", nt->FileHeader.TimeDateStamp);
+            Log("Wrong Porsche.exe (TimeDateStamp 0x%08X), nothing changed", nt->FileHeader.TimeDateStamp);
             return;
         }
 
@@ -149,14 +149,14 @@ namespace
             auto* value = reinterpret_cast<std::uint32_t*>(site);
             if (*reinterpret_cast<std::uint8_t*>(site - 1) != 0x68 || *value != kOriginalSize)
             {
-                Log("Stelle %08X hat unerwartete Bytes, nichts geändert", static_cast<unsigned>(site));
+                Log("Place %08X has unexpected bytes, nothing changed", static_cast<unsigned>(site));
                 return;
             }
         }
         for (std::uintptr_t site : kSites)
             WriteImm32(site, size);
         FlushInstructionCache(GetCurrentProcess(), nullptr, 0);
-        Log("Texturpool im Rennen: %d MB statt 24 MB", megabytes);
+        Log("Texture pool in the race: %d MB instead of 24 MB", megabytes);
     }
 }
 

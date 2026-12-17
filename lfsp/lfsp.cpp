@@ -8,8 +8,8 @@
 
 namespace lfsp
 {
-    // Alte Spieladresse -> aktuelle Adresse (verlegt oder unverändert). Für alle festen Adressen in LFSP,
-    // die in einem verlegten Bereich liegen (Liste aller Autos 0x5E8B34, Beschreibungen ab 0x65808C).
+    // Old game address -> current address (moved or unchanged). For all fixed addresses in LFSP that lie in a
+    // moved area (list of all cars 0x5E8B34, descriptions from 0x65808C).
     std::uintptr_t CarAddr(std::uintptr_t addr)
     {
         for (std::uint32_t r = 0; r < kCarLimitRegionCount; ++r)
@@ -22,7 +22,7 @@ namespace lfsp
         return addr;
     }
 
-    // Auto Nr. i aus der Liste aller Autos (0x5E8B34, Zähler 0x5E8B58), nullptr außerhalb
+    // Car number i from the list of all cars (0x5E8B34, counter 0x5E8B58), nullptr outside
     unsigned char * CarAt(std::uint32_t i)
     {
         if (i >= static_cast<std::uint32_t>(g_maxCars))
@@ -33,10 +33,10 @@ namespace lfsp
     }
 
     FILE * g_log = nullptr;
-    SRWLOCK g_logLock = SRWLOCK_INIT; // Log kommt auch aus SimTrace, StateLog und Coverage (eigene Threads)
+    SRWLOCK g_logLock = SRWLOCK_INIT; // the log also comes from SimTrace, StateLog and Coverage (own threads)
 
-    // Eine Zeile wird erst ganz zusammengesetzt und dann unter der Sperre mit einem Aufruf geschrieben, damit sich
-    // Zeilen verschiedener Threads nicht mischen.
+    // A line is put together completely first and then written with one call under the lock, so that lines of
+    // different threads do not mix.
     void Log(const char * fmt, ...)
     {
         if (!g_log)
@@ -81,17 +81,17 @@ namespace lfsp
         return *reinterpret_cast<int *>(kFeGlobal) != 0;
     }
 
-    // Uhr der LFSP-Animationen (Verdeck, Scheiben, Fernlicht) in ms. GetTickCount (und kGameTime, das nur
-    // GetTickCount aufruft) springt in 15,6-ms-Stufen, bei 240 fps also nur etwa jedes 4. Bild. Diese Uhr nimmt
-    // QueryPerformanceCounter und steht im Rennen still, sobald Sim_gStepCount (64 Hz) nicht weiterzählt
-    // (Pausenmenü; Wiederholungen zählen weiter, weather.cpp). Im Menü läuft sie immer.
+    // Clock of the LFSP animations (roof, windows, high beam) in ms. GetTickCount (and kGameTime, which only calls
+    // GetTickCount) jumps in steps of 15.6 ms, at 240 fps that is only about every 4th frame. This clock uses
+    // QueryPerformanceCounter and stands still in the race as soon as Sim_gStepCount (64 Hz) stops counting
+    // (pause menu; replays keep counting, weather.cpp). In the menu it always runs.
     double AnimNowMs()
     {
         static LARGE_INTEGER freq = {};
         static LARGE_INTEGER last = {};
         static double clock = 0.0;
         static double real = 0.0;
-        static double stepAt = 0.0; // real, als Sim_gStepCount zuletzt weiterzählte
+        static double stepAt = 0.0; // real time when Sim_gStepCount last counted on
         static int step = 0;
         LARGE_INTEGER now;
         QueryPerformanceCounter(&now);
@@ -114,20 +114,20 @@ namespace lfsp
             step = cur;
             stepAt = real;
         }
-        if (real - stepAt < 50.0) // drei Spieltakte Spielraum
+        if (real - stepAt < 50.0) // room for three game ticks
         {
             clock += std::fmin(dt, 100.0);
         }
         return clock;
     }
 
-    // ---- Byte-Patch: nur wenn die Originalbytes passen (lfsp_hook.h) ----
+    // ---- Byte patch: only if the original bytes match (lfsp_hook.h) ----
     bool PatchBytes(const char * name, std::uintptr_t target, const unsigned char * expected,
                     const unsigned char * replacement, std::size_t size)
     {
         return lfsp_hook::PatchBytes(&Log, "", name, target, expected, replacement, size);
     }
-    // ---- Sprung in eigenen Code und Inline-Hook: nur wenn die Originalbytes passen (lfsp_hook.h) ----
+    // ---- Jump into own code and inline hook: only if the original bytes match (lfsp_hook.h) ----
     bool PatchJump(const char * name, std::uintptr_t target, const unsigned char * expected, std::size_t size, void * dest)
     {
         return lfsp_hook::PatchJump(&Log, "", name, target, expected, size, dest);
@@ -146,20 +146,20 @@ namespace lfsp
         std::string base = path;
         base.erase(base.find_last_of('.'));
         g_log = std::fopen((base + ".log").c_str(), "w");
-        Log("LFSP v9z gestartet");
+        Log("LFSP v9z started");
 
         auto * exe = reinterpret_cast<unsigned char *>(GetModuleHandleA(nullptr));
         const auto * dos = reinterpret_cast<IMAGE_DOS_HEADER *>(exe);
         const auto * nt = reinterpret_cast<IMAGE_NT_HEADERS32 *>(exe + dos->e_lfanew);
         if (nt->FileHeader.TimeDateStamp != kExpectedTimestamp)
         {
-            Log("Falsche Porsche.exe (TimeDateStamp 0x%08X), keine Hooks", nt->FileHeader.TimeDateStamp);
+            Log("Wrong Porsche.exe (TimeDateStamp 0x%08X), no hooks", nt->FileHeader.TimeDateStamp);
             return;
         }
-        // LFSP nimmt alle Adressen so, wie sie in der Datei stehen (nfs5_enhanced rechnet sie um)
+        // LFSP takes all addresses as they are in the file (nfs5_enhanced relocates them)
         if (reinterpret_cast<std::uintptr_t>(exe) != 0x400000)
         {
-            Log("Porsche.exe liegt an %08X statt 00400000 (erzwungenes ASLR), keine Hooks",
+            Log("Porsche.exe is at %08X instead of 00400000 (forced ASLR), no hooks",
                 static_cast<unsigned>(reinterpret_cast<std::uintptr_t>(exe)));
             return;
         }
@@ -168,7 +168,7 @@ namespace lfsp
         lfsp_ini::Begin(g_iniPath.c_str(), &Log);
         Log("INI: %s", g_iniPath.c_str());
         LoadConfig(g_iniPath);
-        // 12.4: vor allen anderen Eingriffen und bevor das Spiel die Tabellen benutzt
+        // 12.4: before all other changes and before the game uses the tables
         InstallCarLimit();
         InstallReplayGuard();
         StartSimTrace(base);
@@ -180,80 +180,80 @@ namespace lfsp
 
         static const unsigned char kLoadBytes[]    = { 0x81, 0xEC, 0xB4, 0x00, 0x00, 0x00 };
         static const unsigned char kUpdateBytes[]  = { 0x55, 0x8B, 0xEC, 0x81, 0xEC, 0x8C, 0x00, 0x00, 0x00 };
-        InstallHook("Modell-Laden", kModelLoad, kLoadBytes, sizeof(kLoadBytes),
+        InstallHook("model load", kModelLoad, kLoadBytes, sizeof(kLoadBytes),
                     reinterpret_cast<void *>(&HookLoad), reinterpret_cast<void **>(&g_origLoad));
-        InstallHook("Modell-Update", kModelUpdate, kUpdateBytes, sizeof(kUpdateBytes),
+        InstallHook("model update", kModelUpdate, kUpdateBytes, sizeof(kUpdateBytes),
                     reinterpret_cast<void *>(&HookUpdate), reinterpret_cast<void **>(&g_origUpdate));
         InstallExhaustSmoke();
         static const unsigned char kBuildGeoBytes[] = { 0x83, 0xEC, 0x1C, 0x53, 0x8B, 0xD9 };
-        InstallHook("Geometrie-Aufbau", kBuildGeo, kBuildGeoBytes, sizeof(kBuildGeoBytes),
+        InstallHook("geometry build", kBuildGeo, kBuildGeoBytes, sizeof(kBuildGeoBytes),
                     reinterpret_cast<void *>(&HookBuildGeo), reinterpret_cast<void **>(&g_origBuildGeo));
 
-        // Phase 12: Verkehr messen
+        // phase 12: measure the traffic
         if (g_trafficMeasure || g_forceCops)
         {
             InstallTrafficMeasure();
         }
-        // 12.2: Verkehrsautos je Menüstufe
+        // 12.2: traffic cars per menu level
         if (g_trafficCount[1] != 2 || g_trafficCount[2] != 5 || g_trafficCount[3] != 7)
         {
             InstallTrafficCount();
         }
-        // 12.4g: Wartezeit beim Einsetzen und Zahl gleichzeitig fahrender Verkehrsautos
+        // 12.4g: waiting time when cars are put in, and the number of traffic cars driving at the same time
         if (g_maxCars > kGameCars || g_trafficActive != 5)
         {
             InstallTrafficSpawn();
         }
-        // 12.7: Verkehr überholt nicht über die Gegenfahrbahn
+        // 12.7: traffic does not overtake over the oncoming lane
         if (!g_trafficOvertake)
         {
             InstallTrafficOvertake();
         }
-        // 12.7b: Verkehr hält Abstand zum Vordermann
+        // 12.7b: traffic keeps a gap to the car in front
         if (g_trafficFollowGap > 0)
         {
             InstallTrafficFollowGap();
         }
-        // 12.8: Lacke des Verkehrs
+        // 12.8: paints of the traffic
         if (!g_trafficColours.empty())
         {
             InstallTrafficColours();
         }
-        // 12.3: Verkehrsmodelle zufällig
+        // 12.3: random traffic models
         if (g_trafficMeasure || g_trafficRandom || g_trafficPorsches > 0)
         {
             InstallTrafficModels();
         }
 
-        // Motorgeräusch bei TV-Kamera (Typ 12): Snd_UpdateCarEngine nimmt die weit reichende Abschwächung der
-        // Wiederholung nur bei Modus [0x5E99F4] >= 2; im Rennen (Cinematic) fällt der Motor sonst mit
-        // 2048 / (Abstand + 2) ab, die Reifen (Snd_PlayCollision) mit 8192 / (Abstand + 1). Typ 12 gibt es im
-        // Rennen nur durch Cinematic, daher fällt die Moduspruefung (jl) ganz weg.
+        // Engine sound with the TV camera (type 12): Snd_UpdateCarEngine only uses the far reaching damping of the
+        // replay in mode [0x5E99F4] >= 2; in the race (Cinematic) the engine otherwise falls off with
+        // 2048 / (distance + 2), the tyres (Snd_PlayCollision) with 8192 / (distance + 1). Type 12 only exists in the
+        // race through Cinematic, so the mode test (jl) is removed completely.
         if (g_engineRoofBoost > 0.0f || g_engineWindowBoost > 0.0f)
         {
             static const unsigned char kVoiceBytes[] = { 0x55, 0x8B, 0xEC, 0x83, 0xEC, 0x1C };
-            InstallHook("Motorgeraeusch", 0x4AC780, kVoiceBytes, sizeof(kVoiceBytes),
+            InstallHook("engine sound", 0x4AC780, kVoiceBytes, sizeof(kVoiceBytes),
                         reinterpret_cast<void *>(&HookEngineVoice), reinterpret_cast<void **>(&g_origEngineVoice));
         }
         if (g_cineEngine)
         {
             static const unsigned char kOld[] = { 0x7C, 0x1A };
             static const unsigned char kNew[] = { 0x90, 0x90 };
-            PatchBytes("Cinematic Motorgeraeusch", 0x4AA083, kOld, kNew, sizeof(kOld));
+            PatchBytes("Cinematic engine sound", 0x4AA083, kOld, kNew, sizeof(kOld));
         }
         if (g_tvSoundDist > 0.0f)
         {
             static const unsigned char kListener[] = { 0x81, 0xEC, 0x84, 0x00, 0x00, 0x00 };
-            InstallHook("TV-Kamera Hoerer", 0x4654A0, kListener, sizeof(kListener),
+            InstallHook("TV camera listener", 0x4654A0, kListener, sizeof(kListener),
                         reinterpret_cast<void *>(&HookCamListener), reinterpret_cast<void **>(&g_origCamListener));
-            // Sonderkurven für Typ 12 abschalten: jne nach "cmp word [0x627F3C], 0xC" wird jmp.
+            // Turn off the special curves for type 12: the jne after "cmp word [0x627F3C], 0xC" becomes jmp.
             struct TvJump { const char * name; std::uintptr_t at; unsigned char rel; };
             static const TvJump kJumps[] = {
-                { "TV-Ton Motor", 0x4AA07A, 0x23 },     // Snd_UpdateCarEngine: Motorkurve
-                { "TV-Ton Rollen", 0x4AA3BC, 0x26 },    // Snd_UpdateCarEngine: Rollgeräusch
-                { "TV-Ton Aufprall", 0x4A93D8, 0x1C },  // Snd_PlayCollision
-                { "TV-Ton Hupe", 0x4AAC18, 0x1C },      // Snd_PlayHorn
-                { "Ton Gegner Typ 11", 0x4AA97E, 0x10 }, // Snd_UpdateNearCarEngine: 4096 / (d + 1) nur bei Typ 11
+                { "TV sound engine", 0x4AA07A, 0x23 },     // Snd_UpdateCarEngine: Motorkurve
+                { "TV sound rolling", 0x4AA3BC, 0x26 },    // Snd_UpdateCarEngine: rolling sound
+                { "TV sound crash", 0x4A93D8, 0x1C },  // Snd_PlayCollision
+                { "TV sound horn", 0x4AAC18, 0x1C },      // Snd_PlayHorn
+                { "sound opponents type 11", 0x4AA97E, 0x10 }, // Snd_UpdateNearCarEngine: 4096 / (d + 1) only for type 11
             };
             for (const TvJump & j : kJumps)
             {
@@ -261,43 +261,43 @@ namespace lfsp
                 const unsigned char newJ[] = { 0xEB, j.rel };
                 PatchBytes(j.name, j.at, oldJ, newJ, sizeof(oldJ));
             }
-            // Snd_UpdateCarEngine teilt den Motorpegel bei Typ 12 durch den Doppler-Faktor (bei 60 m/s rund ±1,5 dB,
-            // kippt beim Vorbeifahren). Die Tonhöhe behält den Doppler, nur dieser Pegelzweig entfällt.
-            // Code: "jnz Teilung" (Argument [ebp+20], Typ 12), sonst "cmp word [0x627F3C], 0Bh; jnz weiter" (Kameratyp
-            // 11). Der Sprung nach 0x4AA415 überspringt die Teilung in beiden Fällen, also auch bei Kameratyp 11.
+            // Snd_UpdateCarEngine divides the engine level by the Doppler factor for type 12 (about ±1.5 dB at 60 m/s,
+            // flips when passing). The pitch keeps the Doppler, only this level branch is dropped.
+            // Code: "jnz divide" (argument [ebp+20], type 12), else "cmp word [0x627F3C], 0Bh; jnz on" (camera type
+            // 11). The jump to 0x4AA415 skips the division in both cases, so also for camera type 11.
             static const unsigned char kDopOld[] = { 0x75, 0x0A };
             static const unsigned char kDopNew[] = { 0xEB, 0x15 };
-            PatchBytes("Ton Doppler-Pegel", 0x4AA3FE, kDopOld, kDopNew, sizeof(kDopOld));
+            PatchBytes("sound Doppler level", 0x4AA3FE, kDopOld, kDopNew, sizeof(kDopOld));
         }
 
         if (g_sprayColour >= 0)
         {
             static const unsigned char kLoad[] = { 0x81, 0xEC, 0x34, 0x02, 0x00, 0x00 };
-            InstallHook("Gischt-Farbe", kLoadParticles, kLoad, sizeof(kLoad), reinterpret_cast<void *>(&HookLoadParticles),
+            InstallHook("spray colour", kLoadParticles, kLoad, sizeof(kLoad), reinterpret_cast<void *>(&HookLoadParticles),
                         reinterpret_cast<void **>(&g_origLoadParticles));
         }
 
-        // 11.1/11.2: Kamera (Takt für Cinematic und Tasten, View-Aufbau für Action, Kamerataste für den Wechsel)
+        // 11.1/11.2: camera (tick for Cinematic and keys, view build for Action, camera key for the change)
         if (g_cineInCycle || g_cineKey || g_action || g_cockpitFov > 0.0f || g_replayMinFov > 0.0f)
         {
             static const unsigned char kCamTickBytes[]  = { 0xA0, 0x40, 0x7F, 0x62, 0x00 };
             static const unsigned char kCamViewBytes[]  = { 0x81, 0xEC, 0xA0, 0x00, 0x00, 0x00 };
             static const unsigned char kCamCycleBytes[] = { 0x53, 0x56, 0x57, 0x8B, 0x7C, 0x24, 0x10 };
-            InstallHook("Kamera-Takt", kCamTick, kCamTickBytes, sizeof(kCamTickBytes),
+            InstallHook("camera tick", kCamTick, kCamTickBytes, sizeof(kCamTickBytes),
                         reinterpret_cast<void *>(&HookCamTick), reinterpret_cast<void **>(&g_origCamTick));
-            InstallHook("Kamera-View", kCamView, kCamViewBytes, sizeof(kCamViewBytes),
+            InstallHook("camera view", kCamView, kCamViewBytes, sizeof(kCamViewBytes),
                         reinterpret_cast<void *>(&HookCamView), reinterpret_cast<void **>(&g_origCamView));
-            InstallHook("Kamerataste", kCamCycle, kCamCycleBytes, sizeof(kCamCycleBytes),
+            InstallHook("camera key", kCamCycle, kCamCycleBytes, sizeof(kCamCycleBytes),
                         reinterpret_cast<void *>(&HookCamCycle), reinterpret_cast<void **>(&g_origCamCycle));
         }
 
-        // Menükamera: Zeichnen des Menüs (FE_DrawDebugInfo, fastcall FRONT_END)
+        // Menu camera: drawing of the menu (FE_DrawDebugInfo, fastcall FRONT_END)
         if (g_menuCam)
         {
             static const unsigned char kFeDrawBytes[] = { 0x83, 0xEC, 0x0C, 0x53, 0x56 };
-            InstallHook("Menue zeichnen (Menuekamera)", kFeDraw, kFeDrawBytes, sizeof(kFeDrawBytes),
+            InstallHook("menu draw (menu camera)", kFeDraw, kFeDrawBytes, sizeof(kFeDrawBytes),
                         reinterpret_cast<void *>(&HookFeDraw), reinterpret_cast<void **>(&g_origFeDraw));
-            // Drehscheibe: Auto (FECar3DControl), Licht/Schatten der Räume, Bühne des Händlers
+            // Turntable: car (FECar3DControl), light/shadow of the rooms, stage of the dealer
             for (std::uintptr_t site : { 0x4C086Cu, 0x4EA0AEu, 0x4E8CF5u })
             {
                 unsigned char expected[5] = { 0xE8 };
@@ -307,24 +307,24 @@ namespace lfsp
                     static_cast<std::int32_t>(reinterpret_cast<std::uintptr_t>(&MenuSpinTimeDetour) - (site + 5));
                 std::memcpy(expected + 1, &rel, 4);
                 std::memcpy(replacement + 1, &relHook, 4);
-                PatchBytes("Menue-Drehscheibe (Menuekamera)", site, expected, replacement, sizeof(expected));
+                PatchBytes("menu turntable (menu camera)", site, expected, replacement, sizeof(expected));
             }
         }
 
-        // 11.3: HUD-Instrumente nach Lichtschalter (Aufbau an beiden Aufrufstellen, Abbau an beiden Destruktoren)
+        // 11.3: HUD gauges by the light switch (build at both call sites, teardown at both destructors)
         if (g_gaugesFollowLights)
         {
             static const unsigned char kGaugeDtorBytes[] = { 0x56, 0x8B, 0xF1, 0x8B, 0x8E, 0xC4, 0x00, 0x00, 0x00 };
             const bool dtors =
-                InstallHook("Instrument-Abbau", kGaugeDtorDelete, kGaugeDtorBytes, sizeof(kGaugeDtorBytes),
+                InstallHook("gauge teardown", kGaugeDtorDelete, kGaugeDtorBytes, sizeof(kGaugeDtorBytes),
                             reinterpret_cast<void *>(&HookGaugeDtorDelete), reinterpret_cast<void **>(&g_origGaugeDtorDelete)) &&
-                InstallHook("Instrument-Abbau 2", kGaugeDtor, kGaugeDtorBytes, sizeof(kGaugeDtorBytes),
+                InstallHook("gauge teardown 2", kGaugeDtor, kGaugeDtorBytes, sizeof(kGaugeDtorBytes),
                             reinterpret_cast<void *>(&HookGaugeDtor), reinterpret_cast<void **>(&g_origGaugeDtor));
             for (std::uintptr_t site : { kGaugeCallSpeedo, kGaugeCallTach })
             {
                 if (!dtors)
                 {
-                    break; // ohne Abbau-Hook keine eigenen Bilder (sonst Zeiger auf freigegebenen Speicher)
+                    break; // no own pictures without the teardown hook (else pointers to freed memory)
                 }
                 unsigned char expected[5] = { 0xE8 };
                 unsigned char replacement[5] = { 0xE8 };
@@ -332,11 +332,11 @@ namespace lfsp
                 const auto relHook = static_cast<std::int32_t>(reinterpret_cast<std::uintptr_t>(&HookGaugeCreate) - (site + 5));
                 std::memcpy(expected + 1, &rel, 4);
                 std::memcpy(replacement + 1, &relHook, 4);
-                PatchBytes("Instrument-Aufbau", site, expected, replacement, sizeof(expected));
+                PatchBytes("gauge build", site, expected, replacement, sizeof(expected));
             }
         }
 
-        // 11.5d: Lage und Farbe jeder Leuchte für den Glow von dx11z (Blinker vorn und hinten, Farbe der Leuchte)
+        // 11.5d: position and colour of every lamp for the glow of dx11z (indicators front and rear, lamp colour)
         for (const auto & site : { std::make_pair(kLampCall, reinterpret_cast<void *>(&LampTestDetour)),
                                    std::make_pair(kLampCallMirr, reinterpret_cast<void *>(&LampTestMirroredDetour)) })
         {
@@ -346,16 +346,16 @@ namespace lfsp
             const auto relHook = static_cast<std::int32_t>(reinterpret_cast<std::uintptr_t>(site.second) - (site.first + 5));
             std::memcpy(expected + 1, &rel, 4);
             std::memcpy(replacement + 1, &relHook, 4);
-            PatchBytes("Leuchten-Abfrage", site.first, expected, replacement, sizeof(expected));
+            PatchBytes("lamp test", site.first, expected, replacement, sizeof(expected));
         }
 
-        // 9.10f: Glow der Leuchten bei Fernlicht heller. Je 9 Bytes → CALL + 4 × NOP.
+        // 9.10f: lamp glow brighter with the high beam. 9 bytes each → CALL + 4 × NOP.
         {
             struct GlowSite { const char * name; std::uintptr_t at; unsigned char orig[9]; void * hook; bool on; };
             const GlowSite sites[] = {
-                { "Leuchten-Glow Fernlicht", 0x43D195, { 0xD9, 0x55, 0x10, 0xD8, 0x1D, 0x04, 0x26, 0x5B, 0x00 },
+                { "lamp glow high beam", 0x43D195, { 0xD9, 0x55, 0x10, 0xD8, 0x1D, 0x04, 0x26, 0x5B, 0x00 },
                   reinterpret_cast<void *>(&LampGlowBoostDetour), g_highGlow > 1.0f },
-                { "Leuchten-Glow Alpha", 0x43D3BA, { 0xD9, 0x45, 0x10, 0xD8, 0x0D, 0x10, 0x37, 0x5B, 0x00 },
+                { "lamp glow alpha", 0x43D3BA, { 0xD9, 0x45, 0x10, 0xD8, 0x0D, 0x10, 0x37, 0x5B, 0x00 },
                   reinterpret_cast<void *>(&LampGlowAlphaDetour), g_highGlow > 1.0f },
             };
             for (const auto & s : sites)
@@ -371,14 +371,14 @@ namespace lfsp
             }
         }
 
-        // 9.11e: Mindestgröße des Scheinwerfer-Glows. Je 6 Bytes → CALL + NOP.
+        // 9.11e: minimum size of the headlight glow. 6 bytes each → CALL + NOP.
         if (g_glowMinSize > 0.0f)
         {
             struct SizeSite { const char * name; std::uintptr_t at; unsigned char orig[6]; void * hook; };
             const SizeSite sites[] = {
-                { "Leuchten-Glow Groesse", 0x43D26D, { 0xD9, 0x45, 0x10, 0xD8, 0x4D, 0x08 },
+                { "lamp glow size", 0x43D26D, { 0xD9, 0x45, 0x10, 0xD8, 0x4D, 0x08 },
                   reinterpret_cast<void *>(&LampGlowSizeDetour) },
-                { "Leuchten-Glow Groesse Hoehe", 0x43D284, { 0xD8, 0x45, 0x08, 0xD8, 0x4D, 0x10 },
+                { "lamp glow size height", 0x43D284, { 0xD8, 0x45, 0x08, 0xD8, 0x4D, 0x10 },
                   reinterpret_cast<void *>(&LampGlowSizeHeightDetour) },
             };
             for (const auto & s : sites)
@@ -390,65 +390,65 @@ namespace lfsp
             }
         }
 
-        // 11.5f: Die Leuchten-Logik (0x439360) setzt die Blinker vorn (4/5) auf den Takt P, hinten (6/7) auf "nicht P"
-        // (MOV EAX,EDI; NOT EAX; AND EAX,1). Ohne das NOT blinken alle Leuchten einer Seite gleichzeitig.
+        // 11.5f: the lamp logic (0x439360) sets the front indicators (4/5) to the beat P, the rear ones (6/7) to "not P"
+        // (MOV EAX,EDI; NOT EAX; AND EAX,1). Without the NOT all lamps of one side flash at the same time.
         if (g_signalsInSync)
         {
             static const unsigned char kNotBytes[] = { 0x8B, 0xC7, 0xF7, 0xD0, 0x83, 0xE0, 0x01 };
             static const unsigned char kNotPatch[] = { 0x8B, 0xC7, 0x90, 0x90, 0x83, 0xE0, 0x01 };
-            PatchBytes("Blinker hinten links im Takt", 0x439438, kNotBytes, kNotPatch, sizeof(kNotBytes));
-            PatchBytes("Blinker hinten rechts im Takt", 0x439470, kNotBytes, kNotPatch, sizeof(kNotBytes));
+            PatchBytes("rear left indicator in step", 0x439438, kNotBytes, kNotPatch, sizeof(kNotBytes));
+            PatchBytes("rear right indicator in step", 0x439470, kNotBytes, kNotPatch, sizeof(kNotBytes));
         }
 
-        // B19: Das Spiel nimmt je Strecken-Abschnitt die erste Detailstufe, deren Reichweite die Entfernung
-        // abdeckt; die gröberen Stufen schließen nicht dicht an (Himmel scheint durch). Die Schleife davor
-        // bleibt (jenseits der letzten Reichweite wird nichts gezeichnet), nur der Zeiger zeigt immer auf Stufe 0:
+        // B19: per track section the game takes the first detail level whose range covers the distance; the coarser
+        // levels do not join tightly (the sky shows through). The loop before it stays (beyond the last range nothing
+        // is drawn), only the pointer always points to level 0:
         // LEA EAX,[ESI+ESI*2]; LEA EDX,[EDI+EAX*4+0x64]  ->  LEA EDX,[EDI+0x64]; NOP x4
         if (g_trackDetail >= 1 || g_trackDiag >= 1)
         {
             static const unsigned char kLodBytes[] = { 0x8D, 0x04, 0x76, 0x8D, 0x54, 0x87, 0x64 };
             static const unsigned char kLodPatch[] = { 0x8D, 0x57, 0x64, 0x90, 0x90, 0x90, 0x90 };
-            // Mit Diagnose (B21) oder TrackDetail = 3 (gröbste Stufe, Test) wählt TrackLevelSelect die Stufe,
-            // sonst reicht der Byte-Patch auf Stufe 0.
+            // With the diagnosis (B21) or TrackDetail = 3 (coarsest level, test) TrackLevelSelect chooses the level,
+            // else the byte patch to level 0 is enough.
             const bool lod = (g_trackDiag >= 1 || g_trackDetail == 3)
-                                 ? PatchJump("Strecke Detailstufe (Diagnose)", kTrackLod, kLodBytes, sizeof(kLodBytes),
+                                 ? PatchJump("track detail level (diagnosis)", kTrackLod, kLodBytes, sizeof(kLodBytes),
                                              reinterpret_cast<void *>(&TrackLevelDetour))
-                                 : PatchBytes("Strecke feinste Detailstufe", kTrackLod, kLodBytes, kLodPatch, sizeof(kLodBytes));
+                                 : PatchBytes("track finest detail level", kTrackLod, kLodBytes, kLodPatch, sizeof(kLodBytes));
 
-            // TrackDetail = 2: Liegt der Abschnitt jenseits der letzten Reichweite, zeichnet das Spiel ihn nicht
-            // (POP EDI; POP ESI -> return). Stattdessen zum Zeichnen springen; das geht nur zusammen mit dem
-            // Patch oben, denn ESI zeigt dann hinter die Tabelle. Welche Abschnitte in Frage kommen, entscheidet
-            // weiter die Chunk-Auswahl (0x47F550) bzw. DrawDistanceScale.
+            // TrackDetail = 2: if the section lies beyond the last range, the game does not draw it
+            // (POP EDI; POP ESI -> return). Jump to the drawing instead; this only works together with the patch
+            // above, because ESI then points behind the table. Which sections come into question is still decided
+            // by the chunk choice (0x47F550) or DrawDistanceScale.
             if (g_trackDetail == 2 && lod)
             {
                 static const unsigned char kCutBytes[] = { 0x5F, 0x5E, 0x5B };
                 static const unsigned char kCutPatch[] = { 0xEB, 0x07, 0x5B }; // JMP 0x450E86
-                PatchBytes("Strecke ohne Reichweiten-Grenze", kTrackCutoff, kCutBytes, kCutPatch, sizeof(kCutBytes));
+                PatchBytes("track without range limit", kTrackCutoff, kCutBytes, kCutPatch, sizeof(kCutBytes));
             }
 
-            // TrackDetail = 1 mit TrackRange > 1: Die Grenze je Abschnitt bleibt, liegt aber um den Faktor weiter.
-            // Fängt Abschnitte, die knapp vor ihren Nachbarn wegfallen (fehlendes Dreieck), ohne alles Ausgewählte
-            // ungefiltert zu zeichnen wie TrackDetail = 2.
-            // 3C.4 F2: Mit TrackRangeFollowsView = 1 ist der Faktor max(TrackRange, D / 600) und wird je Aufruf aus der
-            // Sichtweite der Ansicht berechnet; der Detour läuft dann auch bei TrackRange = 1.
+            // TrackDetail = 1 with TrackRange > 1: the limit per section stays, but lies further out by the factor.
+            // Catches sections that drop out just before their neighbours (missing triangle), without drawing
+            // everything chosen unfiltered like TrackDetail = 2.
+            // 3C.4 F2: with TrackRangeFollowsView = 1 the factor is max(TrackRange, D / 600) and is computed per call
+            // from the view distance of the view; the detour then also runs with TrackRange = 1.
             if (g_trackDetail == 1 && lod && (g_trackRange > 1.0f || g_trackFollowView))
             {
                 static const unsigned char kDistBytes[] = { 0xDF, 0x6D, 0xF0, 0x8D, 0x04, 0x76, 0xD9, 0x5D, 0xF4 };
-                PatchJump(g_trackFollowView ? "Strecke Reichweite x max(TrackRange, D/600)" : "Strecke Reichweite x TrackRange",
+                PatchJump(g_trackFollowView ? "track range x max(TrackRange, D/600)" : "track range x TrackRange",
                           kTrackDist, kDistBytes, sizeof(kDistBytes), reinterpret_cast<void *>(&TrackDistDetour));
             }
         }
 
-        // 3C.4 F2 bei TrackDetail = 0: nur die Grenze hinter der letzten Stufe mit max(1, D / 600) mitziehen, die
-        // Stufenwahl bleibt wie im Spiel. Gleiche Stelle wie TrackDetail = 2, das sich mit 0 ausschließt.
+        // 3C.4 F2 with TrackDetail = 0: only move the limit behind the last level with max(1, D / 600), the choice
+        // of the level stays as in the game. Same place as TrackDetail = 2, which excludes 0.
         if (g_trackDetail == 0 && g_trackFollowView)
         {
             static const unsigned char kCutBytes0[] = { 0x5F, 0x5E, 0x5B, 0x8B, 0xE5 };
-            PatchJump("Strecke letzte Stufe bis D/600 (TrackDetail 0)", kTrackCutoff, kCutBytes0, sizeof(kCutBytes0),
+            PatchJump("track last level up to D/600 (TrackDetail 0)", kTrackCutoff, kCutBytes0, sizeof(kCutBytes0),
                       reinterpret_cast<void *>(&TrackCutoffDetour));
         }
 
-        // B21-Diagnose: Dreieck-Clipper von EAGL gegenprüfen.
+        // B21 diagnosis: check the triangle clipper of EAGL.
         if (g_clipDiag >= 1)
         {
             static const unsigned char kClipA[] = { 0x55, 0x8B, 0xEC, 0x83, 0xEC, 0x14 };
@@ -459,58 +459,58 @@ namespace lfsp
                         &g_clipOrig[1]);
         }
 
-        // B21-Diagnose: verworfene Strecken-Objekte protokollieren (1) bzw. zusätzlich zeichnen (2).
+        // B21 diagnosis: log dropped track objects (1) or also draw them (2).
         if (g_trackDiag >= 1)
         {
             static const unsigned char kFlagBytes[] = { 0xA9, 0x00, 0x00, 0x04, 0x00, 0x74, 0x18, 0xA0, 0xE6, 0x97,
                                                         0x61, 0x00, 0x84, 0xC0, 0x74, 0x0F };
-            PatchJump("Strecke Objekt-Diagnose (B21)", kTrackFlags, kFlagBytes, sizeof(kFlagBytes),
+            PatchJump("track object diagnosis (B21)", kTrackFlags, kFlagBytes, sizeof(kFlagBytes),
                       reinterpret_cast<void *>(&TrackFlagDetour));
         }
 
-        // B15: Listen der Render-Warteschlange für dx11z markieren (nur Markierung, das Spiel zeichnet unverändert).
+        // B15: mark the lists of the render queue for dx11z (only a mark, the game draws unchanged).
         {
             static const unsigned char kStateCall[] = { 0xFF, 0x15, 0x7C, 0xD9, 0x6B, 0x00 };
             static const unsigned char kList4[] = { 0x8B, 0x4E, 0x10, 0x8B, 0x11 };
             static const unsigned char kDrain[] = { 0xE9, 0xC8, 0xF3, 0xFF, 0xFF };
-            PatchJump("Warteschlange Liste 1 (B15)", 0x46666D, kStateCall, sizeof(kStateCall), reinterpret_cast<void *>(&QueueList1Detour));
-            PatchJump("Warteschlange Liste 2 (B15)", 0x4666B6, kStateCall, sizeof(kStateCall), reinterpret_cast<void *>(&QueueList2Detour));
-            PatchJump("Warteschlange Liste 3 (B15)", 0x466703, kStateCall, sizeof(kStateCall), reinterpret_cast<void *>(&QueueList3Detour));
-            PatchJump("Warteschlange Liste 4 (B15)", 0x466744, kList4, sizeof(kList4), reinterpret_cast<void *>(&QueueList4Detour));
-            PatchJump("Warteschlange Ende (B15)", 0x467293, kDrain, sizeof(kDrain), reinterpret_cast<void *>(&QueueDrainDetour));
+            PatchJump("queue list 1 (B15)", 0x46666D, kStateCall, sizeof(kStateCall), reinterpret_cast<void *>(&QueueList1Detour));
+            PatchJump("queue list 2 (B15)", 0x4666B6, kStateCall, sizeof(kStateCall), reinterpret_cast<void *>(&QueueList2Detour));
+            PatchJump("queue list 3 (B15)", 0x466703, kStateCall, sizeof(kStateCall), reinterpret_cast<void *>(&QueueList3Detour));
+            PatchJump("queue list 4 (B15)", 0x466744, kList4, sizeof(kList4), reinterpret_cast<void *>(&QueueList4Detour));
+            PatchJump("queue end (B15)", 0x467293, kDrain, sizeof(kDrain), reinterpret_cast<void *>(&QueueDrainDetour));
         }
 
-        // B15: Mit Guard-Band (dx11z, [World] GuardBand) verwirft EAGL_CullMesh Meshes und Dreiecke erst hinter den
-        // Guard-Grenzen (Clip-Code Byte 0, 0x3C) statt schon hinter dem Bildrand (Byte 1, 0x3C00). Teile knapp außerhalb
-        // des Bildes kommen so bei dx11z an und erscheinen in der Wasserspiegelung. near/far (0x03) bleiben.
+        // B15: with the guard band (dx11z, [World] GuardBand) EAGL_CullMesh drops meshes and triangles only behind
+        // the guard limits (clip code byte 0, 0x3C) instead of already behind the screen edge (byte 1, 0x3C00). Parts
+        // just outside the picture so reach dx11z and appear in the water reflection. near/far (0x03) stay.
         if (g_guardBand)
         {
             static const unsigned char kMeshBytes[] = { 0xF7, 0xC3, 0x00, 0x00, 0x03, 0x3C };
             static const unsigned char kMeshPatch[] = { 0xF7, 0xC3, 0x00, 0x00, 0x3F, 0x00 };
             static const unsigned char kTriBytes[] = { 0x81, 0xE3, 0x03, 0x3C, 0x00, 0x00 };
             static const unsigned char kTriPatch[] = { 0x81, 0xE3, 0x3F, 0x00, 0x00, 0x00 };
-            PatchBytes("Mesh-Verwerfen am Guard-Band (B15)", 0x5409E4, kMeshBytes, kMeshPatch, sizeof(kMeshBytes));
+            PatchBytes("mesh drop at the guard band (B15)", 0x5409E4, kMeshBytes, kMeshPatch, sizeof(kMeshBytes));
             for (std::uintptr_t site : { 0x540A79u, 0x540AD1u, 0x540B34u, 0x540B84u })
-                PatchBytes("Dreieck-Verwerfen am Guard-Band (B15)", site, kTriBytes, kTriPatch, sizeof(kTriBytes));
+                PatchBytes("triangle drop at the guard band (B15)", site, kTriBytes, kTriPatch, sizeof(kTriBytes));
         }
 
         if (g_guardBand && g_clipMargin > 0.0f)
         {
             static const unsigned char kClipRect[] = { 0x8B, 0x01, 0x57, 0xBA, 0x01, 0x00, 0x00, 0x00 };
-            InstallHook("Clip-Rechteck mit Rand (B15)", 0x540820, kClipRect, sizeof(kClipRect), reinterpret_cast<void *>(&ClipRectHook),
+            InstallHook("clip rectangle with margin (B15)", 0x540820, kClipRect, sizeof(kClipRect), reinterpret_cast<void *>(&ClipRectHook),
                         &g_clipRectOrig);
-            Log("B15: Clip-Rechteck + %.2f je Seite", g_clipMargin);
+            Log("B15: clip rectangle + %.2f per side", g_clipMargin);
         }
 
         if (g_cullRadiusScale > 1.0f)
         {
             static const unsigned char kSphere[] = { 0x83, 0xEC, 0x0C, 0x8D, 0x44, 0x24, 0x00, 0x56 };
-            InstallHook("Objekt-Kugeltest mit Rand (B15)", 0x539480, kSphere, sizeof(kSphere), reinterpret_cast<void *>(&SphereHook),
+            InstallHook("object sphere test with margin (B15)", 0x539480, kSphere, sizeof(kSphere), reinterpret_cast<void *>(&SphereHook),
                         &g_sphereOrig);
-            Log("B15: Kugeltest-Radius x %.2f", g_cullRadiusScale);
+            Log("B15: sphere test radius x %.2f", g_cullRadiusScale);
         }
 
-        // Stand der Schalter, nach denen oben Hooks gesetzt wurden (ReloadConfig meldet Änderungen daran)
+        // State of the switches that the hooks above were set by (ReloadConfig reports changes to them)
         g_hookSettings = HookSettings();
     }
 }
@@ -518,8 +518,8 @@ namespace lfsp
 using namespace lfsp;
 
 
-// 12.4: Liste aller Autos (Spiel: 0x5E8B34, Zähler 0x5E8B58) und ihre Kapazität (9 oder [Cars] MaxCars), für
-// dx11z und nfs5_enhanced (Interpolation), die die Liste selbst lesen. *list zeigt danach auf die aktuelle Liste.
+// 12.4: list of all cars (game: 0x5E8B34, counter 0x5E8B58) and its capacity (9 or [Cars] MaxCars), for
+// dx11z and nfs5_enhanced (interpolation), which read the list themselves. *list then points to the current list.
 extern "C" __declspec(dllexport) int LfspCarList(void *** list)
 {
     if (list)
@@ -529,26 +529,26 @@ extern "C" __declspec(dllexport) int LfspCarList(void *** list)
     return g_maxCars;
 }
 
-// Zähler der Neuladungen von lfsp.ini ([General] ReloadKey). dx11z liest bei einer Änderung seine Werte nach.
+// Counter of the reloads of lfsp.ini ([General] ReloadKey). On a change dx11z reads its values again.
 extern "C" __declspec(dllexport) int LfspConfigGeneration()
 {
     return g_configGeneration;
 }
 
-// B15: Liste der Render-Warteschlange, die gerade gezeichnet wird (0 = keine), für dx11z.
+// B15: list of the render queue that is being drawn now (0 = none), for dx11z.
 extern "C" __declspec(dllexport) int LfspQueueList()
 {
     return g_queueList;
 }
 
-// Baujahr des Spielerautos im laufenden Rennen (0 = unbekannt / Menü), für dx11z (Lichtfarbe nach Baujahr, 9.9).
+// Model year of the player car in the current race (0 = unknown / menu), for dx11z (light colour by year, 9.9).
 extern "C" __declspec(dllexport) int LfspPlayerCarYear()
 {
     return InFrontend() ? 0 : g_playerYear;
 }
 
-// Farbton des Scheinwerferlichts nach Baujahr des Spielerautos (9.9): rgb[3] = Faktoren für die Lichtfarbe
-// des Treibers. Rückgabe: Baujahr, 0 = kein Farbton (aus, Menü, Jahr unbekannt); rgb bleibt dann unverändert.
+// Tint of the headlight by the model year of the player car (9.9): rgb[3] = factors for the light colour of the
+// driver. Returns the model year, 0 = no tint (off, menu, year unknown); rgb then stays unchanged.
 extern "C" __declspec(dllexport) int LfspHeadlightTint(float * rgb)
 {
     float tint[3] = {};
@@ -562,15 +562,15 @@ extern "C" __declspec(dllexport) int LfspHeadlightTint(float * rgb)
     return g_playerYear;
 }
 
-// Farbton für ein beliebiges Rennauto (Gegner-Scheinwerfer, 9.11): car = Fahrzeug-Objekt aus 0x5E8B34.
-// Rückgabe: Baujahr, 0 = kein Farbton (aus, Menü, Auto unbekannt); rgb bleibt dann unverändert.
+// Tint for any race car (opponent headlights, 9.11): car = car object from 0x5E8B34.
+// Returns the model year, 0 = no tint (off, menu, car unknown); rgb then stays unchanged.
 extern "C" __declspec(dllexport) int LfspHeadlightTintForCar(const void * car, float * rgb)
 {
     if (!car || !rgb || !g_colourByYear || InFrontend())
     {
         return 0;
     }
-    // Baujahr aus dem zuletzt aktualisierten Modell dieses Fahrzeug-Objekts (UpdateYear)
+    // model year from the last updated model of this car object (UpdateYear)
     const auto it = g_yearByCar.find(car);
     float tint[3] = {};
     if (it == g_yearByCar.end() || !YearTint(it->second, tint))
@@ -583,16 +583,16 @@ extern "C" __declspec(dllexport) int LfspHeadlightTintForCar(const void * car, f
     return it->second;
 }
 
-// Fernlicht des Spielerautos (9.10): 0 = Abblendlicht, 1 = Fernlicht, dazwischen beim Überblenden.
-// dx11z fragt das je Bild ab; die Taste wird bei jedem Aufruf gelesen.
+// High beam of the player car (9.10): 0 = low beam, 1 = high beam, in between while fading.
+// dx11z asks for it every frame; the key is read on every call.
 extern "C" __declspec(dllexport) float LfspHighBeam()
 {
     return UpdateHighBeam();
 }
 
-// Leuchten eines Modells (11.5d), model = [car + 0x74C]: je bekannte Leuchte Nummer (Byte in [model + 0x2D4]),
-// Lage am Modell und Farbe 0xAARRGGBB. Bekannt ist eine Leuchte, sobald das Spiel sie einmal gezeichnet hat.
-// Rückgabe: Anzahl der Einträge in out (höchstens max). LfspLamp steht in lfsp_api.h (gemeinsam mit dx11z).
+// Lamps of a model (11.5d), model = [car + 0x74C]: per known lamp the number (byte in [model + 0x2D4]),
+// position on the model and colour 0xAARRGGBB. A lamp is known as soon as the game has drawn it once.
+// Returns the number of entries in out (at most max). LfspLamp is in lfsp_api.h (shared with dx11z).
 extern "C" __declspec(dllexport) int LfspModelLamps(const void * model, LfspLamp * out, int max)
 {
     const auto it = g_modelLamps.find(model);
@@ -620,9 +620,9 @@ extern "C" __declspec(dllexport) int LfspModelLamps(const void * model, LfspLamp
 
 namespace
 {
-    // B49: Verdeck des Modells für den Niederschlag im Cockpit, 0 zu … 1 offen. Reihenfolge: Verdeck-Animation von LFSP
-    // (Slot 1, Wert / max wie beim Motorgeräusch), noroof der .tpg (Modell + 0x2BC, R3DCar::IsOpenTop, 550 Spyder),
-    // starres Verdeck Teil 41 der Rennvariante (offen = nicht die geschlossene Variante, wie ApplyMenuParts), sonst zu.
+    // B49: roof of the model for the precipitation in the cockpit, 0 closed … 1 open. Order: roof animation of LFSP
+    // (slot 1, value / max as for the engine sound), noroof of the .tpg (model + 0x2BC, R3DCar::IsOpenTop, 550 Spyder),
+    // rigid roof part 41 of the race variant (open = not the closed variant, like ApplyMenuParts), else closed.
     float CabinRoof(void * model, int & source)
     {
         source = 0;
@@ -654,10 +654,10 @@ namespace
     }
 }
 
-// B49 (BUGS.md §41): Blick vom Fahrersitz für den Niederschlag von dx11z, bei jedem Niederschlags-Draw gefragt.
-// Fahrersitz = Kameratyp 0/1 (beide an drivercampos, Game_CamInitRace → 0x5CF620, KAMERA.md §1), nicht im
-// Rückspiegel-Durchgang (Bit 0x10 in [0x627F43], R_DrawMirrorView), nicht Freecam oder Cinematic. Auch in der
-// Wiederholung (Kamera-Liste 0, 2, 5). Lage und Achsen vom Zielauto der Kamera (CAMERA_BLOCKS[0] + 0).
+// B49 (BUGS.md §41): view from the driver's seat for the precipitation of dx11z, asked at every precipitation draw.
+// Driver's seat = camera type 0/1 (both at drivercampos, Game_CamInitRace → 0x5CF620, KAMERA.md §1), not in the
+// rear view mirror pass (bit 0x10 in [0x627F43], R_DrawMirrorView), not free camera or Cinematic. Also in the
+// replay (camera list 0, 2, 5). Position and axes from the target car of the camera (CAMERA_BLOCKS[0] + 0).
 extern "C" __declspec(dllexport) int LfspCabin(LfspCabinData * out)
 {
     if (!out)
@@ -720,7 +720,7 @@ extern "C" __declspec(dllexport) int LfspCabin(LfspCabinData * out)
     return out->cockpit;
 }
 
-// Die Exporte müssen zu den Typen in lfsp_api.h passen, die dx11z benutzt.
+// The exports must match the types in lfsp_api.h that dx11z uses.
 static_assert(std::is_same_v<decltype(&LfspCabin), LfspCabinFn>);
 static_assert(std::is_same_v<decltype(&LfspCarList), LfspCarListFn>);
 static_assert(std::is_same_v<decltype(&LfspConfigGeneration), LfspConfigGenerationFn>);

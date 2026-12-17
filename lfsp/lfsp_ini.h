@@ -1,8 +1,8 @@
-// lfsp_ini.h – Lesen der lfsp.ini in lfsp.asi (lfsp.cpp, weather.cpp, coverage.cpp). Der eingebaute Wert kommt aus
-// der Tabelle lfsp_defaults.h (der Wert an der Lesestelle gilt nur für Schlüssel, die dort fehlen). Startbericht: Jeder
-// fehlende Schlüssel kommt einmal mit dem eingebauten Wert ins Log, jeder Zahlenwert außerhalb des Bereichs der
-// Tabelle ebenso; er wird hier auf den Bereich begrenzt. Andere Dateien (.tpg) gehen unverändert durch. dx11z liest
-// seine Schlüssel selbst (Driver::ReadLfspConfig).
+// lfsp_ini.h – reading lfsp.ini in lfsp.asi (lfsp.cpp, weather.cpp, coverage.cpp). The built-in value comes from
+// the table lfsp_defaults.h (the value at the read site only applies to keys that are missing there). Start report:
+// every missing key goes to the log once with the built-in value, and so does every number outside the range of
+// the table; it is limited to the range here. Other files (.tpg) pass unchanged. dx11z reads
+// its keys itself (Driver::ReadLfspConfig).
 #pragma once
 
 #include <windows.h>
@@ -19,7 +19,7 @@ namespace lfsp_ini
     using LogFn = void (*)(const char *, ...);
 
     inline LogFn g_log = nullptr;
-    inline std::string g_path;           // Pfad der lfsp.ini
+    inline std::string g_path;           // path of lfsp.ini
     inline std::set< std::string > g_reported;
     inline int g_missing = 0;
 
@@ -34,7 +34,7 @@ namespace lfsp_ini
         return file && !g_path.empty() && _stricmp(file, g_path.c_str()) == 0;
     }
 
-    // Steht der Schlüssel in der Datei (auch leer)?
+    // Is the key in the file (also empty)?
     inline bool Has(const char * section, const char * key, const char * file)
     {
         char probe[4] = {};
@@ -52,12 +52,12 @@ namespace lfsp_ini
         ++g_missing;
         if (g_log)
         {
-            g_log("INI: [%s] %s fehlt, eingebauter Wert '%s'", section, key, fallback ? fallback : "");
+            g_log("INI: [%s] %s missing, built-in value '%s'", section, key, fallback ? fallback : "");
         }
     }
 
-    // Steht der Schlüssel in der Datei: Zahlenwert gegen den Bereich der Tabelle prüfen (einmal melden). Rückgabe: der
-    // Tabelleneintrag, wenn der Wert außerhalb liegt (Int und String begrenzen ihn dann), sonst nullptr.
+    // If the key is in the file: check the number against the range of the table (report once). Returns the
+    // table entry if the value lies outside (Int and String then limit it), else nullptr.
     inline const LfspDefault * CheckRange(const char * section, const char * key, const char * file)
     {
         const LfspDefault * d = LfspFindDefault(section, key);
@@ -73,12 +73,12 @@ namespace lfsp_ini
         }
         if (g_reported.insert(std::string("range:") + section + "]" + key).second && g_log)
         {
-            g_log("INI: [%s] %s = %s liegt ausserhalb %s bis %s, wird begrenzt", section, key, text, d->min, d->max);
+            g_log("INI: [%s] %s = %s is outside %s to %s, is limited", section, key, text, d->min, d->max);
         }
         return d;
     }
 
-    // Zahlenwert auf den Bereich des Tabelleneintrags begrenzen
+    // Limit the number to the range of the table entry
     inline double Clamp(const LfspDefault * d, double v)
     {
         const double lo = std::atof(d->min);
@@ -126,8 +126,8 @@ namespace lfsp_ini
         return GetPrivateProfileStringA(section, key, fallback, out, size, file);
     }
 
-    // Schlüssel, der in eine andere Sektion umgezogen ist: erst [section] key, sonst [oldSection] oldKey (ohne
-    // Meldung), sonst der eingebaute Wert (mit Meldung unter dem neuen Namen).
+    // Key that moved to another section: first [section] key, else [oldSection] oldKey (without
+    // a message), else the built-in value (with a message under the new name).
     inline int IntMoved(const char * section, const char * key, const char * oldSection, const char * oldKey,
                         int fallback, const char * file)
     {

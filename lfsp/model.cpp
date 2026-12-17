@@ -5,13 +5,13 @@
 
 namespace lfsp
 {
-    // ---- Adressen Porsche.exe v3.5 ----
+    // ---- Addresses Porsche.exe v3.5 ----
 
-    constexpr std::uintptr_t kCrpFind     = 0x59F530; // .crp: erster Eintrag mit Kennung
-    constexpr std::uint32_t kTagAtri      = 0x41727469; // Kennung der Teile-Einträge
-    constexpr std::uint32_t kTagBase      = 0x42617365; // Unter-Eintrag eines Teils: +0x44 Teil, +0x45 Variante
+    constexpr std::uintptr_t kCrpFind     = 0x59F530; // .crp: first entry with a tag
+    constexpr std::uint32_t kTagAtri      = 0x41727469; // tag of the part entries
+    constexpr std::uint32_t kTagBase      = 0x42617365; // sub entry of a part: +0x44 part, +0x45 variant
 
-    // Render-Schicht (vtable 0x5B36AC): +4 Modell, +8 Schicht-Id, +0xC Liste, +0x10 Anzahl
+    // Render layer (vtable 0x5B36AC): +4 model, +8 layer id, +0xC list, +0x10 count
 
     using CrpFindFn     = unsigned char * (__thiscall *)(void * crp, std::uint32_t tag, int a, int b);
 
@@ -19,22 +19,22 @@ namespace lfsp
     UpdateFn   g_origUpdate   = nullptr;
     BuildGeoFn g_origBuildGeo = nullptr;
 
-    // ---- Zustand je Modell ----
+    // ---- State per model ----
 
-    // Einträge werden nicht gelöscht: einen Hook auf den Abbau eines Modells gibt es nicht (Adresse nicht bekannt), und
-    // "lange nicht aktualisiert" hieße nicht "abgebaut" (Menü-Modelle könnten ein Rennen überdauern, nicht geprüft).
-    // HookLoad setzt einen Eintrag zurück, wenn an derselben Adresse ein neues Modell entsteht.
+    // Entries are not deleted: there is no hook on the teardown of a model (address not known), and
+    // "not updated for a long time" would not mean "torn down" (menu models could outlive a race, not checked).
+    // HookLoad resets an entry when a new model is made at the same address.
     std::map< void *, ModelState > g_models;
-    // Baujahr je Fahrzeug-Objekt aus dem zuletzt aktualisierten Modell (LfspHeadlightTintForCar, je Bild und Gegner).
-    // Einträge alter Modelle (früheres Rennen) können dasselbe Fahrzeug-Objekt nennen, wenn es an derselben Adresse
-    // neu entstanden ist; das jeweils letzte UpdateYear gilt.
+    // Model year per car object from the last updated model (LfspHeadlightTintForCar, per frame and opponent).
+    // Entries of old models (an earlier race) can name the same car object if it was made again at the same
+    // address; the last UpdateYear wins.
     std::map< const void *, int > g_yearByCar;
-    std::map< std::string, std::vector< PartInfo > > g_catalog;   // je Fahrzeugname: alle Teil/Variante-Paare
-    std::map< std::string, std::vector< PartInfo > > g_animParts; // je Fahrzeugname: gebaute Teile mit Mesh-Animation
-    std::map< std::string, std::vector< int > > g_feTables;          // "Auto.N": Varianten-Tabelle aus dem Menü
-    int g_playerYear = 0; // Baujahr des Spielerautos im Rennen, 0 = unbekannt (Export LfspPlayerCarYear)
+    std::map< std::string, std::vector< PartInfo > > g_catalog;   // per car name: all part/variant pairs
+    std::map< std::string, std::vector< PartInfo > > g_animParts; // per car name: built parts with mesh animation
+    std::map< std::string, std::vector< int > > g_feTables;          // "car.N": variant table from the menu
+    int g_playerYear = 0; // model year of the player car in the race, 0 = unknown (export LfspPlayerCarYear)
 
-    // Wirkt die Taste auf dieses Modell? Menü: jedes Auto; Rennen: Spielerauto (oder alle mit ApplyTo = 1).
+    // Does the key work on this model? Menu: every car; race: the player car (or all with ApplyTo = 1).
     bool IsTarget(void * model, const ModelState & st)
     {
         if (st.name == "garage")
@@ -53,8 +53,8 @@ namespace lfsp
         return (*reinterpret_cast<unsigned *>(car + kCarFlags) & kCarFlagPlayer) != 0;
     }
 
-    // ---- Geometrie neu aufbauen (je Render-Schicht; R3DCarLOD__Build räumt die alte Liste selbst ab) ----
-    // Liest vtable und Modell einer Schicht; false, wenn der Speicher nicht lesbar ist.
+    // ---- Build the geometry again (per render layer; R3DCarLOD__Build clears the old list itself) ----
+    // Reads vtable and model of a layer; false if the memory cannot be read.
     bool ReadLayerHead(void * layer, std::uint32_t & vtable, void *& model)
     {
         __try
@@ -69,7 +69,7 @@ namespace lfsp
         }
     }
 
-    // Gehört die gemerkte Schicht noch zu diesem Modell? Eine gelöschte Schicht hat eine andere vtable (siehe Layer).
+    // Does the stored layer still belong to this model? A deleted layer has another vtable (see Layer).
     bool LayerValid(void * model, const Layer & l)
     {
         std::uint32_t vtable = 0;
@@ -77,7 +77,7 @@ namespace lfsp
         return ReadLayerHead(l.layer, vtable, owner) && vtable == l.vtable && owner == model;
     }
 
-    // Name aus carSpecs (car + 0x760, gesetzt von Sim_SetupCarTasks für jedes Rennauto); false, wenn nicht lesbar.
+    // Name from carSpecs (car + 0x760, set by Sim_SetupCarTasks for every race car); false if it cannot be read.
     bool ReadSpecsName(unsigned char * car, char (&name)[32])
     {
         __try
@@ -100,7 +100,7 @@ namespace lfsp
         }
     }
 
-    // Baujahr = die ersten vier Ziffern des .sim-Namens (alle 87 Dateien in CarData, auch "1951356 coupe1.3L").
+    // Model year = the first four digits of the .sim name (all 87 files in CarData, also "1951356 coupe1.3L").
     int ParseYear(const char * name)
     {
         int year = 0;
@@ -115,11 +115,11 @@ namespace lfsp
         return year >= 1900 && year <= 2100 ? year : 0;
     }
 
-    // Nach einem Neuaufbau zeigt die Engine ein animiertes Teil (Heckspoiler) erst wieder, wenn es sich über eine
-    // ganze Bildgrenze bewegt: R3DCarLOD__MorphMeshAnims liest die Bilddaten über einen Merker je Listeneintrag, der
-    // nur bei einem Wechsel der Bildnummer neu gesucht wird (8.3d; Anstoßen um 0,01 bzw. 0,25 innerhalb desselben
-    // Bildes half nicht). Deshalb nach dem Engine-Update jede Animation für ein Bild um ein ganzes Bild verstellen und
-    // im nächsten Bild zurückstellen, sofern die Engine sie nicht selbst gesetzt hat.
+    // After a rebuild the engine only shows an animated part (rear spoiler) again when it moves over a
+    // whole frame border: R3DCarLOD__MorphMeshAnims reads the frame data through a marker per list entry, which
+    // is only searched again when the frame number changes (8.3d; nudging by 0.01 or 0.25 inside the same
+    // frame did not help). So after the engine update move every animation by a whole frame for one frame and
+    // set it back in the next frame, unless the engine has set it itself.
     void JiggleAnimations(void * model, ModelState & st)
     {
         auto set = reinterpret_cast<SetAnimSlotFn>(kSetAnimSlot);
@@ -148,7 +148,7 @@ namespace lfsp
         {
             if (g_measure)
             {
-                LogPoses(model, st, "naechstes Bild");
+                LogPoses(model, st, "next frame");
             }
             for (int s = 0; s < kAnimSlotCount; ++s)
             {
@@ -162,19 +162,19 @@ namespace lfsp
         }
     }
 
-    // ---- Verformte Puffer animierter Teile über den Neuaufbau retten ----
-    // R3DCarLOD__MorphMeshAnims schreibt die verformten Vertices eines animierten Teils in den Puffer Eintrag + 0x40
-    // (16 Byte je Vertex). Für ein Bild ohne Daten (die Engine setzt den Heckspoiler ausgefahren auf Bild = max, z. B.
-    // 4 bei 4 Bildern) schreibt sie nichts und lässt den Puffer stehen. Ein frisch aufgebauter Puffer bleibt dann leer,
-    // der Spoiler fehlt bis zur nächsten Bewegung (8.3d). Deshalb Puffer vorher sichern und danach zurückschreiben.
+    // ---- Save the deformed buffers of animated parts over the rebuild ----
+    // R3DCarLOD__MorphMeshAnims writes the deformed vertices of an animated part into the buffer entry + 0x40
+    // (16 bytes per vertex). For a frame without data (the engine sets the rear spoiler out at frame = max, e.g.
+    // 4 with 4 frames) it writes nothing and leaves the buffer as it is. A freshly built buffer then stays empty,
+    // the spoiler is missing until the next movement (8.3d). So save the buffers before and write them back after.
     struct SavedPose
     {
         unsigned char * atri = nullptr;
         std::vector< unsigned char > data;
     };
 
-    // Vertexanzahl wie in R3DCarLOD__MorphMeshAnims: Unter-Eintrag (dword[0x5E5084] & 0xFFFF0000 | Schicht-Id), drittes
-    // Dword.
+    // Vertex count as in R3DCarLOD__MorphMeshAnims: sub entry (dword[0x5E5084] & 0xFFFF0000 | layer id), third
+    // dword.
     std::uint32_t AnimVertexCount(unsigned char * atri, unsigned layerId)
     {
         if (!atri || layerId == 0xFFFFFFFFu)
@@ -232,8 +232,8 @@ namespace lfsp
         return restored;
     }
 
-    // Ab LOD 2 (Schicht 3, 356_1: 28 statt 62 Teile) fehlt das animierte Verdeck-Teil. Mit den Menü-Varianten
-    // (Teil 41 aus) fehlte dort das ganze Heck, sichtbar ohne FullCarDetail. Diese Schichten mit den Rennteilen bauen.
+    // From LOD 2 (layer 3, 356_1: 28 instead of 62 parts) the animated roof part is missing. With the menu variants
+    // (part 41 off) the whole rear was missing there, visible without FullCarDetail. Build these layers with the race parts.
     void RebuildLodsWithoutRoof(void * model, ModelState & st)
     {
         auto * car = At<unsigned char *>(model, kModelCar);
@@ -269,54 +269,54 @@ namespace lfsp
             {
                 table[m.first] = m.second;
             }
-            Log("  Schicht %p Id 0x%X: ohne animiertes Verdeck, mit Rennteilen aufgebaut", l.layer,
+            Log("  layer %p id 0x%X: no animated roof, built with the race parts", l.layer,
                 At<unsigned>(l.layer, 8));
         }
     }
 
     void RebuildGeometry(void * model, ModelState & st)
     {
-        // Der Aufbau gibt Eintrag + 0x40 selbst frei und legt die Puffer aus der .crp neu an
+        // The build frees entry + 0x40 itself and makes the buffers from the .crp again
         st.shifts.clear();
         st.shiftApplied = st.shiftFrom = st.shiftTo = 0.0f;
         st.shiftAnimating = false;
         st.reapplyShift = st.windowShiftOnly && st.windowsOpen;
-        // Der Aufbau setzt animierte Teile auf Bild 0; Stellungen merken und danach wiederherstellen.
+        // The build sets animated parts to frame 0; remember the positions and restore them after.
         float slotValues[kAnimSlotCount];
         for (int s = 0; s < kAnimSlotCount; ++s)
         {
             slotValues[s] = SlotValue(model, s);
         }
         unsigned rebuilt = 0;
-        // Vorhandene Schichten neu befüllen. Neu anlegen wie das Menü (R3DObject__RecreateLayers) setzt die
-        // Varianten-Tabelle zurück, Fenster und Verdeck wirken dann nicht (8.3d v3m, bis v9w RebuildMethod = 2).
+        // Fill the existing layers again. Making new ones like the menu (R3DObject__RecreateLayers) resets the
+        // variant table, then windows and roof do not work (8.3d v3m, until v9w RebuildMethod = 2).
         for (auto it = st.layers.begin(); it != st.layers.end();)
         {
             std::uint32_t vtable = 0;
             void * owner = nullptr;
             if (!ReadLayerHead(it->layer, vtable, owner) || vtable != it->vtable || owner != model)
             {
-                Log("  Schicht %p nicht mehr gueltig (vtable %08X statt %08X, Modell %p), entfernt", it->layer, vtable,
+                Log("  layer %p not valid any more (vtable %08X instead of %08X, model %p), removed", it->layer, vtable,
                     it->vtable, owner);
                 it = st.layers.erase(it);
                 continue;
             }
-            Log("  Schicht %p Id 0x%X: Neuaufbau", it->layer, At<unsigned>(it->layer, 8));
+            Log("  layer %p id 0x%X: rebuild", it->layer, At<unsigned>(it->layer, 8));
             if (At<unsigned>(it->layer, 8) == 1 && g_measure)
             {
-                LogPoses(model, st, "vorher");
+                LogPoses(model, st, "before");
             }
             const auto poses = SavePoses(it->layer);
             g_origBuildGeo(it->layer, it->crp);
             const unsigned restored = RestorePoses(it->layer, poses);
             if (!poses.empty())
             {
-                Log("  Schicht %p: %u von %u verformten Puffern zurueckgeschrieben", it->layer, restored,
+                Log("  layer %p: %u of %u deformed buffers written back", it->layer, restored,
                     static_cast<unsigned>(poses.size()));
             }
             if (At<unsigned>(it->layer, 8) == 1)
             {
-                LogLayerParts(model, it->layer, "nach Neuaufbau");
+                LogLayerParts(model, it->layer, "after rebuild");
             }
             ++rebuilt;
             ++it;
@@ -330,14 +330,14 @@ namespace lfsp
         st.jiggle = 2;
         if (g_measure)
         {
-            LogPoses(model, st, "nachher");
+            LogPoses(model, st, "after");
         }
-        Log("  Modell %p: Geometrie neu aufgebaut (%u Schichten), Verdeck-Slot max %.2f", model, rebuilt,
+        Log("  model %p: geometry built again (%u layers), roof slot max %.2f", model, rebuilt,
             At<float>(model, kModelAnimSlots + kAnimSlotRoof * kAnimSlotSize + 0xC));
     }
 
-    // ---- Teile-Katalog (alle Geometrie-Teile der .crp, wie R3DCarLOD__Build sie durchläuft) ----
-    // Daten eines Teil-Eintrags: Unter-Eintrag 'Base', Teil/Variante bei +0x44/+0x45 (wie 0x43C282)
+    // ---- Parts catalogue (all geometry parts of the .crp, as R3DCarLOD__Build goes through them) ----
+    // Data of a part entry: sub entry 'Base', part/variant at +0x44/+0x45 (like 0x43C282)
     bool ReadPartBase(unsigned char * entry, int & part, int & variant)
     {
         auto * child = reinterpret_cast<CrpChildFn>(kCrpChild)(entry, kTagBase);
@@ -355,7 +355,7 @@ namespace lfsp
         return true;
     }
 
-    // Gebaute Liste einer Schicht durchsuchen: Teile mit Mesh-Animation merken (vor allem im Menü).
+    // Search the built list of a layer: remember parts with mesh animation (mainly in the menu).
     void ScanAnimatedParts(void * layer, const std::string & name)
     {
         auto * list = At<unsigned char *>(layer, 0xC);
@@ -384,7 +384,7 @@ namespace lfsp
             if (!seen)
             {
                 known.push_back(info);
-                Log("Animiertes Teil '%s': Teil %d Variante %d -> Mesh-Animation %d", name.c_str(), info.part,
+                Log("Animated part '%s': part %d variant %d -> mesh animation %d", name.c_str(), info.part,
                     info.variant, info.slot);
             }
         }
@@ -416,13 +416,13 @@ namespace lfsp
     }
 
     // ---- Detours ----
-    // Auspuff-Endrohre (doc/AUSPUFF.md §3, §6): Teil 17 der feinsten Schicht (Id 1), schon in der Variante des Styles.
-    // Punkte nach x sortiert, Gruppen bei Lücken über 0,12 m; je Gruppe x und y = Mitte, z = größtes z (Mündung hinten).
-    // Doppelrohre enger als 0,12 m (901/914/930) werden ein Rohr, ihr Rauch liegt ohnehin zusammen.
+    // Exhaust tail pipes (doc/AUSPUFF.md §3, §6): part 17 of the finest layer (id 1), already in the variant of the style.
+    // Points sorted by x, groups at gaps over 0.12 m; per group x and y = centre, z = largest z (outlet at the back).
+    // Twin pipes closer than 0.12 m (901/914/930) become one pipe, their smoke is together anyway.
     constexpr int kPartExhaust = 17;
     void ReadPipes(void * layer, ModelState & st)
     {
-        std::vector< std::pair< float, int > > order; // x, Index in pts
+        std::vector< std::pair< float, int > > order; // x, index in pts
         std::vector< float > pts;
         auto * list = At<unsigned char *>(layer, 0xC);
         const int count = At<int>(layer, 0x10);
@@ -472,8 +472,8 @@ namespace lfsp
         {
             at += std::snprintf(text + at, sizeof(text) - at, " (%.2f %.2f %.2f)", st.pipes[k], st.pipes[k + 1], st.pipes[k + 2]);
         }
-        Log("Auspuff: Modell '%s' %u Rohr(e)%s%s", st.name.c_str(), static_cast<unsigned>(st.pipes.size() / 3), text,
-            st.pipes.empty() ? " - kein Teil 17, Werte aus [Damage]" : "");
+        Log("Exhaust: model '%s' %u pipe(s)%s%s", st.name.c_str(), static_cast<unsigned>(st.pipes.size() / 3), text,
+            st.pipes.empty() ? " - no part 17, values from [Damage]" : "");
     }
 
     void __fastcall HookBuildGeo(void * layer, void *, void * crp)
@@ -490,15 +490,15 @@ namespace lfsp
         st.shiftApplied = st.shiftFrom = st.shiftTo = 0.0f;
         st.shiftAnimating = false;
         st.reapplyShift = st.windowShiftOnly && st.windowsOpen;
-        // Schichten, die das Spiel inzwischen gelöscht hat (Neuanlage, z. B. Verdeck im Menü), nicht weiter mitführen:
-        // sonst läsen LogPoses und Co. später freigegebenen Speicher.
+        // Stop tracking layers that the game has deleted by now (made again, e.g. roof in the menu):
+        // else LogPoses and co. would later read freed memory.
         for (auto l = st.layers.begin(); l != st.layers.end();)
         {
             if (l->layer != layer && !LayerValid(model, *l))
             {
                 if (g_measure)
                 {
-                    Log("Schicht: Modell %p '%s' Schicht %p geloescht, entfernt", model, st.name.c_str(), l->layer);
+                    Log("Layer: model %p '%s' layer %p deleted, removed", model, st.name.c_str(), l->layer);
                 }
                 l = st.layers.erase(l);
             }
@@ -522,7 +522,7 @@ namespace lfsp
             st.layers.push_back({ layer, crp, At<std::uint32_t>(layer, 0) });
             if (g_measure)
             {
-                Log("Schicht: Modell %p '%s' Schicht %p vtable %08X Id 0x%X: %d Teile", model, st.name.c_str(), layer,
+                Log("Layer: model %p '%s' layer %p vtable %08X id 0x%X: %d parts", model, st.name.c_str(), layer,
                     At<unsigned>(layer, 0), At<unsigned>(layer, 8), At<int>(layer, 0x10));
             }
         }
@@ -533,7 +533,7 @@ namespace lfsp
         }
         if (g_measure && At<unsigned>(layer, 8) == 1 && IsTarget(model, st))
         {
-            LogLayerParts(model, layer, "Aufbau durch Spiel");
+            LogLayerParts(model, layer, "built by the game");
         }
         if (crp && !g_catalog.count(st.name))
         {
@@ -547,21 +547,21 @@ namespace lfsp
 
     int __fastcall HookLoad(void * model, void *, const char * name)
     {
-        // Neues Auto an dieser Adresse: Leuchten und vorderste Scheinwerfer-Lage des alten Autos verwerfen,
-        // sonst meldet LfspModelLamps dessen Leuchten weiter und die Scheinwerfer-Erkennung nimmt dessen z.
+        // New car at this address: drop the lamps and the front-most headlight position of the old car,
+        // else LfspModelLamps keeps reporting its lamps and the headlight detection uses its z.
         ForgetModelLamps(model);
         auto & st = g_models[model];
         st = ModelState{};
         st.name = CarKey(name);
         st.windowToggleSeen = g_windowToggles;
         st.roofToggleSeen = g_roofToggles;
-        Log("Laden: Modell %p Name '%s' -> '%s' (%s)", model, name ? name : "(null)", st.name.c_str(),
-            InFrontend() ? "Menue" : "Rennen");
+        Log("Load: model %p name '%s' -> '%s' (%s)", model, name ? name : "(null)", st.name.c_str(),
+            InFrontend() ? "menu" : "race");
         return g_origLoad(model, name);
     }
 
     bool g_soundsOpen = false;
-    bool g_oppRoofFresh = true;     // seit dem letzten Rennen war das Menü offen: neuer Zufall für die Gegner
+    bool g_oppRoofFresh = true;     // the menu was open since the last race: new chance for the opponents
     std::uint32_t g_oppRoofSeed = 0;
 
     void __fastcall HookUpdate(void * model, void *)
@@ -575,7 +575,7 @@ namespace lfsp
         }
         if (InFrontend())
         {
-            lfsp_weather::NoteFrontend(); // Zufallswetter erst nach dem Menü neu würfeln (nicht bei Neustart)
+            lfsp_weather::NoteFrontend(); // roll the random weather again only after the menu (not on a restart)
             g_oppRoofFresh = true;
         }
         else if (g_oppRoofFresh)
@@ -583,8 +583,8 @@ namespace lfsp
             g_oppRoofFresh = false;
             g_oppRoofSeed = (GetTickCount() * 2654435761u) | 1u;
         }
-        // Tasten und Pausenzustand gelten für alle Modelle: einmal je Bild genügt (bis v9u bei jedem Modell-Update).
-        // Die Modelle eines Bildes werden kurz nacheinander aktualisiert: höchstens eine Abfrage je Millisekunde.
+        // Keys and pause state apply to all models: once per frame is enough (until v9u at every model update).
+        // The models of a frame are updated shortly after each other: at most one query per millisecond.
         {
             static LARGE_INTEGER freq = {};
             static LARGE_INTEGER last = {};
@@ -633,7 +633,7 @@ namespace lfsp
             AnimateRoof(model, st);
             if (st.reapplyShift && !st.shiftAnimating)
             {
-                // Nach einem Neuaufbau (Verdeck, Spiel) die abgesenkten Scheiben wieder absenken
+                // After a rebuild (roof, game) lower the lowered windows again
                 st.reapplyShift = false;
                 CollectWindows(model, st);
                 ApplyShift(model, st, g_windowDepth);

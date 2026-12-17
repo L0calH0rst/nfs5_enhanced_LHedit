@@ -5,8 +5,8 @@
 
 namespace lfsp
 {
-    // Farbton für ein Baujahr: Stützpunkte linear überblendet, außerhalb der erste/letzte. Auf Luminanz 1 normiert
-    // (gleiche Helligkeit wie das graue Licht des Spiels) und mit der Helligkeit des Stützpunkts multipliziert.
+    // Tint for a model year: points blended linearly, outside them the first/last. Normalised to luminance 1
+    // (same brightness as the grey light of the game) and multiplied by the brightness of the point.
     bool YearTint(int year, float (&tint)[3])
     {
         if (g_yearColours.empty() || year <= 0)
@@ -51,11 +51,11 @@ namespace lfsp
         return true;
     }
 
-    // Lichthupe öffnet Klappscheinwerfer (9.10e, doc/LICHT.md §9.4): Die Leuchten-Logik des Spiels (0x439360) startet
-    // bei einem Wechsel des Lichtschalters die Klappen-Animation im Kanal [model + 0x64] + 0x110 (Startzeit, Dauer,
-    // Von, Ziel; Ziel = Öffnungswinkel model + 0x70 bzw. 0, 1000 ms, Zeit kGameTime). LFSP fährt bei ausgeschaltetem
-    // Licht nur diese Animation selbst, der Lichtschalter (und damit die Heckleuchten) bleibt unberührt. Das Spiel
-    // greift nicht ein, solange Schalter und model + 0x567 gleich bleiben.
+    // The headlight flasher opens pop-up headlights (9.10e, doc/LICHT.md §9.4): when the light switch changes, the lamp
+    // logic of the game (0x439360) starts the pop-up animation in channel [model + 0x64] + 0x110 (start time, duration,
+    // from, target; target = open angle model + 0x70 or 0, 1000 ms, time kGameTime). With the lights off LFSP only runs
+    // this animation itself, the light switch (and so the rear lights) stays untouched. The game does not step in
+    // as long as the switch and model + 0x567 stay the same.
     float PopUpValue(const unsigned char * tween, DWORD now)
     {
         const DWORD start = *reinterpret_cast<const DWORD *>(tween);
@@ -91,7 +91,7 @@ namespace lfsp
         const float open = At<float>(model, kModelPopUpOpen);
         if (!tweens || open == 0.0f)
         {
-            return; // kein Auto mit Klappscheinwerfern
+            return; // no car with pop-up headlights
         }
         UpdateHighBeam();
         unsigned char * tween = tweens + kPopUpTween;
@@ -99,11 +99,11 @@ namespace lfsp
         const bool switchOn = (car[kCarLampBits] & 1) != 0;
         if (switchOn || At<unsigned char>(model, kModelPopUpState) != 0)
         {
-            // Licht mit L an (oder das Spiel ist noch im Wechsel): die Klappen gehören dem Spiel.
+            // lights on with L (or the game is still changing): the pop-ups belong to the game.
             if (g_flashCar == car)
             {
                 g_flashCar = nullptr;
-                Log("Licht: Lichthupe endet, Lichtschalter an (Klappen wie im Spiel)");
+                Log("Lights: flasher ends, light switch on (pop-ups as in the game)");
             }
             return;
         }
@@ -111,13 +111,13 @@ namespace lfsp
         {
             g_flashCar = car;
             StartPopUp(tween, open, open, now);
-            Log("Licht: Lichthupe oeffnet die Klappscheinwerfer (Modell %p '%s', Winkel %.3f)", model, st.name.c_str(), open);
+            Log("Lights: flasher opens the pop-up headlights (model %p '%s', angle %.3f)", model, st.name.c_str(), open);
         }
         else if (!g_highDown && g_flashCar == car)
         {
             g_flashCar = nullptr;
             StartPopUp(tween, 0.0f, open, now);
-            Log("Licht: Lichthupe schliesst die Klappscheinwerfer");
+            Log("Lights: flasher closes the pop-up headlights");
         }
     }
 
@@ -134,12 +134,12 @@ namespace lfsp
             char name[32] = {};
             st.yearCar = car;
             st.year = ReadSpecsName(car, name) ? ParseYear(name) : 0;
-            Log("Baujahr: Modell %p '%s' %s: carSpecs '%s' -> %d", model, st.name.c_str(), player ? "Spieler" : "Gegner",
+            Log("Model year: model %p '%s' %s: carSpecs '%s' -> %d", model, st.name.c_str(), player ? "player" : "opponent",
                 name, st.year);
             float tint[3] = {};
             if (player && g_colourByYear && YearTint(st.year, tint))
             {
-                Log("Licht: Spielerauto %d -> Farbton %.2f %.2f %.2f", st.year, tint[0], tint[1], tint[2]);
+                Log("Lights: player car %d -> tint %.2f %.2f %.2f", st.year, tint[0], tint[1], tint[2]);
             }
         }
         g_yearByCar[car] = st.year;
@@ -149,9 +149,9 @@ namespace lfsp
         }
     }
 
-    // Schaden der Scheinwerfer wie in der Leuchten-Logik des Spiels (0x4398C6, doc/LICHT.md §9.3): Ist der Wert
-    // [[car + 0x74C] + 0xF4] + 0x4E4 (links) bzw. + 0x4EC (rechts) größer als [0x5B2408], setzt das Spiel Byte 0 bzw. 1
-    // auf 0. Das Licht des Spiels brennt, solange eines der beiden Bytes an ist; das Fernlicht ebenso (11.5i).
+    // Damage of the headlights as in the lamp logic of the game (0x4398C6, doc/LICHT.md §9.3): if the value
+    // [[car + 0x74C] + 0xF4] + 0x4E4 (left) or + 0x4EC (right) is greater than [0x5B2408], the game sets byte 0 or 1
+    // to 0. The light of the game is on while one of the two bytes is on; so is the high beam (11.5i).
     bool PlayerHeadlightsBroken()
     {
         const auto player = *reinterpret_cast<const std::uint32_t *>(0x65741C);
@@ -166,8 +166,8 @@ namespace lfsp
         return At<float>(state, 0x4E4) > limit && At<float>(state, 0x4EC) > limit;
     }
 
-    // Fernlicht: solange die Taste gehalten wird (nur Rennen, Spielfenster aktiv), weich über g_highFadeMs.
-    // Sind beide Scheinwerfer kaputt, bleibt es aus wie das Licht des Spiels; die Lichthupe öffnet die Klappen trotzdem.
+    // High beam: while the key is held (only in the race, game window active), faded softly over g_highFadeMs.
+    // If both headlights are broken it stays off like the game's light; the flasher still opens the pop-ups.
     float UpdateHighBeam()
     {
         HWND fg = GetForegroundWindow();
@@ -184,18 +184,18 @@ namespace lfsp
         if (broken != g_highBroken)
         {
             g_highBroken = broken;
-            Log("Licht: Scheinwerfer des Spielerautos %s", broken ? "kaputt, kein Fernlicht" : "wieder heil");
+            Log("Lights: headlights of the player car %s", broken ? "broken, no high beam" : "whole again");
         }
         g_highBeam = broken ? 0.0f : down ? std::fmin(1.0f, g_highBeam + step) : std::fmax(0.0f, g_highBeam - step);
         if (down && !g_highLogged)
         {
             g_highLogged = true;
-            Log("Licht: Fernlicht zum ersten Mal eingeschaltet");
+            Log("Lights: high beam switched on for the first time");
         }
         return g_highBeam;
     }
 
-    // ---- Leuchten am Modell (11.5d, doc/LICHT.md §9.6) ----
+    // ---- Lamps on the model (11.5d, doc/LICHT.md §9.6) ----
 
     std::map< const void *, ModelLamps > g_modelLamps;
     int g_lampLogLines = 0;
@@ -220,21 +220,21 @@ namespace lfsp
         if (g_measure && g_lampLogLines < 400)
         {
             ++g_lampLogLines;
-            Log("Leuchten: Modell %p Nr %2u%s bei %6.2f %6.2f %6.2f, Farbe %08X / %08X, Typ %u, Flags %02X", model, number,
-                mirrored ? " (gespiegelt)" : "", slot.pos[0], slot.pos[1], slot.pos[2], slot.colour,
+            Log("Lamps: model %p no %2u%s at %6.2f %6.2f %6.2f, colour %08X / %08X, type %u, flags %02X", model, number,
+                mirrored ? " (mirrored)" : "", slot.pos[0], slot.pos[1], slot.pos[2], slot.colour,
                 *reinterpret_cast<const std::uint32_t *>(lamp + 0x44), lamp[0x4C], lamp[0x48]);
         }
     }
 
-    // 11.5i: Bei eingeschaltetem Licht setzt das Spiel die Bremsleuchten 2/3 und 10/11 auch ohne Bremsen auf 1, nur mit
-    // gedimmter Stärke [0x5B35A8] = 0,6 in [model + 0x2D8] (0x4396FC, doc/LICHT.md §9.3), damit sie als Rücklicht
-    // leuchten. Das mittige 3. Bremslicht (|x| < kThirdBrakeX) hat keine Rücklicht-Aufgabe: LFSP meldet es dann als aus.
-    // Beim Bremsen (und bei 10/11 als Blinker) ist die Stärke 1. Im Menü (Garage) bleibt es wie im Spiel.
+    // 11.5i: with the lights on the game sets the brake lamps 2/3 and 10/11 to 1 even without braking, only with
+    // dimmed strength [0x5B35A8] = 0.6 in [model + 0x2D8] (0x4396FC, doc/LICHT.md §9.3), so that they shine as tail
+    // lights. The centre 3rd brake light (|x| < kThirdBrakeX) has no tail light job: LFSP then reports it as off.
+    // When braking (and for 10/11 as indicators) the strength is 1. In the menu (garage) it stays as in the game.
     constexpr float kThirdBrakeX = 0.25f;
     std::set< const unsigned char * > g_thirdBrakeLogged;
 
-    // Vorderste Lage (kleinstes z) der Leuchten 0/1 je Modell. Seitenmarkierungen hängen ebenfalls an 0/1, liegen aber
-    // weiter hinten an der Flanke: Nur Leuchten bis kHeadlightDepth hinter der vordersten gelten als Scheinwerfer.
+    // Front-most position (smallest z) of the lamps 0/1 per model. Side markers also hang on 0/1 but lie
+    // further back on the flank: only lamps up to kHeadlightDepth behind the front-most count as headlights.
     constexpr float kHeadlightDepth = 0.25f;
     std::map< const void *, float > g_headlightZ;
 
@@ -259,9 +259,9 @@ namespace lfsp
             headlight = z <= ins.first->second + kHeadlightDepth;
         }
         const std::uint32_t on = reinterpret_cast<std::uint32_t (__thiscall *)(void *, unsigned)>(kLampTest)(model, number);
-        // 9.10f: Der Glow dieser Leuchte folgt gleich (0x43DA77 → 0x43CDD0); Scheinwerfer des Spielerautos bei Fernlicht heller
+        // 9.10f: the glow of this lamp follows next (0x43DA77 → 0x43CDD0); headlights of the player car brighter with high beam
         g_lampBoost = 1.0f;
-        // 9.11e: Mindestgröße nur für die Scheinwerfer (vorderste Leuchten 0/1) aller Autos, nicht im Menü
+        // 9.11e: minimum size only for the headlights (front-most lamps 0/1) of all cars, not in the menu
         g_lampHeadGlow = headlight && g_glowMinSize > 0.0f && !InFrontend();
         if (headlight && g_highBeam > 0.0f && g_highGlow > 1.0f && !InFrontend())
         {
@@ -271,8 +271,8 @@ namespace lfsp
                 g_lampBoost = 1.0f + (g_highGlow - 1.0f) * g_highBeam;
             }
         }
-        // Fernlicht ohne Lichtschalter (Lichthupe): Das Spiel setzt die Scheinwerfer-Leuchten 0/1 nur bei Licht an,
-        // LFSP meldet sie am Spielerauto an, solange das Fernlicht brennt und die Seite heil ist (wie 0x4398C6).
+        // High beam without the light switch (flasher): the game only sets the headlight lamps 0/1 with the lights on,
+        // LFSP reports them on at the player car while the high beam is on and that side is whole (like 0x4398C6).
         if ((number == 0 || number == 1) && (on & 0xFF) == 0 && g_highBeam > 0.0f && !InFrontend())
         {
             auto * car = CarAt(*reinterpret_cast<const std::uint32_t *>(0x65741C));
@@ -301,14 +301,14 @@ namespace lfsp
         }
         if (g_thirdBrakeLogged.size() < 32 && g_thirdBrakeLogged.insert(lamp).second)
         {
-            Log("Leuchten: 3. Bremslicht Modell %p Nr %u bei x %.2f, Staerke %.2f -> nur beim Bremsen", model, number,
+            Log("Lamps: 3rd brake light model %p no %u at x %.2f, strength %.2f -> only when braking", model, number,
                 *reinterpret_cast<const float *>(lamp), strength[number]);
         }
         return on & ~0xFFu;
     }
 
-    // Ersetzt CALL R3DCar__GetLamp (thiscall, 1 Argument) an beiden Stellen: ECX = Modell, [ESP + 4] = Lampennummer,
-    // EBP = Leuchte. LampTest prüft die Leuchte über das Original, Rückgabe in AL.
+    // Replaces CALL R3DCar__GetLamp (thiscall, 1 argument) at both places: ECX = model, [ESP + 4] = lamp number,
+    // EBP = lamp. LampTest tests the lamp through the original, the result is in AL.
     __declspec(naked) void LampTestDetour()
     {
         __asm
@@ -337,13 +337,13 @@ namespace lfsp
         }
     }
 
-    // ---- Glow der Leuchten Car_DrawLampGlow (9.10f, doc/LICHT.md §9.7) ----
-    // Helligkeit b = Winkelfaktor × Stärke [ebp + 0x10]: Größe ∝ b, Alpha = (int)(b × 255) & 0xFF (0x43D3BA),
-    // Tiefenversatz = round(−20000 × b × [[0x628130] + 0xC] / Abstand²) (0x43D44C, Sprite +0x10 → State 0x18).
-    // Ab ~92 m rundet der Versatz auf 0 (B23); das behebt nfs5_enhanced selbst ([Detail], Hook LampGlowDepth).
+    // ---- Glow of the lamps Car_DrawLampGlow (9.10f, doc/LICHT.md §9.7) ----
+    // Brightness b = angle factor × strength [ebp + 0x10]: size ∝ b, alpha = (int)(b × 255) & 0xFF (0x43D3BA),
+    // depth offset = round(−20000 × b × [[0x628130] + 0xC] / distance²) (0x43D44C, sprite +0x10 → state 0x18).
+    // From ~92 m the offset rounds to 0 (B23); nfs5_enhanced fixes that itself ([Detail], hook LampGlowDepth).
     const float kLampAlphaMax = 255.0f;
 
-    // 0x43D195: FST [EBP+0x10]; FCOMP [0x5B2604] → Helligkeit × g_lampBoost
+    // 0x43D195: FST [EBP+0x10]; FCOMP [0x5B2604] → brightness × g_lampBoost
     __declspec(naked) void LampGlowBoostDetour()
     {
         __asm
@@ -355,7 +355,7 @@ namespace lfsp
         }
     }
 
-    // 0x43D3BA: FLD [EBP+0x10]; FMUL [0x5B3710] → Alpha höchstens 255 (sonst läuft das Byte bei b > 1 über)
+    // 0x43D3BA: FLD [EBP+0x10]; FMUL [0x5B3710] → alpha at most 255 (else the byte overflows at b > 1)
     __declspec(naked) void LampGlowAlphaDetour()
     {
         __asm
@@ -373,13 +373,13 @@ namespace lfsp
         }
     }
 
-    // ---- Mindestgröße des Scheinwerfer-Glows (9.11e, doc/LICHT.md §8.4c) ----
-    // Car_DrawLampGlow skaliert ein Viereck mit den Ecken ±1 (Startwert −1.0 bei 0x43CDDE) mit b × L (0x43D26D, L =
-    // Länge von lamp + 0x10, 0x43CF77–0x43CFB7, in [EBP + 8]); b = [EBP + 0x10]. Ein Abstandsglied gibt es nicht, der Glow
-    // ist weltfest und schrumpft auf dem Bild mit 1/d. [EBP − 0x10/−0xC/−8] ist der Weg Kamera → Leuchte (sein Quadrat
-    // nimmt das Spiel bei 0x43D39F für den Tiefenversatz). Unterschreitet der Durchmesser 2 × b × L × fx / d (Renderer
-    // [0x69E0D4] + 0x2C = fx, + 0x3C = cy, auf 1440 Zeilen umgerechnet) die Mindestgröße, wird nur die Größe angehoben;
-    // Helligkeit, Alpha und Tiefenversatz bleiben beim Wert des Spiels.
+    // ---- Minimum size of the headlight glow (9.11e, doc/LICHT.md §8.4c) ----
+    // Car_DrawLampGlow scales a quad with the corners ±1 (start value −1.0 at 0x43CDDE) by b × L (0x43D26D, L =
+    // length of lamp + 0x10, 0x43CF77–0x43CFB7, in [EBP + 8]); b = [EBP + 0x10]. There is no distance term, the glow
+    // is fixed in the world and shrinks on the screen with 1/d. [EBP − 0x10/−0xC/−8] is the way camera → lamp (the game
+    // uses its square at 0x43D39F for the depth offset). If the diameter 2 × b × L × fx / d (renderer
+    // [0x69E0D4] + 0x2C = fx, + 0x3C = cy, scaled to 1440 lines) is below the minimum size, only the size is raised;
+    // brightness, alpha and depth offset keep the game's value.
     float __cdecl GlowSizeFactor(const unsigned char * ebp)
     {
         if (!g_lampHeadGlow || g_glowMinSize <= 0.0f)
@@ -412,7 +412,7 @@ namespace lfsp
             if (g_glowMinLogged < 3)
             {
                 ++g_glowMinLogged;
-                Log("Licht: Scheinwerfer-Glow bei %.0f m: b %.2f, Groesse %.2f m, %.2f px (1440) -> x %.2f (fx %.0f, cy %.0f)", d, b,
+                Log("Lights: headlight glow at %.0f m: b %.2f, size %.2f m, %.2f px (1440) -> x %.2f (fx %.0f, cy %.0f)", d, b,
                     size, pixels, factor, fx, cy);
             }
             return factor;
@@ -423,7 +423,7 @@ namespace lfsp
         }
     }
 
-    // 0x43D26D: FLD [EBP+0x10]; FMUL [EBP+8] → b × L × Größenfaktor (Breite des Vierecks)
+    // 0x43D26D: FLD [EBP+0x10]; FMUL [EBP+8] → b × L × size factor (width of the quad)
     __declspec(naked) void LampGlowSizeDetour()
     {
         __asm
@@ -441,7 +441,7 @@ namespace lfsp
         }
     }
 
-    // 0x43D284: FADD [EBP+8]; FMUL [EBP+0x10] → Höhe des Vierecks, derselbe Größenfaktor
+    // 0x43D284: FADD [EBP+8]; FMUL [EBP+0x10] → height of the quad, the same size factor
     __declspec(naked) void LampGlowSizeHeightDetour()
     {
         __asm
@@ -453,17 +453,17 @@ namespace lfsp
         }
     }
 
-    // ---- HUD-Instrumente nach Lichtschalter (11.3, doc/LICHT.md §10) ----
-    constexpr std::uintptr_t kHudImage        = 0x422DF0; // Bild-Objekt anlegen und Grafik laden (thiscall, 10 Args)
+    // ---- HUD gauges by the light switch (11.3, doc/LICHT.md §10) ----
+    constexpr std::uintptr_t kHudImage        = 0x422DF0; // make an image object and load the graphic (thiscall, 10 args)
     constexpr std::size_t kGaugeSlots[3]      = { 0xC4, 0xCC, 0xD0 };
-    // Bildnummer: kHudImage vergibt image + 0x100 = [0x60C9A0]++; Hud_QueueRectList schreibt die Quads jedes Bildes in
-    // einen Puffer mit fünf Plätzen je Nummer (0x60AB18 …), angelegt für die Bilder des HUD. Zusätzliche Bilder dürfen
-    // keine neuen Nummern verbrauchen (v6k: Absturz 0x53879E, weil spätere HUD-Bilder hinter den Puffer kamen).
+    // Image number: kHudImage gives image + 0x100 = [0x60C9A0]++; Hud_QueueRectList writes the quads of every image into
+    // a buffer with five places per number (0x60AB18 …), made for the images of the HUD. Extra images must not
+    // use new numbers (v6k: crash 0x53879E, because later HUD images came behind the buffer).
     constexpr std::uintptr_t kHudImageIndex   = 0x60C9A0;
     constexpr std::size_t kImageIndex         = 0x100;
-    // Ein Bild darf im Rennen nicht freigegeben werden: sein Destruktor (HGraphicVisual__Destroy) leert den ganzen
-    // Grafik-Cache 0x60C99C aller HUD-Bilder. Die eigenen Bilder entstehen deshalb beim Aufbau und gehen erst mit dem
-    // Instrument. Namenstabellen [Tag, Nacht]: tach, needle, speedK, speedM, needle2
+    // An image must not be freed in the race: its destructor (HGraphicVisual__Destroy) clears the whole
+    // graphics cache 0x60C99C of all HUD images. So the own images are made at the build and only go with the
+    // gauge. Name tables [day, night]: tach, needle, speedK, speedM, needle2
     constexpr std::uintptr_t kGaugeNames[5]   = { 0x5CCFCC, 0x5CCFD4, 0x5CCEFC, 0x5CCF04, 0x5CCF0C };
 
     using GaugeCreateFn = void * (__thiscall *)(void * gauge, std::uint32_t, std::uint32_t, std::uint32_t, std::uint32_t, std::uint32_t, std::uint32_t, std::uint32_t, std::uint32_t, std::uint32_t, std::uint32_t, std::uint32_t, std::uint32_t, std::uint32_t, std::uint32_t, std::uint32_t, std::uint32_t, std::uint32_t, std::uint32_t, std::uint32_t, std::uint32_t, std::uint32_t, std::uint32_t, std::uint32_t, std::uint32_t);
@@ -475,16 +475,16 @@ namespace lfsp
     struct GaugeVariants
     {
         unsigned char * gauge = nullptr;
-        int created = 0;                 // Fassung, die das Spiel angelegt hat (0 Tag, 1 Nacht)
+        int created = 0;                 // version that the game made (0 day, 1 night)
         int shown = 0;
         void * images[2][3] = {};
-        bool complete = true; // false: andere Fassung unvollständig, nicht umschalten (Bilder bleiben bis zum Abbau)
+        bool complete = true; // false: other version not complete, do not switch (images stay until the teardown)
     };
     std::vector< GaugeVariants > g_gauges;
     DeleteFn g_origGaugeDtorDelete = nullptr;
     GaugeDtorFn g_origGaugeDtor = nullptr;
 
-    // Anderer Name zum Tabellenzeiger name: 0 Tag / 1 Nacht als variant, nullptr wenn unbekannt.
+    // Other name for the table pointer name: 0 day / 1 night as variant, nullptr if unknown.
     const char * OtherGaugeName(std::uint32_t name, int & variant)
     {
         for (std::uintptr_t table : kGaugeNames)
@@ -516,7 +516,7 @@ namespace lfsp
     void * __fastcall HookGaugeCreate(void * gauge, void *, std::uint32_t a1, std::uint32_t a2, std::uint32_t a3, std::uint32_t a4, std::uint32_t a5, std::uint32_t a6, std::uint32_t a7, std::uint32_t a8, std::uint32_t a9, std::uint32_t a10, std::uint32_t a11, std::uint32_t a12, std::uint32_t a13, std::uint32_t a14, std::uint32_t a15, std::uint32_t a16, std::uint32_t a17, std::uint32_t a18, std::uint32_t a19, std::uint32_t a20, std::uint32_t a21, std::uint32_t a22, std::uint32_t a23, std::uint32_t a24)
     {
         void * result = reinterpret_cast<GaugeCreateFn>(kGaugeCreate)(gauge, a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11, a12, a13, a14, a15, a16, a17, a18, a19, a20, a21, a22, a23, a24);
-        // Argumente wie kGaugeCreate: a3 Zifferblatt (Feld 0x31), a5 Zeiger (0x34), a7 Zeiger (0x33)
+        // arguments like kGaugeCreate: a3 dial (field 0x31), a5 needle (0x34), a7 needle (0x33)
         int vDial = -1;
         int vNeedle = -1;
         int vNeedle2 = -1;
@@ -525,12 +525,12 @@ namespace lfsp
         const char * needle2 = OtherGaugeName(a7, vNeedle2);
         if (!g_gaugesFollowLights)
         {
-            Log("Instrumente: Instrument %p wie im Spiel (InstrumentsFollowLights 0)", gauge);
+            Log("Gauges: gauge %p as in the game (InstrumentsFollowLights 0)", gauge);
             return result;
         }
         if (!dial || !needle || !needle2 || vDial != vNeedle || vDial != vNeedle2)
         {
-            Log("Instrumente: Instrument %p ohne Tag-/Nacht-Paar (%s), nicht umschaltbar", gauge,
+            Log("Gauges: gauge %p without a day/night pair (%s), cannot be switched", gauge,
                 a3 ? reinterpret_cast<const char *>(a3) : "-");
             return result;
         }
@@ -548,7 +548,7 @@ namespace lfsp
         g.images[other][0] = NewHudImage(dial, a4, a9, a10, a22, a23, 1);
         g.images[other][1] = NewHudImage(needle2, a8, a9, a10, a15, a16, 0);
         g.images[other][2] = NewHudImage(needle, a6, a9, a10, 0x14, 0x14, 0);
-        // Gleiche Nummer wie das Bild, das ersetzt wird (es zeichnet immer nur eines davon), Zähler wie im Original.
+        // Same number as the image being replaced (only one of them is ever drawn), counter as in the original.
         nextIndex = savedIndex;
         for (int k = 0; k < 3; ++k)
         {
@@ -559,21 +559,21 @@ namespace lfsp
         }
         if (!g.images[other][0] || !g.images[other][1] || !g.images[other][2])
         {
-            // Nicht gleich freigeben: der Destruktor eines Bildes leert den Grafik-Cache aller HUD-Bilder (siehe oben),
-            // und das Rennen wird gerade aufgebaut. Die angelegten Bilder gehen erst mit dem Instrument (ReleaseGauge).
+            // Do not free at once: the destructor of an image clears the graphics cache of all HUD images (see above),
+            // and the race is being built right now. The images made only go with the gauge (ReleaseGauge).
             g.complete = false;
             g_gauges.push_back(g);
-            Log("Instrumente: Instrument %p: andere Fassung nicht vollstaendig angelegt, nicht umschaltbar", gauge);
+            Log("Gauges: gauge %p: other version not made completely, cannot be switched", gauge);
             return result;
         }
         g_gauges.push_back(g);
-        Log("Instrumente: Instrument %p '%s' (%s): auch '%s' geladen, Bildnummern %d/%d/%d, naechste %d", gauge,
-            reinterpret_cast<const char *>(a3), vDial ? "Nacht" : "Tag", dial, At<int>(g.images[other][0], kImageIndex),
+        Log("Gauges: gauge %p '%s' (%s): also loaded '%s', image numbers %d/%d/%d, next %d", gauge,
+            reinterpret_cast<const char *>(a3), vDial ? "night" : "day", dial, At<int>(g.images[other][0], kImageIndex),
             At<int>(g.images[other][1], kImageIndex), At<int>(g.images[other][2], kImageIndex), savedIndex);
         return result;
     }
 
-    // Vor dem Abbau: Bilder des Spiels zurück, eigene freigeben, Eintrag entfernen.
+    // Before the teardown: give the game's images back, free the own ones, remove the entry.
     void ReleaseGauge(void * gauge)
     {
         for (auto it = g_gauges.begin(); it != g_gauges.end(); ++it)
@@ -594,7 +594,7 @@ namespace lfsp
                 }
             }
             g_gauges.erase(it);
-            Log("Instrumente: Instrument %p abgebaut, eigene Bilder freigegeben", gauge);
+            Log("Gauges: gauge %p torn down, own images freed", gauge);
             return;
         }
     }
@@ -611,7 +611,7 @@ namespace lfsp
         g_origGaugeDtor(gauge);
     }
 
-    // Je Modell-Update des Spielerautos: Fassung nach dem Lichtschalter (Bit 0 von car + 0xD87).
+    // At every model update of the player car: version by the light switch (bit 0 of car + 0xD87).
     void UpdateGauges(void * model, ModelState & st)
     {
         auto * car = At<unsigned char *>(model, kModelCar);
@@ -623,7 +623,7 @@ namespace lfsp
         const int lights = (car[kCarLampBits] & 1) != 0 ? 1 : 0;
         for (auto & g : g_gauges)
         {
-            // InstrumentsFollowLights per ReloadKey ausgeschaltet: wieder die Fassung, die das Spiel angelegt hat
+            // InstrumentsFollowLights switched off by ReloadKey: back to the version that the game made
             const int want = g_gaugesFollowLights && g.complete ? lights : g.created;
             if (g.shown == want)
             {
@@ -634,9 +634,9 @@ namespace lfsp
                 At<void *>(g.gauge, kGaugeSlots[k]) = g.images[want][k];
             }
             g.shown = want;
-            Log("Instrumente: Instrument %p auf %s-Fassung (%s)", g.gauge, want ? "Nacht" : "Tag",
-                !g_gaugesFollowLights ? "InstrumentsFollowLights 0, wie im Spiel" : lights ? "Lichtschalter an"
-                                                                                           : "Lichtschalter aus");
+            Log("Gauges: gauge %p to the %s version (%s)", g.gauge, want ? "night" : "day",
+                !g_gaugesFollowLights ? "InstrumentsFollowLights 0, as in the game" : lights ? "light switch on"
+                                                                                           : "light switch off");
         }
     }
 }

@@ -5,18 +5,18 @@
 
 namespace lfsp
 {
-    // B15: EAGL__Camera__SphereVisible (thiscall: Kamera, Kugelmitte, Radius) verwirft Objekte, deren Kugel ganz
-    // außerhalb des Sichtfelds liegt. Knapp neben dem Bild stehende Objekte spiegeln sich aber ins Bild
-    // (Wasserspiegelung, dx11z).
+    // B15: EAGL__Camera__SphereVisible (thiscall: camera, sphere centre, radius) drops objects whose sphere lies fully
+    // outside the field of view. But objects just next to the picture are mirrored into the picture
+    // (water reflection, dx11z).
     void * g_sphereOrig = nullptr;
     unsigned __fastcall SphereHook(void * self, void *, const float * centre, float radius)
     {
         using Fn = unsigned(__fastcall *)(void *, void *, const float *, float);
         return reinterpret_cast<Fn>(g_sphereOrig)(self, nullptr, centre, radius * g_cullRadiusScale);
     }
-    // B15: EAGL_ResetClip (thiscall) legt das Clip-Rechteck der Polygone fest (+0x2C/+0x30 min, +0x38/+0x3C max in
-    // Bildpunkten) = Bildrand. Gespiegelt endet alles an dieser Kante; erweitert um [World] ClipMargin (Anteil der
-    // Bildgröße je Seite) kommen die Teile neben dem Bild bei dx11z an, das sie selbst am Bildrand abschneidet.
+    // B15: EAGL_ResetClip (thiscall) sets the clip rectangle of the polygons (+0x2C/+0x30 min, +0x38/+0x3C max in
+    // pixels) = screen edge. Mirrored, everything ends at this edge; widened by [World] ClipMargin (share of the
+    // picture size per side) the parts next to the picture reach dx11z, which cuts them at the screen edge itself.
     float g_clipMargin = 0.5f;
     void * g_clipRectOrig = nullptr;
     void __fastcall ClipRectHook(unsigned char * self, void *)
@@ -33,12 +33,12 @@ namespace lfsp
         }
     }
 
-    // B19: Entfernung² des Abschnitts vor dem Vergleich mit den Reichweiten skalieren (ersetzt 0x450E48..0x450E50:
-    // FILD qword [EBP-0x10]; LEA EAX,[ESI+ESI*2]; FSTP float [EBP-0xC]). [EBP-0xC] dient nur diesem Vergleich,
-    // die Sortier-Entfernung der Warteschlange (param_2) bleibt unverändert.
-    // B21: Strecken-Objekte ohne 0x20000/0x10000/0x100000 kommen hier an (0x450F81). Das Spiel zeichnet sie nur
-    // mit 0x40000 und gesetztem Detail-Schalter 0x6197E6, alle anderen verwirft es stillschweigend.
-    // Rückgabe 1 = zeichnen (weiter bei 0x450F91, deckende Warteschlange), 0 = verwerfen (0x450FA0).
+    // B19: scale the distance² of the section before comparing with the ranges (replaces 0x450E48..0x450E50:
+    // FILD qword [EBP-0x10]; LEA EAX,[ESI+ESI*2]; FSTP float [EBP-0xC]). [EBP-0xC] only serves this comparison,
+    // the sort distance of the queue (param_2) stays unchanged.
+    // B21: track objects without 0x20000/0x10000/0x100000 arrive here (0x450F81). The game only draws them
+    // with 0x40000 and the detail switch 0x6197E6 set, all others it drops silently.
+    // Returns 1 = draw (on at 0x450F91, opaque queue), 0 = drop (0x450FA0).
     std::set< std::uint32_t > g_skipFlagsSeen;
     std::set< const void * > g_skipDumped;
     DWORD g_skipKeyTick = 0;
@@ -46,10 +46,10 @@ namespace lfsp
     bool g_skipKeyDown = false;
     unsigned g_skipDumpCount = 0;
 
-    // B21: Auswahl der Detailstufe je Abschnitt (ersetzt 0x450E86..0x450E8C: LEA EAX,[ESI+ESI*2];
-    // LEA EDX,[EDI+EAX*4+0x64]). header = Kopf des Abschnitts (EDI), chosen = Stufe des Spiels (ESI),
-    // dist2 = Entfernung² (param_2). Rückgabe: zu zeichnende Stufe. Auf Taste werden die Stufen-Tabellen
-    // der Abschnitte nahe der Kamera protokolliert.
+    // B21: choice of the detail level per section (replaces 0x450E86..0x450E8C: LEA EAX,[ESI+ESI*2];
+    // LEA EDX,[EDI+EAX*4+0x64]). header = head of the section (EDI), chosen = level of the game (ESI),
+    // dist2 = distance² (param_2). Returns the level to draw. On a key the level tables
+    // of the sections near the camera are logged.
     std::set< const void * > g_levelDumped;
     DWORD g_levelKeyTick = 0;
     DWORD g_levelDumpUntil = 0;
@@ -82,7 +82,7 @@ namespace lfsp
                 const auto * cam = reinterpret_cast<const float *>(
                     *reinterpret_cast<const std::uintptr_t *>(*reinterpret_cast<const std::uintptr_t *>(0x628130) + 0x10) +
                     0x34);
-                Log("B21: Messung (Taste), Kamera %.1f %.1f %.1f, TrackDetail %d", cam[0], cam[1], cam[2], g_trackDetail);
+                Log("B21: measure (key), camera %.1f %.1f %.1f, TrackDetail %d", cam[0], cam[1], cam[2], g_trackDetail);
             }
             g_levelKeyDown = down;
         }
@@ -91,12 +91,12 @@ namespace lfsp
             g_levelDumped.insert(header).second)
         {
             ++g_levelDumpCount;
-            Log("B21:   Abschnitt %p Flags 0x%08X, Abstand %.1f, %u Stufen, Spiel %u, gezeichnet %u", static_cast<const void *>(header),
+            Log("B21:   section %p flags 0x%08X, distance %.1f, %u levels, game %u, drawn %u", static_cast<const void *>(header),
                 *reinterpret_cast<const std::uint32_t *>(header), dist, count, chosen, use);
             for (unsigned i = 0; i < count && i < 8; ++i)
             {
                 const std::uint8_t * e = header + 0x64 + i * 12;
-                Log("B21:     Stufe %u: Objekte %u, Meshes %u, Ids %u..%u, Reichweite %u", i, e[0], e[1],
+                Log("B21:     level %u: objects %u, meshes %u, ids %u..%u, range %u", i, e[0], e[1],
                     *reinterpret_cast<const std::uint16_t *>(e + 4), *reinterpret_cast<const std::uint16_t *>(e + 6),
                     *reinterpret_cast<const std::uint16_t *>(e + 10));
             }
@@ -132,11 +132,11 @@ namespace lfsp
         }
         if (g_skipFlagsSeen.insert(flags).second)
         {
-            Log("B21: verworfenes Strecken-Objekt, neue Flags 0x%08X (Detail-Schalter %d), erstes %p bei %.1f %.1f %.1f",
+            Log("B21: dropped track object, new flags 0x%08X (detail switch %d), first %p at %.1f %.1f %.1f",
                 flags, detail ? 1 : 0, static_cast<const void *>(item), item[2], item[3], item[4]);
         }
 
-        // Taste: ein kurzes Fenster lang alle verworfenen Objekte nahe der Kamera protokollieren.
+        // Key: log all dropped objects near the camera for a short time window.
         const DWORD now = GetTickCount();
         if (now - g_skipKeyTick >= 15)
         {
@@ -150,7 +150,7 @@ namespace lfsp
                 const auto * cam = reinterpret_cast<const float *>(
                     *reinterpret_cast<const std::uintptr_t *>(*reinterpret_cast<const std::uintptr_t *>(0x628130) + 0x10) +
                     0x34);
-                Log("B21: Messung (Taste), Kamera %.1f %.1f %.1f", cam[0], cam[1], cam[2]);
+                Log("B21: measure (key), camera %.1f %.1f %.1f", cam[0], cam[1], cam[2]);
             }
             g_skipKeyDown = down;
         }
@@ -165,14 +165,14 @@ namespace lfsp
             if (dist < 200.0f)
             {
                 ++g_skipDumpCount;
-                Log("B21:   verworfen %p Flags 0x%08X +4 0x%08X bei %.1f %.1f %.1f, Abstand %.1f", static_cast<const void *>(item),
+                Log("B21:   dropped %p flags 0x%08X +4 0x%08X at %.1f %.1f %.1f, distance %.1f", static_cast<const void *>(item),
                     flags, reinterpret_cast<const std::uint32_t *>(item)[1], item[2], item[3], item[4], dist);
             }
         }
         return g_trackDiag == 2 ? 1 : 0;
     }
 
-    // Ersetzt 0x450F81..0x450F90 (TEST EAX,0x40000; JZ; MOV AL,[0x6197E6]; TEST AL,AL; JZ). EAX = Flags, ESI = Objekt.
+    // Replaces 0x450F81..0x450F90 (TEST EAX,0x40000; JZ; MOV AL,[0x6197E6]; TEST AL,AL; JZ). EAX = flags, ESI = object.
     __declspec(naked) void TrackFlagDetour()
     {
         __asm
@@ -194,15 +194,15 @@ namespace lfsp
         }
     }
 
-    // 3C.4 F2 (doc/BUGS.md §2.1, M2): Faktor auf die Entfernung² für den Reichweiten-Vergleich in QueueChunk.
-    // D ist die Sichtweite der Ansicht, die gerade gezeichnet wird: R_ViewBegin legt sie in [Kontext + 0x10] ab,
-    // R_DrawMainView setzt dort +0x124 = [0x6197CC], R_DrawMirrorView +0x124 = max([0x6197CC] / 3, 50).
-    // [0x6197CC] selbst bleibt im Spiegel gleich, deshalb gilt der Wert der Ansicht. ctx = [0x628130] (QueueChunk [EBP-4]).
-    constexpr float kStockViewMax = 600.0f; // höchste Sichtweite im Original (.key-Werte 149..600 m, ohne Datei 600)
-    float g_trackScaleD = -1.0f;            // D der letzten Berechnung (Zwischenspeicher)
-    float g_trackScaleOut = 1.0f;           // 1/f² dazu
+    // 3C.4 F2 (doc/BUGS.md §2.1, M2): factor on the distance² for the range comparison in QueueChunk.
+    // D is the view distance of the view being drawn now: R_ViewBegin stores it in [context + 0x10],
+    // R_DrawMainView sets +0x124 = [0x6197CC] there, R_DrawMirrorView +0x124 = max([0x6197CC] / 3, 50).
+    // [0x6197CC] itself stays the same in the mirror, so the value of the view counts. ctx = [0x628130] (QueueChunk [EBP-4]).
+    constexpr float kStockViewMax = 600.0f; // highest view distance in the original (.key values 149..600 m, without a file 600)
+    float g_trackScaleD = -1.0f;            // D of the last calculation (cache)
+    float g_trackScaleOut = 1.0f;           // 1/f² for it
     DWORD g_trackScaleLogTick = 0;
-    float g_trackLogD[2] = {};              // je Ansicht (0 Haupt, 1 Spiegel, Kontext +0x64): letztes D und f fürs Log
+    float g_trackLogD[2] = {};              // per view (0 main, 1 mirror, context +0x64): last D and f for the log
     float g_trackLogF[2] = {};
 
     float __cdecl TrackDistScaleNow(const std::uint8_t * ctx)
@@ -237,17 +237,17 @@ namespace lfsp
             if (now - g_trackScaleLogTick >= 10000)
             {
                 g_trackScaleLogTick = now;
-                Log("3C.4 F2: TrackDetail %d, TrackRange %.2f; Haupt D %.0f m, f %.2f; Spiegel D %.0f m, f %.2f", g_trackDetail,
+                Log("3C.4 F2: TrackDetail %d, TrackRange %.2f; main D %.0f m, f %.2f; mirror D %.0f m, f %.2f", g_trackDetail,
                     g_trackRange, g_trackLogD[0], g_trackLogF[0], g_trackLogD[1], g_trackLogF[1]);
             }
         }
         return g_trackScaleOut;
     }
 
-    // TrackDetail = 1: ersetzt 0x450E48..0x450E50 (FILD qword [EBP-0x10]; LEA EAX,[ESI+ESI*2]; FSTP float [EBP-0xC]).
-    // EAX, ECX, EDX werden danach neu gesetzt (0x450E4B/0x450E51/0x450E55), der FPU-Stapel ist hier leer; der
-    // cdecl-Aufruf darf sie also verbrauchen. Weil die Stufe ohnehin auf 0 steht, wirkt f nur auf die Grenze hinter
-    // der letzten Stufe.
+    // TrackDetail = 1: replaces 0x450E48..0x450E50 (FILD qword [EBP-0x10]; LEA EAX,[ESI+ESI*2]; FSTP float [EBP-0xC]).
+    // EAX, ECX, EDX are set again after it (0x450E4B/0x450E51/0x450E55), the FPU stack is empty here; so the
+    // cdecl call may use them up. Because the level is at 0 anyway, f only works on the limit behind
+    // the last level.
     __declspec(naked) void TrackDistDetour()
     {
         __asm
@@ -264,10 +264,10 @@ namespace lfsp
         }
     }
 
-    // TrackDetail = 0: Die Stufenwahl bleibt wie im Spiel, nur die Grenze hinter der letzten Stufe zieht mit D mit.
-    // (Der Detour oben würde alle Stufenwechsel um f nach außen schieben, bei DDS 5 die feinste Stufe fünfmal so weit.)
-    // Ersetzt 0x450E7D..0x450E81 (POP EDI; POP ESI; POP EBX; MOV ESP,EBP), erreicht nur nach der Schleife, wenn keine
-    // Stufe die Entfernung abdeckt (ESI = Stufenzahl >= 1). Rückgabe 1 = letzte Stufe zeichnen.
+    // TrackDetail = 0: the level choice stays as in the game, only the limit behind the last level moves with D.
+    // (The detour above would push all level changes out by f, with DDS 5 the finest level five times as far.)
+    // Replaces 0x450E7D..0x450E81 (POP EDI; POP ESI; POP EBX; MOV ESP,EBP), only reached after the loop if no
+    // level covers the distance (ESI = level count >= 1). Returns 1 = draw the last level.
     int __cdecl TrackCutoffKeep(const std::uint8_t * header, float dist2, const std::uint8_t * ctx)
     {
         const unsigned count = *reinterpret_cast<const std::uint32_t *>(header + 0x0C);
@@ -304,13 +304,13 @@ namespace lfsp
         }
     }
 
-    // ---- B15: Welche Liste der Render-Warteschlange zeichnet gerade? (doc/BUGS.md §12) ----
-    // R_RenderQueueFlush leert vier Listen nacheinander: 1 = Strecken-Objekte mit Flag 0x20000 (darunter die fertigen
-    // Wasserspiegelungen), 2 = Flag 0x100000 (Zustand 0x24 = 0xA0), 3 = 0x10000/0x40000 (deckende Szenerie), 4 = weitere.
-    // 0 = außerhalb der Warteschlange (Autos, Himmel, HUD). dx11z fragt das je Draw über LfspQueueList ab.
+    // ---- B15: which list of the render queue is being drawn now? (doc/BUGS.md §12) ----
+    // R_RenderQueueFlush empties four lists one after the other: 1 = track objects with flag 0x20000 (among them the finished
+    // water reflections), 2 = flag 0x100000 (state 0x24 = 0xA0), 3 = 0x10000/0x40000 (opaque scenery), 4 = others.
+    // 0 = outside the queue (cars, sky, HUD). dx11z asks for it at every draw through LfspQueueList.
     volatile int g_queueList = 0;
 
-    // Ersetzt CALL dword ptr [0x6BD97C] (6 Byte) vor Liste 1/2/3: Liste merken, Aufruf mit der alten Rücksprungadresse.
+    // Replaces CALL dword ptr [0x6BD97C] (6 bytes) before list 1/2/3: remember the list, call with the old return address.
     __declspec(naked) void QueueList1Detour()
     {
         __asm
@@ -341,7 +341,7 @@ namespace lfsp
         }
     }
 
-    // Ersetzt 0x466744..0x466748 (MOV ECX,[ESI+0x10]; MOV EDX,[ECX]) vor Liste 4.
+    // Replaces 0x466744..0x466748 (MOV ECX,[ESI+0x10]; MOV EDX,[ECX]) before list 4.
     __declspec(naked) void QueueList4Detour()
     {
         __asm
@@ -354,7 +354,7 @@ namespace lfsp
         }
     }
 
-    // Ersetzt JMP 0x466660 in R_FlushQueue: Warteschlange leeren lassen, danach Markierung zurücksetzen.
+    // Replaces JMP 0x466660 in R_FlushQueue: let it empty the queue, then reset the mark.
     __declspec(naked) void QueueDrainDetour()
     {
         __asm

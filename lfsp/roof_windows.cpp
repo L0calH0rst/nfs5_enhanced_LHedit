@@ -5,8 +5,8 @@
 
 namespace lfsp
 {
-    // ---- Fenster ----
-    // Varianten der Seitenscheiben aus [Windows] für dieses Auto und diesen Style; nullptr, wenn keine
+    // ---- Windows ----
+    // Variants of the side windows from [Windows] for this car and this style; nullptr if there are none
     const WindowValues * OpenValues(void * model, const ModelState & st, bool log = true)
     {
         auto * car = At<unsigned char *>(model, kModelCar);
@@ -17,7 +17,7 @@ namespace lfsp
         {
             if (log)
             {
-                Log("Fenster: Modell %p '%s' [style%d]: kein Eintrag [Windows] %s", model, st.name.c_str(), style,
+                Log("Windows: model %p '%s' [style%d]: no entry [Windows] %s", model, st.name.c_str(), style,
                     key.c_str());
             }
             return nullptr;
@@ -25,7 +25,7 @@ namespace lfsp
         return &it->second;
     }
 
-    // Scheiben-Varianten umschalten (zu <-> offen) und Geometrie neu aufbauen
+    // Switch the window variants (closed <-> open) and build the geometry again
     void SwitchWindowVariants(void * model, ModelState & st)
     {
         const WindowValues * open = OpenValues(model, st);
@@ -56,13 +56,13 @@ namespace lfsp
             table[kPartWindowInner] = st.closed.inner;
             st.windowsOpen = false;
         }
-        Log("Fenster: Modell %p '%s' [style%d] Flags 0x%X: %s (35=%d, 47=%d)",
+        Log("Windows: model %p '%s' [style%d] flags 0x%X: %s (35=%d, 47=%d)",
             model, st.name.c_str(), style, *reinterpret_cast<unsigned *>(car + kCarFlags),
-            st.windowsOpen ? "AUF" : "ZU", table[kPartWindowOuter], table[kPartWindowInner]);
+            st.windowsOpen ? "OPEN" : "CLOSED", table[kPartWindowOuter], table[kPartWindowInner]);
         RebuildGeometry(model, st);
     }
 
-    // ---- Verdeck (Mesh-Animation Slot 1) ----
+    // ---- Roof (mesh animation slot 1) ----
     float SlotValue(void * model, int slot)
     {
         const std::size_t base = kModelAnimSlots + slot * kAnimSlotSize;
@@ -74,12 +74,12 @@ namespace lfsp
         return At<float>(model, kModelAnimSlots + slot * kAnimSlotSize + 0xC);
     }
 
-    // Im Rennen fehlt das animierte Verdeck-Teil in der Geometrie (andere Variante als im Menü).
-    // Varianten mit Mesh-Animation Slot 1 aus dem Katalog einschalten und neu aufbauen.
-    // Wert von geometry <part> in [styleN] der .tpg, -1 wenn nicht genannt.
-    // Je Auto und Style wird [styleN] einmal gelesen (GetPrivateProfileInt öffnet die Datei bei jedem Aufruf, bis v9v
-    // je Abfrage 2 x count Zugriffe beim Rennstart und bei jedem V). ReloadConfig leert den Speicher.
-    std::map< std::string, std::map< int, int > > g_tpgStyles; // "964.1" -> Teil -> Wert (bei mehreren der letzte)
+    // In the race the animated roof part is missing from the geometry (another variant than in the menu).
+    // Switch on the variants with mesh animation slot 1 from the catalogue and build again.
+    // Value of geometry <part> in [styleN] of the .tpg, -1 if not named.
+    // [styleN] is read once per car and style (GetPrivateProfileInt opens the file on every call; until v9v that was
+    // 2 x count accesses per query at the race start and at every V). ReloadConfig clears the store.
+    std::map< std::string, std::map< int, int > > g_tpgStyles; // "964.1" -> part -> value (with several the last one)
 
     int TpgStyleValue(const std::string & name, int style, int part)
     {
@@ -111,12 +111,12 @@ namespace lfsp
         return value == found->second.end() ? -1 : value->second;
     }
 
-    // Das Menü zeigt das animierte Verdeck (Teil 37) ohne starres Verdeck (Teil 41). Nicht animierte
-    // Geometrie-Teile, die im Menü aus und im Rennen an sind, werden ausgeschaltet. Nur ausschalten:
-    // Teile, die nur das Menü zeigt (Boxster 42), verdecken im Rennen den Heckspoiler (8.3d, v3h).
-    // Ausgenommen: Seitenscheiben (vom Plugin geschaltet) und Textur-Einträge.
-    // Startstellung: Teil 41 steht im Rennen auf der geschlossenen Variante ([styleN]-Wert, sonst 1)
-    // oder auf einer offenen.
+    // The menu shows the animated roof (part 37) without the rigid roof (part 41). Geometry parts that are not
+    // animated and are off in the menu but on in the race are switched off. Only switch off:
+    // parts that only the menu shows (Boxster 42) cover the rear spoiler in the race (8.3d, v3h).
+    // Not included: side windows (switched by the plugin) and texture entries.
+    // Start position: in the race part 41 is on the closed variant ([styleN] value, else 1)
+    // or on an open one.
     void ApplyMenuParts(void * model, ModelState & st, int * table)
     {
         auto * car = At<unsigned char *>(model, kModelCar);
@@ -124,7 +124,7 @@ namespace lfsp
         const auto fe = g_feTables.find(st.name + "." + std::to_string(style));
         if (fe == g_feTables.end())
         {
-            Log("Verdeck: Modell %p '%s' [style%d]: keine Menue-Tabelle", model, st.name.c_str(), style);
+            Log("Roof: model %p '%s' [style%d]: no menu table", model, st.name.c_str(), style);
             return;
         }
         std::set< int > animated;
@@ -137,8 +137,8 @@ namespace lfsp
         const int closedVariant = closed41 > 0 ? closed41 : 1;
         const int race41 = table[kPartStaticRoof];
         st.roofStartValue = (race41 != 0 && race41 != closedVariant) ? 1.0f : 0.0f;
-        Log("Verdeck: Modell %p '%s': Teil %d im Rennen %d, geschlossen = %d -> Start %s", model, st.name.c_str(),
-            kPartStaticRoof, race41, closedVariant, st.roofStartValue > 0.0f ? "offen" : "geschlossen");
+        Log("Roof: model %p '%s': part %d in the race %d, closed = %d -> start %s", model, st.name.c_str(),
+            kPartStaticRoof, race41, closedVariant, st.roofStartValue > 0.0f ? "open" : "closed");
 
         for (int i = 1; i < kGeometryParts; ++i)
         {
@@ -147,7 +147,7 @@ namespace lfsp
             {
                 continue;
             }
-            Log("Verdeck: Modell %p '%s': Teil %d Variante %d -> %d (wie Menue)", model, st.name.c_str(), i, table[i],
+            Log("Roof: model %p '%s': part %d variant %d -> %d (as in the menu)", model, st.name.c_str(), i, table[i],
                 menu);
             st.roofSaved.emplace_back(i, table[i]);
             table[i] = menu;
@@ -160,13 +160,13 @@ namespace lfsp
         auto * car = At<unsigned char *>(model, kModelCar);
         if (it == g_animParts.end() || !car)
         {
-            Log("Verdeck: Modell %p '%s': keine animierten Teile bekannt (Auto vorher im Menue ansehen)", model,
+            Log("Roof: model %p '%s': no animated parts known (look at the car in the menu first)", model,
                 st.name.c_str());
             return;
         }
         auto * table = reinterpret_cast<int *>(car + kCarPartTable);
-        // Nur Styles mit Verdeck: [styleN] der .tpg nennt das animierte Teil mit genau dieser Variante (Cabrio 37=1).
-        // Coupés desselben Modells (356B CoupeGSCar2) nennen es nicht, Roadster mit einer anderen Variante (8.3e v5c).
+        // Only styles with a roof: [styleN] of the .tpg names the animated part with exactly this variant (cabrio 37=1).
+        // Coupés of the same model (356B CoupeGSCar2) do not name it, roadsters name another variant (8.3e v5c).
         const int style = *reinterpret_cast<int *>(car + kCarStyle) + 1;
         std::set< int > done;
         bool styleHasRoof = false;
@@ -180,7 +180,7 @@ namespace lfsp
         }
         if (!styleHasRoof)
         {
-            Log("Verdeck: Modell %p '%s' [style%d]: Style ohne Verdeck (.tpg nennt kein animiertes Verdeck-Teil)", model,
+            Log("Roof: model %p '%s' [style%d]: style without a roof (.tpg names no animated roof part)", model,
                 st.name.c_str(), style);
             return;
         }
@@ -196,14 +196,14 @@ namespace lfsp
             {
                 continue;
             }
-            Log("Verdeck: Modell %p '%s': Teil %d Variante %d -> %d (animiert)", model, st.name.c_str(), p.part,
+            Log("Roof: model %p '%s': part %d variant %d -> %d (animated)", model, st.name.c_str(), p.part,
                 table[p.part], p.variant);
             st.roofSaved.emplace_back(p.part, table[p.part]);
             table[p.part] = p.variant;
         }
         if (st.roofSaved.empty())
         {
-            Log("Verdeck: Modell %p '%s': kein Teil mit Animation %d umschaltbar", model, st.name.c_str(),
+            Log("Roof: model %p '%s': no part with animation %d can be switched", model, st.name.c_str(),
                 kAnimSlotRoof);
             return;
         }
@@ -214,14 +214,14 @@ namespace lfsp
             const float value = st.roofStartValue > 0.0f ? SlotMax(model, kAnimSlotRoof) - kRoofEndMargin : 0.0f;
             reinterpret_cast<SetAnimSlotFn>(kSetAnimSlot)(model, kAnimSlotRoof, value);
             st.slotValues[kAnimSlotRoof] = value;
-            Log("Verdeck: Modell %p '%s': Startstellung %s (Bild %.2f)", model, st.name.c_str(),
-                value > 0.0f ? "offen" : "geschlossen", value);
+            Log("Roof: model %p '%s': start position %s (frame %.2f)", model, st.name.c_str(),
+                value > 0.0f ? "open" : "closed", value);
         }
     }
 
-    // Im Rennen zeigt das Spiel das starre Verdeck Teil 41 (offen z. B. 356_1 = 2, geschlossen 356a = 6). Beide Varianten
-    // malen einen Teil des Verdecks flach auf den Lack (👤, 2026-10-25); das animierte Menü-Teil hat den Fehler nicht.
-    // Deshalb gleich beim ersten Bild auf das animierte Teil umschalten, wie es sonst erst das erste V tut.
+    // In the race the game shows the rigid roof part 41 (open e.g. 356_1 = 2, closed 356a = 6). Both variants
+    // paint a part of the roof flat onto the paint (👤, 2026-10-25); the animated menu part does not have the fault.
+    // So switch to the animated part at the first frame already, as the first V would do otherwise.
     void ReplaceStartRoof(void * model, ModelState & st)
     {
         st.roofStartChecked = true;
@@ -236,7 +236,7 @@ namespace lfsp
         {
             return;
         }
-        Log("Verdeck: Modell %p '%s': Rennstart (Teil %d = %d) -> animiertes Verdeck", model, st.name.c_str(),
+        Log("Roof: model %p '%s': race start (part %d = %d) -> animated roof", model, st.name.c_str(),
             kPartStaticRoof, race41);
         EnableRoofParts(model, st);
     }
@@ -250,13 +250,13 @@ namespace lfsp
         const float max = SlotMax(model, kAnimSlotRoof);
         if (max <= 0.0f)
         {
-            Log("Verdeck: Modell %p '%s': keine Verdeck-Animation (Slot 1 max = %.2f)", model, st.name.c_str(), max);
+            Log("Roof: model %p '%s': no roof animation (slot 1 max = %.2f)", model, st.name.c_str(), max);
             return;
         }
         const float now = SlotValue(model, kAnimSlotRoof);
-        // Läuft schon eine Animation, kehrt die Taste sie vom aktuellen Bild aus zum anderen Ende um. (Bis v5a ging es
-        // zurück zum Startbild der laufenden Animation; nach mehreren Umkehrungen lag das mitten im Weg und das
-        // Verdeck blieb halb offen stehen.)
+        // If an animation is already running, the key reverses it from the current frame to the other end. (Until v5a it
+        // went back to the start frame of the running animation; after several reversals that was in the middle of the way
+        // and the roof stayed half open.)
         const float target = st.roofAnimating ? (st.roofTo > 0.0f ? 0.0f : max) : (now < max * 0.5f ? max : 0.0f);
         st.roofFrom = now;
         st.roofTo = target;
@@ -267,7 +267,7 @@ namespace lfsp
             st.jiggle = 0;
         }
         PlayCarSound(target > now ? "roofopen" : "roofclose", model);
-        Log("Verdeck: Modell %p '%s': Bild %.2f -> %.2f (max %.2f, %d ms)", model, st.name.c_str(), now, target, max,
+        Log("Roof: model %p '%s': frame %.2f -> %.2f (max %.2f, %d ms)", model, st.name.c_str(), now, target, max,
             g_roofTimeMs);
     }
 
@@ -288,20 +288,20 @@ namespace lfsp
         }
         const float eased = t * t * (3.0f - 2.0f * t);
         float value = st.roofFrom + (st.roofTo - st.roofFrom) * eased;
-        // Genau auf dem letzten Bild zeigt die Engine für ein Bild die geschlossene Fassung (Bild 4 + 1,0,
-        // Folgebild 5; 8.3c v3f). Knapp darunter bleiben.
+        // Exactly on the last frame the engine shows the closed version for one frame (frame 4 + 1.0,
+        // next frame 5; 8.3c v3f). Stay just below it.
         value = std::fmin(value, SlotMax(model, kAnimSlotRoof) - kRoofEndMargin);
         reinterpret_cast<SetAnimSlotFn>(kSetAnimSlot)(model, kAnimSlotRoof, value);
-        st.slotValues[kAnimSlotRoof] = value; // ein Neuaufbau während der Animation stellt diesen Wert her
+        st.slotValues[kAnimSlotRoof] = value; // a rebuild during the animation restores this value
         if (!st.roofAnimating)
         {
-            Log("Verdeck: Modell %p '%s': fertig bei Bild %.2f", model, st.name.c_str(), SlotValue(model, kAnimSlotRoof));
+            Log("Roof: model %p '%s': done at frame %.2f", model, st.name.c_str(), SlotValue(model, kAnimSlotRoof));
         }
     }
 
-    // Menü: Varianten-Tabelle je Auto und [styleN] merken. ApplyMenuParts braucht sie im Rennen, um das starre
-    // Verdeck (Teil 41) und andere nur im Rennen sichtbare Teile abzuschalten. Läuft unabhängig von Measure
-    // (bis v7x nur im Messlog: mit Measure = 0 blieb Teil 41 neben dem animierten Verdeck stehen).
+    // Menu: remember the variant table per car and [styleN]. ApplyMenuParts needs it in the race to switch off the rigid
+    // roof (part 41) and other parts only visible in the race. Runs no matter what Measure is
+    // (until v7x only in the measure log: with Measure = 0 part 41 stayed next to the animated roof).
     void RecordMenuTable(void * model, ModelState & st)
     {
         auto * car = At<unsigned char *>(model, kModelCar);
@@ -316,14 +316,14 @@ namespace lfsp
             st.feTable = &g_feTables[st.name + "." + std::to_string(style)];
         }
         const int * table = reinterpret_cast<int *>(car + kCarPartTable);
-        st.feTable->assign(table, table + 120); // gleiche Größe: ohne neue Speicheranforderung
+        st.feTable->assign(table, table + 120); // same size: no new memory request
     }
 
-    // ---- Messbuild 8.4: Scheiben verschieben ----
-    // Die Zeichenfunktion R3DCarLOD__Draw nimmt die Vertex-Positionen eines Listeneintrags aus Eintrag + 0x40, wenn
-    // dort ein Puffer steht (Strom 'vt', 16 Byte je Vertex), sonst aus der .crp. Nicht animierte Teile haben keinen
-    // Puffer. Ein eigener Puffer je Eintrag gehört zur Render-Schicht dieses Modells; Gegner mit demselben Auto
-    // teilen nur die .crp-Daten und bleiben unverändert.
+    // ---- Window animation (8.4, first a measure build): moving the glass ----
+    // The draw function R3DCarLOD__Draw takes the vertex positions of a list entry from entry + 0x40 if a buffer is
+    // there (stream 'vt', 16 bytes per vertex), else from the .crp. Parts that are not animated have no buffer. An own
+    // buffer per entry belongs to the render layer of this model; opponents with the same car only share the .crp
+    // data and stay unchanged.
     struct Box
     {
         float lo[3] = { 1e30f, 1e30f, 1e30f };
@@ -350,8 +350,8 @@ namespace lfsp
         float Mid(int a) const { return (hi[a] + lo[a]) * 0.5f; }
     };
 
-    // Ursprüngliche Positionen eines Teils in einer Schicht: Unter-Eintrag 'vt' | Schicht-Id (wie
-    // R3DCarLOD__MorphMeshAnims Bild 0)
+    // Original positions of a part in a layer: sub entry 'vt' | layer id (like
+    // R3DCarLOD__MorphMeshAnims frame 0)
     const float * VertexData(unsigned char * atri, unsigned layerId, std::uint32_t & count)
     {
         count = 0;
@@ -418,9 +418,9 @@ namespace lfsp
         return part == kPartWindowOuter || part == kPartWindowInner;
     }
 
-    // Scheiben dieses Modells sammeln. Das Spiel legt für Teile mit Kopf-Byte 10 Bit 8 (Scheiben: 0x1A/0x1B) bei
-    // aktivem Schadensmodell (dword[0x6197C4] > 0) schon eine Kopie der Positionen in Eintrag + 0x40 an (0x43C58B);
-    // sonst legt das Plugin eine an.
+    // Collect the windows of this model. For parts with head byte 10 bit 8 (windows: 0x1A/0x1B) the game already makes
+    // a copy of the positions in entry + 0x40 when the damage model is active (dword[0x6197C4] > 0) (0x43C58B);
+    // else the plugin makes one.
     void CollectWindows(void * model, ModelState & st)
     {
         Box glass;
@@ -443,8 +443,8 @@ namespace lfsp
             se.entry = e;
             se.n = n;
             se.height = b.Size(g_windowAxis);
-            // Neigung der Scheibe: Ausgleichsgerade Querachse über Hochachse. Oben sind Scheiben nach innen geneigt,
-            // eine absinkende Scheibe wandert so leicht nach außen in die Tür.
+            // Tilt of the glass: best fit line of the side axis over the up axis. At the top windows lean inwards,
+            // so a glass going down moves slightly outwards into the door.
             if (g_windowSideAxis != g_windowAxis)
             {
                 double my = 0.0;
@@ -480,9 +480,9 @@ namespace lfsp
                 se.own = true;
             }
             se.orig.assign(se.buf, se.buf + n * 4u);
-            // Brüstungslinie: Ausgleichsgerade durch die untersten Vertices (unteres Viertel der Höhe) über der
-            // Längsachse. Hier tritt die Scheibe aus der Tür; tiefer als diese Linie wird nichts verschoben, die
-            // Scheibe verschwindet also im Türschlitz statt durch das Blech zu stechen.
+            // Belt line: best fit line through the lowest vertices (lower quarter of the height) over the
+            // long axis. Here the glass comes out of the door; nothing is moved lower than this line, so the
+            // glass disappears in the door slot instead of going through the metal.
             const int lengthAxis = 3 - g_windowAxis - g_windowSideAxis;
             const float down = static_cast<float>(g_windowDownSign);
             const float edge = down < 0.0f ? b.lo[g_windowAxis] : b.hi[g_windowAxis];
@@ -518,23 +518,23 @@ namespace lfsp
             st.shifts.push_back(se);
             if (g_measure)
             {
-                Log("  Scheibe: Schicht Id 0x%X Eintrag %d Teil %d/%d, %u Vertices, Hoehe %.3f, Neigung %+.3f, Quer %.3f..%.3f, "
-                    "Bruestung %.3f %+.3f*laengs, Puffer %p (%s)", id, index, part, variant, n, se.height, se.slope,
+                Log("  glass: layer id 0x%X entry %d part %d/%d, %u vertices, height %.3f, tilt %+.3f, side %.3f..%.3f, "
+                    "belt %.3f %+.3f*long, buffer %p (%s)", id, index, part, variant, n, se.height, se.slope,
                     b.lo[g_windowSideAxis], b.hi[g_windowSideAxis], se.beltA, se.beltB, se.buf,
-                    se.own ? "eigener" : "vom Spiel");
+                    se.own ? "own" : "from the game");
             }
         });
-        Log("Scheiben: Modell %p '%s': %u Eintraege, Achse %d, unten %+d, Bereich %.3f..%.3f", model, st.name.c_str(),
+        Log("Glass: model %p '%s': %u entries, axis %d, down %+d, range %.3f..%.3f", model, st.name.c_str(),
             static_cast<unsigned>(st.shifts.size()), g_windowAxis, g_windowDownSign,
             glass.empty ? 0.0f : glass.lo[g_windowAxis], glass.empty ? 0.0f : glass.hi[g_windowAxis]);
     }
 
-    // Weg (in Scheibenhöhen) auf alle gesammelten Scheiben anwenden, ausgehend von den gesicherten Positionen.
-    // Jeder Vertex sinkt höchstens bis zur Brüstungslinie (ist er schon tiefer, bleibt er stehen); die Querbewegung
-    // folgt dem tatsächlichen Weg des Vertex. Bei Weg 0 stehen genau die gesicherten Positionen im Puffer.
-    // Grenze: Verformt das Schadensmodell eine Scheibe, während sie fährt (Puffer vom Spiel, se.own = false), schreibt
-    // der nächste Schritt die beim Sammeln gesicherten Positionen zurück; diese Verformung ist danach weg. Wie das Spiel
-    // in den Puffer schreibt (ganz neu oder nur verschieben), ist nicht gemessen, darum bleibt es so.
+    // Apply the way (in window heights) to all collected windows, starting from the saved positions.
+    // Each vertex sinks at most to the belt line (if it is already lower, it stays); the side movement
+    // follows the real way of the vertex. At way 0 exactly the saved positions are in the buffer.
+    // Limit: if the damage model deforms a window while it moves (buffer from the game, se.own = false), the
+    // next step writes back the positions saved when collecting; this deformation is then gone. How the game
+    // writes into the buffer (all new or only moving) is not measured, so it stays like this.
     void ApplyShift(void * model, ModelState & st, float fraction)
     {
         if (fraction == st.shiftApplied)
@@ -551,7 +551,7 @@ namespace lfsp
                 {
                     continue;
                 }
-                // Weg: Brüstung + WindowSink, damit die Oberkante am Ende die Kappungslinie erreicht
+                // way: belt + WindowSink, so that the top edge reaches the cut line at the end
                 const float delta = down * se.height * fraction * (1.0f + g_windowSink);
                 const float sinkBy = down * se.height * g_windowSink;
                 for (std::uint32_t i = 0; i < se.n; ++i)
@@ -559,8 +559,8 @@ namespace lfsp
                     const float * o = &se.orig[i * 4u];
                     float * out = se.buf + i * 4u;
                     const float y0 = o[g_windowAxis];
-                    // Kappungslinie: Brüstung, um WindowSink abgesenkt. Bis dahin fährt die Scheibe als Ganzes nach
-                    // unten (Textur wandert mit), darunter wird sie gestaucht.
+                    // Cut line: belt, lowered by WindowSink. Down to it the glass moves down as a whole
+                    // (the texture moves with it), below it it is squeezed.
                     float belt = se.beltA + (hasLength ? se.beltB * o[lengthAxis] : 0.0f) + sinkBy;
                     belt = down < 0.0f ? std::fmin(belt, y0) : std::fmax(belt, y0);
                     float y = y0 + delta;
@@ -570,8 +570,8 @@ namespace lfsp
                     {
                         out[g_windowSideAxis] = o[g_windowSideAxis] + se.slope * g_windowTilt * (y - y0);
                     }
-                    // Leicht nach vorn, im Verhältnis zum tatsächlichen Weg des Vertex: die Oberkante erreicht am
-                    // Ende WindowForward Scheibenhöhen, gekappte Vertices wandern nicht weiter.
+                    // Slightly forward, in relation to the real way of the vertex: the top edge reaches
+                    // WindowForward window heights at the end, cut vertices do not move further.
                     if (hasLength && lengthAxis != g_windowSideAxis)
                     {
                         out[lengthAxis] = o[lengthAxis] + static_cast<float>(g_windowForwardSign) * g_windowForward
@@ -616,17 +616,17 @@ namespace lfsp
         ApplyShift(model, st, st.shiftFrom + (st.shiftTo - st.shiftFrom) * eased);
         if (!st.shiftAnimating)
         {
-            Log("Scheiben: Modell %p '%s': fertig bei Weg %.2f", model, st.name.c_str(), st.shiftApplied);
+            Log("Glass: model %p '%s': done at way %.2f", model, st.name.c_str(), st.shiftApplied);
             if (st.shiftTo > 0.0f)
             {
                 if (st.windowShiftOnly)
                 {
-                    // Keine offene Variante: die Scheiben bleiben gestaucht in der Tür.
+                    // No open variant: the windows stay squeezed in the door.
                     st.windowsOpen = true;
                 }
                 else
                 {
-                    // Unten angekommen: auf die Variante "offen" umschalten (der Neuaufbau verwirft die Verschiebung).
+                    // At the bottom: switch to the variant "open" (the rebuild drops the offset).
                     SwitchWindowVariants(model, st);
                 }
             }
@@ -647,13 +647,13 @@ namespace lfsp
         st.shiftTo = target;
         st.shiftStart = AnimNowMs();
         st.shiftAnimating = true;
-        Log("Scheiben: Modell %p '%s': Weg %.2f -> %.2f (%d ms)", model, st.name.c_str(), st.shiftFrom, st.shiftTo,
+        Log("Glass: model %p '%s': way %.2f -> %.2f (%d ms)", model, st.name.c_str(), st.shiftFrom, st.shiftTo,
             g_windowTimeMs);
     }
 
-    // Taste F. Öffnen: Scheiben absenken, unten auf "offen" umschalten. Schließen: auf "zu" umschalten, die Scheiben
-    // sofort ganz nach unten setzen (vor dem ersten Zeichnen) und hochfahren. Während einer Bewegung kehrt die
-    // Taste sie um.
+    // Key F. Opening: lower the windows, at the bottom switch to "open". Closing: switch to "closed", put the
+    // windows right down at once (before the first draw) and move them up. During a movement the key
+    // reverses it.
     void ToggleWindows(void * model, ModelState & st)
     {
         if (st.shiftAnimating)
@@ -662,8 +662,8 @@ namespace lfsp
             StartShift(model, st, st.shiftTo > 0.0f ? 0.0f : g_windowDepth);
             return;
         }
-        // Ohne [Windows]-Eintrag (Coupés, Targas ohne Opener-Werte) gibt es keine offene Variante: die Scheiben
-        // werden nur abgesenkt und bleiben gestaucht in der Tür (8.3e v5d).
+        // Without a [Windows] entry (coupés, targas without opener values) there is no open variant: the windows
+        // are only lowered and stay squeezed in the door (8.3e v5d).
         if (!st.windowsOpen)
         {
             st.windowShiftOnly = OpenValues(model, st, false) == nullptr;
@@ -672,7 +672,7 @@ namespace lfsp
         {
             if (!g_windowAnimate || g_windowDepth <= 0.0f)
             {
-                Log("Fenster: Modell %p '%s': keine offene Variante und WindowAnimate = 0", model, st.name.c_str());
+                Log("Windows: model %p '%s': no open variant and WindowAnimate = 0", model, st.name.c_str());
                 return;
             }
             PlayCarSound("window", model);
@@ -681,7 +681,7 @@ namespace lfsp
                 CollectWindows(model, st);
                 if (st.shifts.empty())
                 {
-                    Log("Fenster: Modell %p '%s': keine Scheiben in der Geometrie", model, st.name.c_str());
+                    Log("Windows: model %p '%s': no windows in the geometry", model, st.name.c_str());
                     return;
                 }
                 if (st.windowsOpen)
@@ -721,14 +721,14 @@ namespace lfsp
         }
     }
 
-    // ---- Verdeck der Gegner (C6, [General] OpponentRoofs) ----
-    // Gegner fahren mit dem starren Verdeck Teil 41 (doc/FENSTER-VERDECK.md): geschlossen ist die Variante aus [styleN]
-    // der .tpg (sonst 1), offen bisher immer 2 (356_1, 356a, Boxster). LFSP setzt Teil 41 beim ersten Bild nach Wetter
-    // und Tageszeit oder zufällig und baut die Geometrie neu auf. Ohne passende Varianten in der .crp bleibt es beim
-    // Spiel. Der Zufall hängt am Startplatz und an einem Wert, der nur nach dem Menü neu gewürfelt wird: Neustart und
-    // Wiederholung zeigen dieselben Verdecke.
+    // ---- Roofs of the opponents (C6, [General] OpponentRoofs) ----
+    // Opponents drive with the rigid roof part 41 (doc/FENSTER-VERDECK.md): closed is the variant from [styleN]
+    // of the .tpg (else 1), open so far always 2 (356_1, 356a, Boxster). LFSP sets part 41 at the first frame by weather
+    // and time of day or by chance and builds the geometry again. Without matching variants in the .crp the game's
+    // choice stays. The chance depends on the start place and on a value that is only rolled again after the menu:
+    // restart and replay show the same roofs.
     constexpr int kOpenRoofVariant = 2;
-    std::map< std::string, int > g_learnedOpenRoof; // "Auto.N" -> offene Variante, wie das Spiel sie gesetzt hat
+    std::map< std::string, int > g_learnedOpenRoof; // "car.N" -> open variant, as the game has set it
 
     void ApplyOpponentRoof(void * model, ModelState & st)
     {
@@ -740,23 +740,23 @@ namespace lfsp
         }
         if (st.layers.empty() || !g_catalog.count(st.name))
         {
-            return; // Geometrie noch nicht aufgebaut
+            return; // geometry not built yet
         }
-        const int hint = lfsp_weather::RoofHint(); // -1 = Wetter noch nicht bekannt
+        const int hint = lfsp_weather::RoofHint(); // -1 = weather not known yet
         if (hint < 0 && ++st.oppRoofWait < 120)
         {
             return;
         }
         st.oppRoofDone = true;
         const unsigned flags = *reinterpret_cast<unsigned *>(car + kCarFlags);
-        if (flags & (kCarFlagPlayer | 0x30)) // Spieler, Verkehr, Polizei
+        if (flags & (kCarFlagPlayer | 0x30)) // player, traffic, police
         {
             return;
         }
         auto * table = reinterpret_cast<int *>(car + kCarPartTable);
         const int race41 = table[kPartStaticRoof];
-        // 0 und -1: kein starres Verdeck (Coupé, Targa). Bis 2026-12-10 nur 0: Coupés mit -1 (356b [style6], 356_1
-        // [style1], 944 [style6]) bekamen das Cabrio-Verdeck, das über der Heckscheibe lag (BUGS.md B42).
+        // 0 and -1: no rigid roof (coupé, targa). Until 2026-12-10 only 0: coupés with -1 (356b [style6], 356_1
+        // [style1], 944 [style6]) got the cabrio roof, which lay over the rear window (BUGS.md B42).
         if (race41 <= 0)
         {
             return;
@@ -783,7 +783,7 @@ namespace lfsp
         }
         if (!hasClosed || !open)
         {
-            Log("Gegner-Verdeck: Modell %p '%s' [style%d]: Teil %d = %d, keine passenden Varianten (zu %d, offen %d), bleibt",
+            Log("Opponent roof: model %p '%s' [style%d]: part %d = %d, no matching variants (closed %d, open %d), stays",
                 model, st.name.c_str(), style, kPartStaticRoof, race41, closed, open);
             return;
         }
@@ -811,9 +811,9 @@ namespace lfsp
             wantOpen = hint <= 0 && roll < g_oppRoofsOpen;
         }
         const int want = wantOpen ? open : closed;
-        Log("Gegner-Verdeck: Modell %p '%s' [style%d] Platz %d: %s (Modus %d, Wetter %s, Wurf %d), Teil %d %d -> %d", model,
-            st.name.c_str(), style, slot, wantOpen ? "offen" : "geschlossen", g_oppRoofs,
-            hint < 0 ? "unbekannt" : (hint ? "nass/Nacht" : "trocken/Tag"), roll, kPartStaticRoof, race41, want);
+        Log("Opponent roof: model %p '%s' [style%d] place %d: %s (mode %d, weather %s, roll %d), part %d %d -> %d", model,
+            st.name.c_str(), style, slot, wantOpen ? "open" : "closed", g_oppRoofs,
+            hint < 0 ? "unknown" : (hint ? "wet/night" : "dry/day"), roll, kPartStaticRoof, race41, want);
         if (want == race41)
         {
             return;

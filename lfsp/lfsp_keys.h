@@ -1,8 +1,8 @@
-// lfsp_keys.h – Tastennamen der lfsp.ini, gemeinsam für lfsp.asi und dx11z (DistanceKey), damit überall dieselben
-// Schreibweisen gelten: ein Buchstabe oder eine Ziffer (F, 7), eines der Zeichen , . - + (Tasten VK_OEM_COMMA,
-// _PERIOD, _MINUS, _PLUS), F1..F24, ein Name (INSERT, DELETE, HOME, END, PAGEUP, PAGEDOWN, PAUSE, SCROLL, TAB, SPACE,
-// ENTER, ESC, BACKSPACE, UP, DOWN, LEFT, RIGHT, NUMPAD0..9, auch deutsch EINFG, ENTF, POS1, ENDE, BILDAUF, BILDAB,
-// ROLLEN, LEERTASTE, EINGABE, RUECKTASTE) oder ein virtueller Tastencode in Hex (0x46). Leer = keine Taste (0).
+// lfsp_keys.h – key names of lfsp.ini, shared by lfsp.asi and dx11z (DistanceKey), so that the same spellings
+// apply everywhere: a letter or a digit (F, 7), one of the characters , . - + (keys VK_OEM_COMMA,
+// _PERIOD, _MINUS, _PLUS), F1..F24, a name (INSERT, DELETE, HOME, END, PAGEUP, PAGEDOWN, PAUSE, SCROLL, TAB, SPACE,
+// ENTER, ESC, BACKSPACE, UP, DOWN, LEFT, RIGHT, NUMPAD0..9, also the German EINFG, ENTF, POS1, ENDE, BILDAUF, BILDAB,
+// ROLLEN, LEERTASTE, EINGABE, RUECKTASTE) or a virtual key code in hex (0x46). Empty = no key (0).
 #pragma once
 
 #include <windows.h>

@@ -1,17 +1,17 @@
-// weather.cpp – LFSP: Wetter im Rennen ([Weather] in lfsp.ini, doc/re/13-VIDEO.md §8, FORMATE.md §4.12).
-// 1. Menüpunkt „Wetter“ (Original/Regen/Schnee) in der Streckenwahl: eigener Accessor Track1.Weather im
-//    Datenbereich FEdaTrack, eigene Text-IDs, Eintrag wird beim Laden in location.lay/QuickRace.lay eingefügt.
-// 2. Regen- und Schneestärke: Sky_InterpLerp18/20 (Wetterspur der Sky/<Strecke>.bin) ersetzt; Wahl aus dem Menü
-//    und Abdeckung (Brücke, Tunnel: Fläche des Kollisionsbaums über der Kamera) gehen ein.
-// 3. Scheibentropfen: nach R_WindshieldDropsTick wandern die Tropfen mit dem Fahrtwind über die Scheibe.
-// 4. Sturm und Gewitter (Menü): Regen voll, Himmel und Welt dunkler und kühler, mehr Nebel, stärkerer Fahrtwind; beim
-//    Gewitter Blitze (Helligkeit in dx11z über LfspWeatherFx) und Donner aus dem Spiel (Snd_QueueThunder).
-// 5. Schnee-Weiß: bei Schnee mischt dx11z die Streckenflächen Richtung Weiß (Werte ebenfalls über LfspWeatherFx).
-// 6. Haftung bei Nässe und Schnee (Grip…, ab Werk aus): das Spiel kennt keine, Faktor nach Sim_UpdateWheelGrip auf die
-//    Haftgrenze aller vier Räder; KI-Soll-Tempo (AI_PlanRaceSpeed) × √Faktor, Verkehr über die stillgelegten
-//    Wetter-Schalter des Spiels (WEATHER ×0,9 in AI_GetMaxCornerSpeed, „aiwther“ in AI_SetCruiseSpeed).
-// 7. Schnee und Nässe auf dem Auto (CarSnow…, CarDrops…): Anteil über die Zeit, an dx11z über LfspWeatherCar.
-// 8. Nässe und Schneedecke der Strecke ([Wet], PLAN.md 16.1): im Spieltakt (64 Hz), an dx11z über LfspWeatherState.
+// weather.cpp – LFSP: weather in the race ([Weather] in lfsp.ini, doc/re/13-VIDEO.md §8, FORMATE.md §4.12).
+// 1. Menu item "weather" (original/rain/snow) in the track choice: own accessor Track1.Weather in the
+//    data area FEdaTrack, own text IDs, the entry is put into location.lay/QuickRace.lay when they load.
+// 2. Rain and snow strength: Sky_InterpLerp18/20 (weather track of Sky/<track>.bin) replaced; the menu choice
+//    and the cover (bridge, tunnel: surface of the collision tree above the camera) go into it.
+// 3. Windscreen drops: after R_WindshieldDropsTick the drops move over the glass with the airflow.
+// 4. Storm and thunderstorm (menu): full rain, sky and world darker and cooler, more fog, stronger airflow; in a
+//    thunderstorm lightning (brightness in dx11z through LfspWeatherFx) and thunder from the game (Snd_QueueThunder).
+// 5. Snow white: in snow dx11z blends the track surfaces towards white (values also through LfspWeatherFx).
+// 6. Grip in wet and snow (Grip…, off by default): the game has none, a factor after Sim_UpdateWheelGrip on the
+//    grip limit of all four wheels; AI target speed (AI_PlanRaceSpeed) × √factor, traffic through the unused
+//    weather switches of the game (WEATHER ×0.9 in AI_GetMaxCornerSpeed, "aiwther" in AI_SetCruiseSpeed).
+// 7. Snow and wetness on the car (CarSnow…, CarDrops…): amount over time, to dx11z through LfspWeatherCar.
+// 8. Wetness and snow cover of the track ([Wet], PLAN.md 16.1): in the game tick (64 Hz), to dx11z through LfspWeatherState.
 
 #include <windows.h>
 #include <mmsystem.h>
@@ -51,40 +51,40 @@ namespace
     lfsp_weather::LogFn Log = nullptr;
     std::string g_ini;
 
-    // ---- Adressen (Porsche.exe v3.5) ----
-    // Sky_ColourTrack__GetWeight, thiscall(spur, abschnitt) → Gewicht
+    // ---- Addresses (Porsche.exe v3.5) ----
+    // Sky_ColourTrack__GetWeight, thiscall(track, section) → weight
     constexpr std::uintptr_t kSkyKeyInterp  = 0x45A560;
-    constexpr std::uintptr_t kSkyLerpRain   = 0x45A8E0; // Sky_ColourTrack__Lerp18, thiscall(spur, gewicht)
+    constexpr std::uintptr_t kSkyLerpRain   = 0x45A8E0; // Sky_ColourTrack__Lerp18, thiscall(track, weight)
     constexpr std::uintptr_t kSkyLerpSnow   = 0x45A940; // Sky_ColourTrack__Lerp20
     constexpr std::uintptr_t kDropsTickCall = 0x459112; // call R_WindshieldDropsTick in R_WeatherUpdateDraw
-    constexpr std::uintptr_t kDropsTick     = 0x4582C0; // thiscall(tropfen, takte, regen, schnee)
-    constexpr std::uintptr_t kDropsBuild    = 0x457FD0; // fastcall(tropfen): Ecken aller Tropfen neu
-    constexpr std::uintptr_t kShieldCall    = 0x43A545; // call R_WeatherDrawWindshield in R3DCar__Draw (Bytes geprueft 2026-12-16)
-    constexpr std::uintptr_t kShieldDraw    = 0x459200; // R_WeatherDrawWindshield, thiscall(wetter, Ecken[16], neu)
-    constexpr std::uintptr_t kRenderContext = 0x628130; // +0x10 Ansicht, dort +0x10C/+0x110/+0x114 Lage
-    constexpr std::uintptr_t kWorld         = 0x628960; // Trk_gWorld, +0x24 → Kollisionsbaum, *Baum = Wurzel
-    constexpr std::uintptr_t kFindLeaf      = 0x484500; // WTree__FindLeaf, thiscall(knoten, punkt)
-    constexpr std::uintptr_t kVtQuad        = 0x5B4880; // WTreeElem_Quad (Ecken +0xC…+0x18)
-    constexpr std::uintptr_t kVtTri         = 0x5B48B0; // WTreeElem_Tri (Ecken +0xC…+0x14)
+    constexpr std::uintptr_t kDropsTick     = 0x4582C0; // thiscall(drops, ticks, rain, snow)
+    constexpr std::uintptr_t kDropsBuild    = 0x457FD0; // fastcall(drops): corners of all drops again
+    constexpr std::uintptr_t kShieldCall    = 0x43A545; // call R_WeatherDrawWindshield in R3DCar__Draw (bytes checked 2026-12-16)
+    constexpr std::uintptr_t kShieldDraw    = 0x459200; // R_WeatherDrawWindshield, thiscall(weather, corners[16], new)
+    constexpr std::uintptr_t kRenderContext = 0x628130; // +0x10 view, there +0x10C/+0x110/+0x114 position
+    constexpr std::uintptr_t kWorld         = 0x628960; // Trk_gWorld, +0x24 → collision tree, *tree = root
+    constexpr std::uintptr_t kFindLeaf      = 0x484500; // WTree__FindLeaf, thiscall(node, point)
+    constexpr std::uintptr_t kVtQuad        = 0x5B4880; // WTreeElem_Quad (corners +0xC…+0x18)
+    constexpr std::uintptr_t kVtTri         = 0x5B48B0; // WTreeElem_Tri (corners +0xC…+0x14)
     constexpr std::uintptr_t kTrackVtable   = 0x5B7DFC; // FEdaTrack: Slot 0 Initialize, Slot 2 Cleanup
     constexpr std::uintptr_t kTrackInit     = 0x4F9790;
     constexpr std::uintptr_t kTrackCleanup  = 0x4F9F10;
     constexpr std::uintptr_t kAccCtorCount  = 0x4BB680; // FEPositionableAccessor_CtorCount (FELocalizedTextAccessor)
-    constexpr std::uintptr_t kMemAllocIn    = 0x59EFC0; // cdecl(größe, pool)
-    constexpr std::uintptr_t kFePool        = 0x5D9B48; // Mem_GetFePool liest diesen Wert
-    constexpr std::uintptr_t kGetString     = 0x4E06D0; // FE-Text zu ID, cdecl(id) → char*
-    constexpr std::uintptr_t kLanguage      = 0x690710; // 0 Englisch, 2 Deutsch (Spalten der FEStrings.csv)
-    constexpr std::uintptr_t kGameLoad      = 0x59D8E0; // File_GameLoadTagged, cdecl(pfad, pool) → Block
-    constexpr std::uintptr_t kMemAllocTag   = 0x531CA0; // Mem_AllocTagged, cdecl(name, größe, pool)
+    constexpr std::uintptr_t kMemAllocIn    = 0x59EFC0; // cdecl(size, pool)
+    constexpr std::uintptr_t kFePool        = 0x5D9B48; // Mem_GetFePool reads this value
+    constexpr std::uintptr_t kGetString     = 0x4E06D0; // FE text for an ID, cdecl(id) → char*
+    constexpr std::uintptr_t kLanguage      = 0x690710; // 0 English, 2 German (columns of FEStrings.csv)
+    constexpr std::uintptr_t kGameLoad      = 0x59D8E0; // File_GameLoadTagged, cdecl(path, pool) → block
+    constexpr std::uintptr_t kMemAllocTag   = 0x531CA0; // Mem_AllocTagged, cdecl(name, size, pool)
     constexpr std::uintptr_t kMemFree       = 0x531F90; // Mem_Free, cdecl(block)
-    constexpr std::uintptr_t kWheelGrip     = 0x4A1900; // Sim_UpdateWheelGrip, cdecl(auto): Haftgrenze +0xAC je Rad
-    constexpr std::uintptr_t kPlanRaceSpeed = 0x40B650; // AI_PlanRaceSpeed, cdecl(auto): Soll-Tempo +0xEB8 der Gegner
-    constexpr std::uintptr_t kWeatherVar    = 0x657A24; // WEATHER: > 0 → Kurventempo der einfachen KI ×0,9 (Sim_RaceInit setzt 0)
-    constexpr std::uintptr_t kAiWeather     = 0x5CC358; // „aiwther“: Faktor auf das Reisetempo der Polizei (AI_LoadTuning setzt 1)
-    constexpr std::uintptr_t kQueueThunder  = 0x4A8340; // Snd_QueueThunder, cdecl(abzug, panorama): Probe 0x3DF + Zufall 0…8
-                                                        // (thunder_991…999, track.viv), Wartezeit 0x87 − abzug Takte (64 je s)
+    constexpr std::uintptr_t kWheelGrip     = 0x4A1900; // Sim_UpdateWheelGrip, cdecl(car): grip limit +0xAC per wheel
+    constexpr std::uintptr_t kPlanRaceSpeed = 0x40B650; // AI_PlanRaceSpeed, cdecl(car): target speed +0xEB8 of the opponents
+    constexpr std::uintptr_t kWeatherVar    = 0x657A24; // WEATHER: > 0 → corner speed of the simple AI ×0.9 (Sim_RaceInit sets 0)
+    constexpr std::uintptr_t kAiWeather     = 0x5CC358; // "aiwther": factor on the cruise speed of the police (AI_LoadTuning sets 1)
+    constexpr std::uintptr_t kQueueThunder  = 0x4A8340; // Snd_QueueThunder, cdecl(deduction, pan): sample 0x3DF + random 0…8
+                                                        // (thunder_991…999, track.viv), wait 0x87 − deduction ticks (64 per s)
 
-    // Eigene Text-IDs (die .loc-Tabellen kennen nur 16 Bit, das Spiel nutzt bis etwa 23000)
+    // Own text IDs (the .loc tables only know 16 bits, the game uses up to about 23000)
     constexpr unsigned kStrLabel    = 64000;
     constexpr unsigned kStrOriginal = 64001;
     constexpr unsigned kStrRain     = 64002;
@@ -97,8 +97,8 @@ namespace
     constexpr unsigned kStrTimeHelp = 64009;
     constexpr unsigned kStrStorm    = 64010;
     constexpr unsigned kStrThunder  = 64011;
-    constexpr std::uintptr_t kSelectSpec = 0x475D70; // Trk_SelectTrackSpec, cdecl(weather, time), aus R_InitRace
-    constexpr std::uintptr_t kTimeVar    = 0x657A30; // TIME (Nachtflag), wird in Trk_DefaultTrackSpec ins Spec kopiert
+    constexpr std::uintptr_t kSelectSpec = 0x475D70; // Trk_SelectTrackSpec, cdecl(weather, time), from R_InitRace
+    constexpr std::uintptr_t kTimeVar    = 0x657A30; // TIME (night flag), copied into the spec in Trk_DefaultTrackSpec
     struct Text
     {
         const char * en;
@@ -110,7 +110,7 @@ namespace
         { "rain", "Regen" },
         { "snow", "Schnee" },
         { "Choose the weather: as on the track, rain, snow, storm, thunderstorm or random.",
-          "Wetter w\xE4hlen: wie auf der Strecke, Regen, Schnee, Sturm, Gewitter oder Zufall." }, // Texte der FE in Windows-1252
+          "Wetter w\xE4hlen: wie auf der Strecke, Regen, Schnee, Sturm, Gewitter oder Zufall." }, // FE texts in Windows-1252 (the second column is the German game text)
         { "random", "Zufall" },
         { "time of day", "Tageszeit" },
         { "day", "Tag" },
@@ -121,100 +121,100 @@ namespace
         { "thunderstorm", "Gewitter" },
     };
 
-    // ---- Einstellungen ----
-    int g_mode = 0;              // Menüwahl: 0 Original, 1 Regen, 2 Schnee, 3 Zufall, 4 Sturm, 5 Gewitter
-    int g_effMode = 0;           // gilt im Rennen: 0, 1, 2, 4, 5 (bei Zufall je Rennstart gewürfelt)
-    // Sturm und Gewitter ([Weather] Storm…, Lightning…, Thunder…)
-    bool g_stormOn = true;         // Sturm und Gewitter im Menü
-    bool g_randomStorm = true;     // Zufall würfelt auch Sturm und Gewitter
+    // ---- Settings ----
+    int g_mode = 0;              // menu choice: 0 original, 1 rain, 2 snow, 3 random, 4 storm, 5 thunderstorm
+    int g_effMode = 0;           // applies in the race: 0, 1, 2, 4, 5 (with random rolled at every race start)
+    // Storm and thunderstorm ([Weather] Storm…, Lightning…, Thunder…)
+    bool g_stormOn = true;         // storm and thunderstorm in the menu
+    bool g_randomStorm = true;     // random also rolls storm and thunderstorm
     float g_stormRain = 1.0f;
     float g_stormWorld[3] = { 0.61f, 0.64f, 0.71f };
     float g_stormSky[3] = { 0.49f, 0.53f, 0.61f };
-    float g_thunderWorld[3] = { 0.48f, 0.51f, 0.58f }; // Gewitter (Modus 5): dunkler als Sturm (Wunsch 👤 2026-12-15)
+    float g_thunderWorld[3] = { 0.48f, 0.51f, 0.58f }; // thunderstorm (mode 5): darker than storm (wish 👤 2026-12-15)
     float g_thunderSky[3] = { 0.36f, 0.40f, 0.47f };
-    float g_stormFog = 2.0f;       // Exponent auf die Sicht durch den Nebel (1 = wie das Spiel)
-    float g_stormDropWind = 1.8f;  // Faktor auf DropWind
-    float g_lightMin = 6.0f;       // Sekunden zwischen Blitzen
+    float g_stormFog = 2.0f;       // exponent on the visibility through the fog (1 = as in the game)
+    float g_stormDropWind = 1.8f;  // factor on DropWind
+    float g_lightMin = 6.0f;       // seconds between flashes
     float g_lightMax = 20.0f;
-    float g_lightWorld = 1.6f;     // Welt hell × (1 + Wert · Blitz)
+    float g_lightWorld = 1.6f;     // world bright × (1 + value · flash)
     float g_lightSky = 2.5f;
     bool g_thunderOn = true;
-    float g_thunderMin = 0.4f;     // Sekunden vom Blitz bis zum Donner
+    float g_thunderMin = 0.4f;     // seconds from the flash to the thunder
     float g_thunderMax = 2.8f;
-    // Schnee-Weiß ([Weather] SnowWhite…)
-    float g_snowWhite = 0.25f;     // 0 = aus
+    // Snow white ([Weather] SnowWhite…)
+    float g_snowWhite = 0.25f;     // 0 = off
     float g_snowDesat = 0.3f;
-    float g_snowSlope = 0.0f;      // 0 = gleichmäßig, 1 = nur nach oben zeigende Flächen
+    float g_snowSlope = 0.0f;      // 0 = even, 1 = only surfaces that point up
     float g_snowColour[3] = { 0.94f, 0.96f, 1.0f };
     int g_snowDebug = 0;
-    float g_rawSnow = 0.0f;        // Schnee der Strecke (Wetterspur), ohne Menü und Abdeckung
-    float g_rawRain = 0.0f;        // Regen der Strecke (Wetterspur), ohne Menü und Abdeckung
-    // Haftung ([Weather] Grip…)
+    float g_rawSnow = 0.0f;        // snow of the track (weather track), without menu and cover
+    float g_rawRain = 0.0f;        // rain of the track (weather track), without menu and cover
+    // Grip ([Weather] Grip…)
     bool g_gripOn = false;
     float g_gripRain = 0.85f;
     float g_gripSnow = 0.7f;
     float g_gripStorm = 0.8f;
     bool g_gripAi = true;
-    float g_gripNow = 1.0f;        // gilt im laufenden Rennen
-    // Schnee und Nässe auf dem Auto ([Weather] CarSnow…, CarDrops…)
-    float g_carSnowMax = 0.5f;     // 0 = aus
-    float g_carSnowTime = 180.0f;  // Sekunden bis zum Höchstwert
-    float g_carSnowMelt = 240.0f;  // Sekunden vom Höchstwert bis 0 (bei Regen doppelt so schnell)
-    float g_carDrops = 0.7f;       // Dichte 0…1, 0 = aus
-    float g_carWetTime = 15.0f;    // Sekunden bis ganz nass
-    float g_carDryTime = 90.0f;    // Sekunden bis trocken
-    float g_carDryRoof = 45.0f;    // Sekunden bis trocken im Stand unter Abdeckung (Tunnel, Brücke)
-    float g_carBlowTime = 1.1f;    // Zeitkonstante des Fahrtwinds bei 80 km/h in s, 0 = aus
-    float g_carBlowFrom = 20.0f;   // Fahrtwind ab km/h
+    float g_gripNow = 1.0f;        // applies in the current race
+    // Snow and wetness on the car ([Weather] CarSnow…, CarDrops…)
+    float g_carSnowMax = 0.5f;     // 0 = off
+    float g_carSnowTime = 180.0f;  // seconds to the top value
+    float g_carSnowMelt = 240.0f;  // seconds from the top value to 0 (twice as fast in rain)
+    float g_carDrops = 0.7f;       // density 0…1, 0 = off
+    float g_carWetTime = 15.0f;    // seconds until fully wet
+    float g_carDryTime = 90.0f;    // seconds until dry
+    float g_carDryRoof = 45.0f;    // seconds until dry when standing under a cover (tunnel, bridge)
+    float g_carBlowTime = 1.1f;    // time constant of the airflow at 80 km/h in s, 0 = off
+    float g_carBlowFrom = 20.0f;   // airflow from km/h
     float g_carSnow = 0.0f;
     float g_carWet = 0.0f;
     DWORD g_carTick = 0;
-    float g_carDropClock = 0.0f;   // B2c: Uhr des Tropfen-Lebenszyklus in dx11z (out[2]), steht ohne Regen
-    bool g_carRainPrev = false;    // B2c: für die Logzeile beim Wechsel Regen/Abdeckung
+    float g_carDropClock = 0.0f;   // B2c: clock of the drop life cycle in dx11z (out[2]), stands still without rain
+    bool g_carRainPrev = false;    // B2c: for the log line when rain/cover changes
     bool g_carDryLogged = true;
-    // Nässe und Schneedecke der Strecke ([Wet], PLAN.md 16.1): gilt für die ganze Strecke, nicht nur unter der Kamera
+    // Wetness and snow cover of the track ([Wet], PLAN.md 16.1): applies to the whole track, not only under the camera
     bool g_wetOn = false;
-    bool g_gripWet = true;         // [Wet] Grip: Haftung folgt Nässe und Schneedecke statt fest dem Wettermodus
-    constexpr float kGripFull = 0.5f; // ab dieser Nässe/Schneedecke gilt GripRain/GripSnow ganz
-    float g_wetSpeed = 0.1f;       // je Sekunde
-    float g_drySpeed = 0.02f;      // je Sekunde ohne Regen
-    float g_startWet = 0.8f;       // beim Rennstart, wenn es regnet
-    float g_snowSpeed = 0.01f;     // je Sekunde
-    float g_meltSpeed = 0.005f;    // je Sekunde ohne Schnee (bei Regen doppelt)
-    float g_startSnow = 0.6f;      // beim Rennstart, wenn es schneit
-    bool g_wetLog = false;         // [Weather] Log: je Sekunde eine Zeile
+    bool g_gripWet = true;         // [Wet] Grip: the grip follows wetness and snow cover instead of the fixed weather mode
+    constexpr float kGripFull = 0.5f; // from this wetness/snow cover GripRain/GripSnow applies fully
+    float g_wetSpeed = 0.1f;       // per second
+    float g_drySpeed = 0.02f;      // per second without rain
+    float g_startWet = 0.8f;       // at the race start, if it rains
+    float g_snowSpeed = 0.01f;     // per second
+    float g_meltSpeed = 0.005f;    // per second without snow (twice in rain)
+    float g_startSnow = 0.6f;      // at the race start, if it snows
+    bool g_wetLog = false;         // [Weather] Log: one line per second
     float g_wetness = 0.0f;
     float g_snowCover = 0.0f;
-    float g_preRain = 0.0f;        // Regen nach Menü/Sturm, vor der Abdeckung
+    float g_preRain = 0.0f;        // rain after menu/storm, before the cover
     float g_preSnow = 0.0f;
-    int g_wetStep = -1;            // Sim_gStepCount des letzten Schritts, -1 = Rennstart steht aus
+    int g_wetStep = -1;            // Sim_gStepCount of the last step, -1 = race start still to come
     int g_wetStartStep = 0;
     DWORD g_wetLogTick = 0;
-    int g_nightForce = -1;         // -1 nichts, 0 Tag, 1 Nacht (Wahl dieses Rennens)
-    float g_skyDarken = 0.6f;      // 0…1: Anteil des Welt-Faktors, der auf den Himmel wirkt
-    float g_lightBoost = 1.6f;     // Faktor auf Leuchtsprites (additive Draws) bei erzwungener Nacht
-    bool g_nightGrade = true;      // Welt abdunkeln, wenn „Nacht“ auf einer Tagstrecke gewählt ist
-    bool g_nightActive = false;    // Abdunkeln gilt für das laufende Rennen
-    bool g_nightSynthetic = false; // „Nacht“ auf einer Strecke ohne eigene Nacht: dort gibt es keine Nachtschichten im Spiel
+    int g_nightForce = -1;         // -1 nothing, 0 day, 1 night (choice of this race)
+    float g_skyDarken = 0.6f;      // 0…1: share of the world factor that works on the sky
+    float g_lightBoost = 1.6f;     // factor on light sprites (additive draws) with forced night
+    bool g_nightGrade = true;      // darken the world when "night" is chosen on a day track
+    bool g_nightActive = false;    // darkening applies to the current race
+    bool g_nightSynthetic = false; // "night" on a track without its own night: there the game has no night layers
     bool g_flagLogPending = false;
-    int g_timeMode = 0;          // Menüwahl: 0 Original, 1 Tag, 2 Nacht, 3 Zufall
+    int g_timeMode = 0;          // menu choice: 0 original, 1 day, 2 night, 3 random
     int g_menu = 1;
-    std::string g_posLocation = "377,71"; // unter „records…“
-    std::string g_posQuick;      // leer = kein Eintrag im Schnellen Rennen
-    std::string g_posTimeLocation = "428,95"; // unter „Wetter“
+    std::string g_posLocation = "377,71"; // below "records…"
+    std::string g_posQuick;      // empty = no entry in the quick race
+    std::string g_posTimeLocation = "428,95"; // below "weather"
     std::string g_posTimeQuick;
     float g_rainAmount = 0.8f;
     float g_snowAmount = 0.8f;
     int g_coverOn = 1;
-    float g_coverFade = 0.4f;    // Sekunden für ganz an/aus
-    float g_coverMin = 0.3f;     // Fläche mindestens so hoch über der Kamera (m)
-    float g_coverMax = 60.0f;    // … und höchstens so hoch
-    float g_coverAhead = 0.7f;   // Sekunden voraus (Einfahrt)
+    float g_coverFade = 0.4f;    // seconds for fully on/off
+    float g_coverMin = 0.3f;     // surface at least this high above the camera (m)
+    float g_coverMax = 60.0f;    // … and at most this high
+    float g_coverAhead = 0.7f;   // seconds ahead (entry)
     int g_dropsOn = 1;
-    int g_dropCockpit = 1;       // Paket B2: Original-Scheibentropfen im Cockpit aus, dx11z zeichnet Perlen ([Weather] CarDropCockpit)
-    float g_dropWind = 0.5f;     // Scheibenhöhen je Sekunde bei vollem Fahrtwind
-    float g_dropSlide = 0.04f;   // Scheibenhöhen je Sekunde, große Tropfen im Stand (nur Regen)
-    float g_dropSpread = 0.25f;  // Anteil nach außen beim Fahrtwind (0 = gerade nach oben)
+    int g_dropCockpit = 1;       // package B2: original windscreen drops in the cockpit off, dx11z draws beads ([Weather] CarDropCockpit)
+    float g_dropWind = 0.5f;     // window heights per second at full airflow
+    float g_dropSlide = 0.04f;   // window heights per second, big drops when standing (only rain)
+    float g_dropSpread = 0.25f;  // share outwards with the airflow (0 = straight up)
     float g_windStart = 30.0f;   // km/h
     float g_windFull = 150.0f;   // km/h
     int g_logOn = 0;
@@ -225,7 +225,7 @@ namespace
         return *reinterpret_cast<T *>(static_cast<unsigned char *>(base) + offset);
     }
 
-    // ---- Patch-Helfer (lfsp_hook.h, gemeinsam mit lfsp.cpp: nur wenn die Originalbytes passen) ----
+    // ---- Patch helpers (lfsp_hook.h, shared with lfsp.cpp: only if the original bytes match) ----
     bool Write(std::uintptr_t target, const void * data, std::size_t size)
     {
         return lfsp_hook::Write(target, data, size);
@@ -234,7 +234,7 @@ namespace
     bool PatchJump(const char * name, std::uintptr_t target, const unsigned char * expected, std::size_t size,
                    void * dest)
     {
-        return lfsp_hook::PatchJump(Log, "Wetter: ", name, target, expected, size, dest);
+        return lfsp_hook::PatchJump(Log, "Weather: ", name, target, expected, size, dest);
     }
 
     bool PatchCall(const char * name, std::uintptr_t site, std::uintptr_t oldDest, void * dest)
@@ -242,44 +242,44 @@ namespace
         const auto * p = reinterpret_cast<const unsigned char *>(site);
         if (p[0] != 0xE8 || site + 5 + *reinterpret_cast<const std::int32_t *>(p + 1) != oldDest)
         {
-            Log("Wetter: Aufruf %s @%08X: Bytes passen nicht, uebersprungen", name, static_cast<unsigned>(site));
+            Log("Weather: call %s @%08X: bytes do not match, skipped", name, static_cast<unsigned>(site));
             return false;
         }
         const auto rel = static_cast<std::int32_t>(reinterpret_cast<std::uintptr_t>(dest) - (site + 5));
         Write(site + 1, &rel, 4);
-        Log("Wetter: Aufruf %s @%08X umgelenkt", name, static_cast<unsigned>(site));
+        Log("Weather: call %s @%08X redirected", name, static_cast<unsigned>(site));
         return true;
     }
 
     bool InstallHook(const char * name, std::uintptr_t target, const unsigned char * expected, std::size_t size,
                      void * detour, void ** original)
     {
-        return lfsp_hook::InstallHook(Log, "Wetter: ", name, target, expected, size, detour, original);
+        return lfsp_hook::InstallHook(Log, "Weather: ", name, target, expected, size, detour, original);
     }
 
     bool PatchSlot(const char * name, std::uintptr_t slot, std::uintptr_t expected, void * dest)
     {
         if (*reinterpret_cast<std::uintptr_t *>(slot) != expected)
         {
-            Log("Wetter: vtable %s @%08X: Eintrag passt nicht, uebersprungen", name, static_cast<unsigned>(slot));
+            Log("Weather: vtable %s @%08X: entry does not match, skipped", name, static_cast<unsigned>(slot));
             return false;
         }
         const auto value = reinterpret_cast<std::uintptr_t>(dest);
         Write(slot, &value, 4);
-        Log("Wetter: vtable %s @%08X umgelenkt", name, static_cast<unsigned>(slot));
+        Log("Weather: vtable %s @%08X redirected", name, static_cast<unsigned>(slot));
         return true;
     }
 
-    // ---- Abdeckung: Fläche des Kollisionsbaums über der Kamera ----
-    // Der Kollisionsbaum (Trk_BuildCollisionTree) enthält Fahrbahn, Brückendecks und weitere Flächen der LOD-0-
-    // Geometrie übereinander. TrkPos::FindSurface wählt daraus die nächste zur Höhe; hier zählt jede Fläche, die
-    // den Punkt in X/Z enthält und darüber liegt.
+    // ---- Cover: surface of the collision tree above the camera ----
+    // The collision tree (Trk_BuildCollisionTree) holds road, bridge decks and other surfaces of the LOD 0
+    // geometry on top of each other. TrkPos::FindSurface picks the nearest to the height from them; here every surface
+    // that holds the point in X/Z and lies above it counts.
     struct CoverProbe
     {
         bool valid = false;
         bool covered = false;
-        int surfaces = 0;      // Flächen am Punkt (X/Z)
-        float above = 0.0f;    // nächste Fläche über der Kamera (m), 0 = keine
+        int surfaces = 0;      // surfaces at the point (X/Z)
+        float above = 0.0f;    // nearest surface above the camera (m), 0 = none
         float pos[3] = {};
     };
 
@@ -292,11 +292,11 @@ namespace
             return false;
         }
         std::memcpy(pos, view + 0x10C, 12);
-        // R_WeatherUpdateDraw setzt die Ansicht zum Zeichnen des Niederschlags kurz auf den Ursprung
+        // R_WeatherUpdateDraw sets the view to the origin for a short time to draw the precipitation
         return pos[0] != 0.0f || pos[1] != 0.0f || pos[2] != 0.0f;
     }
 
-    // Fläche über probe.pos suchen
+    // Search a surface above probe.pos
     void ProbeCover(CoverProbe & probe)
     {
         __try
@@ -339,7 +339,7 @@ namespace
                 const float n[3] = { a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0] };
                 if (std::fabs(n[1]) < 1e-4f)
                 {
-                    continue; // senkrechte Fläche
+                    continue; // vertical surface
                 }
                 const float h = v0[1] - (n[0] * (p[0] - v0[0]) + n[2] * (p[2] - v0[2])) / n[1];
                 const float up = h - p[1];
@@ -360,10 +360,10 @@ namespace
         }
     }
 
-    float g_cover = 0.0f;        // 0 = offen, 1 = ganz abgedeckt (geglättet)
+    float g_cover = 0.0f;        // 0 = open, 1 = fully covered (smoothed)
     DWORD g_coverTick = 0;
     float g_coverPrev[3] = {};
-    float g_coverVel[3] = {};    // m/s, geglättet
+    float g_coverVel[3] = {};    // m/s, smoothed
     bool g_coverHave = false;
     DWORD g_logTick = 0;
     float g_lastRain = 0.0f, g_lastSnow = 0.0f;
@@ -381,7 +381,7 @@ namespace
         CoverProbe ahead;
         if (g_coverOn && ReadCamera(probe.pos))
         {
-            // Kamera-Tempo für den Blick nach vorn (Kamerawechsel > 120 m/s übergehen)
+            // camera speed for the look ahead (skip camera changes > 120 m/s)
             if (g_coverHave && dt > 0.0f)
             {
                 for (int i = 0; i < 3; ++i)
@@ -393,7 +393,7 @@ namespace
             std::memcpy(g_coverPrev, probe.pos, 12);
             g_coverHave = true;
             ProbeCover(probe);
-            // Einfahrt: schon abdecken, wenn die Kamera in CoverAhead Sekunden darunter ist. Ausfahrt: nur die Kamera.
+            // Entry: cover already when the camera will be below it in CoverAhead seconds. Exit: only the camera.
             if (probe.valid && !probe.covered && g_coverAhead > 0.0f)
             {
                 for (int i = 0; i < 3; ++i)
@@ -415,15 +415,15 @@ namespace
         if (g_logOn && now - g_logTick >= 1000)
         {
             g_logTick = now;
-            Log("Wetter: Modus %d, Regen %.2f, Schnee %.2f, Abdeckung %.2f (%s%s, %d Flaechen, darueber %.1f m), "
-                "Kamera %.1f %.1f %.1f, %.0f km/h",
-                g_effMode, g_lastRain, g_lastSnow, g_cover, probe.valid ? (probe.covered ? "bedeckt" : "offen") : "-",
-                ahead.covered ? " voraus" : "", probe.surfaces, probe.above, probe.pos[0], probe.pos[1], probe.pos[2],
+            Log("Weather: mode %d, rain %.2f, snow %.2f, cover %.2f (%s%s, %d surfaces, above %.1f m), "
+                "camera %.1f %.1f %.1f, %.0f km/h",
+                g_effMode, g_lastRain, g_lastSnow, g_cover, probe.valid ? (probe.covered ? "covered" : "open") : "-",
+                ahead.covered ? " ahead" : "", probe.surfaces, probe.above, probe.pos[0], probe.pos[1], probe.pos[2],
                 std::sqrt(g_coverVel[0] * g_coverVel[0] + g_coverVel[2] * g_coverVel[2]) * 3.6f);
         }
     }
 
-    // ---- Regen und Schnee je Bild ----
+    // ---- Rain and snow per frame ----
     float SkyValue(void * sky, std::uintptr_t lerp)
     {
         using InterpFn = float (__thiscall *)(void * track, int section);
@@ -438,10 +438,10 @@ namespace
         return mode == 4 || mode == 5;
     }
 
-    void UpdateGrip(); // Haftung, unten
-    void UpdateWet();  // Nässe, unten
+    void UpdateGrip(); // grip, below
+    void UpdateWet();  // wetness, below
 
-    bool g_skySampled = false; // Regen/Schnee in diesem Rennen schon einmal abgefragt (RoofHint)
+    bool g_skySampled = false; // rain/snow already queried once in this race (RoofHint)
 
     float __fastcall SkyRainHook(void * sky)
     {
@@ -453,7 +453,7 @@ namespace
         if (g_flagLogPending)
         {
             g_flagLogPending = false;
-            Log("Wetter: Nachtflag im Rennen %u, Nacht gewaehlt %d, synthetisch %d, Abdunkeln %d",
+            Log("Weather: night flag in the race %u, night chosen %d, synthetic %d, darken %d",
                 static_cast<unsigned>(*reinterpret_cast<const unsigned short *>(0x628A28)), g_nightForce, g_nightSynthetic ? 1 : 0,
                 g_nightActive ? 1 : 0);
         }
@@ -493,10 +493,10 @@ namespace
         return g_lastSnow;
     }
 
-    // ---- Nässe und Schneedecke ([Wet], PLAN.md 16.1) ----
-    // Je Bild aus SkyRainHook (das Spiel fragt erst Schnee, dann Regen ab). Gerechnet in Schritten von Sim_gStepCount
-    // (64 Hz): steht im Pausenmenü still wie der Niederschlag. Ziel ist die Stärke vor der Abdeckung, im Tunnel
-    // trocknet die Strecke also nicht.
+    // ---- Wetness and snow cover ([Wet], PLAN.md 16.1) ----
+    // Per frame from SkyRainHook (the game asks for snow first, then rain). Computed in steps of Sim_gStepCount
+    // (64 Hz): stands still in the pause menu like the precipitation. The target is the strength before the cover,
+    // so the track does not dry in a tunnel.
 
     void UpdateWet()
     {
@@ -511,12 +511,12 @@ namespace
             g_snowCover = g_preSnow >= 0.2f ? std::fmin(g_startSnow, 1.0f) : 0.0f;
             g_wetStep = step;
             g_wetStartStep = step;
-            Log("Naesse: Rennstart, Regen %.2f, Schnee %.2f -> Naesse %.2f, Schneedecke %.2f", g_preRain, g_preSnow, g_wetness,
+            Log("Wetness: race start, rain %.2f, snow %.2f -> wetness %.2f, snow cover %.2f", g_preRain, g_preSnow, g_wetness,
                 g_snowCover);
         }
         const int ticks = step - g_wetStep;
         g_wetStep = step;
-        if (ticks > 0 && ticks <= 640) // rückwärts oder Sprung über 10 s (Wiederholung, Neustart): nur mitzählen
+        if (ticks > 0 && ticks <= 640) // backwards or a jump over 10 s (replay, restart): only count along
         {
             const float dt = ticks / 64.0f;
             const float rain = std::fmax(0.0f, std::fmin(g_preRain, 1.0f));
@@ -542,19 +542,19 @@ namespace
         if (g_wetLog && now - g_wetLogTick >= 1000)
         {
             g_wetLogTick = now;
-            Log("Naesse: Regen %.2f, Schnee %.2f, Naesse %.3f, Schneedecke %.3f, Abdeckung %.2f, Haftung %.3f, Zeit %.1f s",
+            Log("Wetness: rain %.2f, snow %.2f, wetness %.3f, snow cover %.3f, cover %.2f, grip %.3f, time %.1f s",
                 g_preRain, g_preSnow, g_wetness, g_snowCover, g_cover, g_gripNow, (step - g_wetStartStep) / 64.0f);
         }
     }
 
-    // ---- Scheibentropfen (Tropfenobjekt, doc/re/13-VIDEO.md §8) ----
-    // Je Tropfen i: aktiv +0x4200+i, Lage +0xC+i·0x30 (Spitze des Dreiecks), Richtung +0x445C+i·0xC (läuft dem
-    // Ziel +0x4DC8+i·0xC mit 1/60 je Bild nach). Scheibe: Höhe +0x676C, „oben“ längs der Scheibe +0x6770,
-    // Mitte unten +0x6794 (Ziel der Richtung im schnellen Zustand: von dort weg), Merker +0x66F9 (oben/unten getauscht).
-    // Verlässt ein Tropfen das Feld +0x67A0…+0x67AC, setzt ihn das Spiel im nächsten Takt neu.
+    // ---- Windscreen drops (drop object, doc/re/13-VIDEO.md §8) ----
+    // Per drop i: active +0x4200+i, position +0xC+i·0x30 (tip of the triangle), direction +0x445C+i·0xC (follows the
+    // target +0x4DC8+i·0xC by 1/60 per frame). Glass: height +0x676C, "up" along the glass +0x6770,
+    // bottom centre +0x6794 (target of the direction in the fast state: away from there), marker +0x66F9 (top/bottom swapped).
+    // If a drop leaves the field +0x67A0…+0x67AC, the game places it again in the next tick.
     float g_camPrev[3] = {};
     bool g_camHave = false;
-    float g_speed = 0.0f; // m/s, geglättet
+    float g_speed = 0.0f; // m/s, smoothed
 
     void Normalize(float * v, const float * fallback)
     {
@@ -576,7 +576,7 @@ namespace
         {
             return;
         }
-        const float dt = ticks / 64.0f; // 64 Takte je Sekunde (Tabelle 0x5CEDEC = 64/n)
+        const float dt = ticks / 64.0f; // 64 ticks per second (table 0x5CEDEC = 64/n)
         float cam[3] = {};
         if (ReadCamera(cam))
         {
@@ -586,7 +586,7 @@ namespace
                 float v = std::sqrt(dx * dx + dz * dz) / dt;
                 if (v > 120.0f)
                 {
-                    v = g_speed; // Kamerawechsel
+                    v = g_speed; // camera change
                 }
                 g_speed += (v - g_speed) * std::fmin(1.0f, dt * 3.0f);
             }
@@ -611,7 +611,7 @@ namespace
                 continue;
             }
             float * p = &At<float>(d, 0xC + i * 0x30);
-            // Fahrtwind: längs der Scheibe nach oben, seitlich der Mitte etwas nach außen (DropSpread)
+            // Airflow: up along the glass, a bit outwards to the side of the centre (DropSpread)
             float side[3] = { p[0] - focus[0], p[1] - focus[1], p[2] - focus[2] };
             Normalize(side, up);
             const float along = side[0] * up[0] + side[1] * up[1] + side[2] * up[2];
@@ -619,9 +619,9 @@ namespace
                               up[1] + (side[1] - along * up[1]) * g_dropSpread,
                               up[2] + (side[2] - along * up[2]) * g_dropSpread };
             Normalize(wind, up);
-            // je Tropfen etwas anders schnell (0,6…1,4), damit sie nicht im Gleichschritt laufen
+            // each drop a bit different in speed (0.6…1.4), so that they do not move in step
             const float k = 0.6f + 0.8f * ((static_cast<unsigned>(i) * 2654435761u >> 16) & 0xFFFF) / 65535.0f;
-            // Rutschen (nur große Regentropfen, nur ohne Fahrtwind) und Fahrtwind getrennt, jeweils mit eigenem Tempo
+            // Sliding (only big rain drops, only without airflow) and airflow apart, each with its own speed
             const float slide = (!snow && k > 1.1f) ? g_dropSlide * (1.0f - air) : 0.0f;
             const float blow = g_dropWind * air * (StormMode(g_effMode) ? g_stormDropWind : 1.0f);
             float move[3] = {};
@@ -630,7 +630,7 @@ namespace
                 move[a] = (g * up[a] * slide + wind[a] * blow) * height * k;
                 p[a] += move[a] * dt;
             }
-            // Ausrichtung folgt der Bewegung (das Spiel schaltet sonst erst über 80 km/h auf „vom Fahrtwind“ um)
+            // The direction follows the movement (else the game only switches to "from the airflow" above 80 km/h)
             float dir[3] = { move[0], move[1], move[2] };
             const float gravity[3] = { g * up[0], g * up[1], g * up[2] };
             Normalize(dir, gravity);
@@ -656,10 +656,10 @@ namespace
         }
     }
 
-    // Paket B2 (REFLEXION-WETTER.md 15.3s): R3DCar::Draw zeichnet in der Innenansicht vor den Autoteilen die Tropfen des
-    // Spiels (Textur SPLT, Sprites auf dem Viereck der Frontscheibe +0x280). Mit CarDropCockpit zeichnet dx11z die Perlen
-    // auf den Glasteilen des Cockpits, die Originaltropfen entfallen. Sie bleiben bei Schnee (Flocken auf der Scheibe) und
-    // ohne Nässe am Auto (CarDrops = 0). Spiellogik der Tropfen (Tick, MoveDrops) läuft weiter.
+    // Package B2 (REFLEXION-WETTER.md 15.3s): in the inside view R3DCar::Draw draws the game's drops before the car parts
+    // (texture SPLT, sprites on the quad of the windscreen +0x280). With CarDropCockpit dx11z draws the beads
+    // on the glass parts of the cockpit, the original drops are left out. They stay in snow (flakes on the glass) and
+    // without wetness on the car (CarDrops = 0). The game logic of the drops (Tick, MoveDrops) keeps running.
     void __fastcall ShieldDrawHook(void * weather, void *, float * corners, char fresh)
     {
         if (g_carDrops <= 0.0f || g_lastSnow > g_lastRain)
@@ -669,11 +669,11 @@ namespace
         }
     }
 
-    // ---- Haftung bei Nässe und Schnee ----
-    // Mit [Wet] Enabled und [Wet] Grip: aus Nässe und Schneedecke der Strecke, die mit dem Wetter steigen und fallen.
-    // Ab kGripFull gilt GripRain (Sturm/Gewitter GripStorm) bzw. GripSnow ganz, darunter anteilig; beides zusammen
-    // multipliziert (Regen auf Schnee). Sonst fest aus der Wetterwahl; „Original“ nach der Wetterspur der Strecke
-    // (Regen/Schnee ≥ 0,2).
+    // ---- Grip in wet and snow ----
+    // With [Wet] Enabled and [Wet] Grip: from wetness and snow cover of the track, which rise and fall with the weather.
+    // From kGripFull GripRain (storm/thunderstorm GripStorm) or GripSnow applies fully, below it in part; both together
+    // multiplied (rain on snow). Else fixed from the weather choice; "original" by the weather track of the track
+    // (rain/snow ≥ 0.2).
     float GripFactor()
     {
         if (!g_gripOn)
@@ -720,7 +720,7 @@ namespace
         g_origWheelGrip(car);
         if (g_gripNow < 1.0f)
         {
-            static const std::size_t kLimit[4] = { 0x864, 0x928, 0x9EC, 0xAB0 }; // Rad-Blöcke +0x7B8 + i·0xC4, Haftgrenze +0xAC
+            static const std::size_t kLimit[4] = { 0x864, 0x928, 0x9EC, 0xAB0 }; // wheel blocks +0x7B8 + i·0xC4, grip limit +0xAC
             for (std::size_t offset : kLimit)
             {
                 At<float>(car, offset) *= g_gripNow;
@@ -733,28 +733,28 @@ namespace
         g_origPlanSpeed(car);
         if (g_gripNow < 1.0f && g_gripAi)
         {
-            // Kurventempo ∝ √Haftung; auf Geraden ist das Soll-Tempo ohnehin über dem Höchsttempo
+            // corner speed ∝ √grip; on straights the target speed is above the top speed anyway
             At<float>(car, 0xEB8) *= std::sqrt(g_gripNow);
         }
     }
 
-    // Je Bild im Rennen (SkyRainHook): Faktor und die Wetter-Schalter der einfachen KI
+    // Every frame in the race (SkyRainHook): factor and the weather switches of the simple AI
     void UpdateGrip()
     {
         g_gripNow = GripFactor();
         if (g_gripOn && g_gripAi)
         {
-            const bool wet = g_gripNow < 0.98f; // allmählich trocknend: die Schalter der einfachen KI erst darunter
+            const bool wet = g_gripNow < 0.98f; // drying slowly: the switches of the simple AI only below this
             *reinterpret_cast<int *>(kWeatherVar) = wet ? 1 : 0;
             *reinterpret_cast<float *>(kAiWeather) = wet ? std::sqrt(g_gripNow) : 1.0f;
         }
     }
 
-    // ---- Menü: Accessoren Track1.Weather und Track1.TimeOfDay ----
-    // Wie Track1.Traffic in FEdaTrack__Initialize: FELocalizedTextAccessor mit nullterminierter Liste von Text-IDs,
-    // aktueller Eintrag +0x18, Rückruf +0x10 (cdecl(accessor)) bei jeder Wahl (FEPositionableAccessor__SetCurrent).
-    // Liste des Menüs (Text-IDs) und je Eintrag der Wert für [Weather] Mode; „Zufall“ bleibt der letzte Eintrag,
-    // der Wert 3 bleibt Zufall wie vor Sturm und Gewitter. Ohne [Weather] Storm fehlen die beiden Einträge.
+    // ---- Menu: accessors Track1.Weather and Track1.TimeOfDay ----
+    // Like Track1.Traffic in FEdaTrack__Initialize: FELocalizedTextAccessor with a zero terminated list of text IDs,
+    // current entry +0x18, callback +0x10 (cdecl(accessor)) at every choice (FEPositionableAccessor__SetCurrent).
+    // List of the menu (text IDs) and per entry the value for [Weather] Mode; "random" stays the last entry,
+    // the value 3 stays random as before storm and thunderstorm. Without [Weather] Storm both entries are missing.
     int g_weatherStrings[8] = { static_cast<int>(kStrOriginal), static_cast<int>(kStrRain), static_cast<int>(kStrSnow),
                                 static_cast<int>(kStrStorm), static_cast<int>(kStrThunder), static_cast<int>(kStrRandom), 0 };
     int g_weatherModes[8] = { 0, 1, 2, 4, 5, 3 };
@@ -791,22 +791,22 @@ namespace
     void * g_accTime = nullptr;
     bool g_menuReady = false;
 
-    // Blitze beim Gewitter (LfspWeatherFx, einmal je Bild aus dx11z): bis zu 3 Lichtstöße je Blitz, abklingend.
-    DWORD g_flashNext = 0;   // timeGetTime des nächsten Blitzes, 0 = noch nicht geplant
+    // Lightning in a thunderstorm (LfspWeatherFx, once per frame from dx11z): up to 3 light pulses per flash, fading.
+    DWORD g_flashNext = 0;   // timeGetTime of the next flash, 0 = not planned yet
     DWORD g_flashStart = 0;
     struct Pulse
     {
-        float at;   // Sekunden nach dem Beginn
+        float at;   // seconds after the start
         float amp;
     };
     Pulse g_pulses[3] = {};
     int g_pulseCount = 0;
 
-    // Wahl 3 = Zufall: je Rennstart aus dem Menü neu würfeln (SelectSpecHook). Neustart und Wiederholung desselben
-    // Rennens laufen ohne Menü dazwischen und behalten Wetter und Tageszeit. Sonst gilt die Wahl selbst.
-    bool g_rollFresh = true;   // seit dem letzten Würfeln war das Menü offen (lfsp_weather::NoteFrontend)
-    int g_rolledMode = -1;     // gewürfelter Wettermodus des laufenden Rennens
-    int g_rolledNight = -1;    // gewürfelte Tageszeit (0 Tag, 1 Nacht)
+    // Choice 3 = random: roll again at every race start from the menu (SelectSpecHook). Restart and replay of the same
+    // race run without the menu in between and keep weather and time of day. Else the choice itself applies.
+    bool g_rollFresh = true;   // the menu was open since the last roll (lfsp_weather::NoteFrontend)
+    int g_rolledMode = -1;     // rolled weather mode of the current race
+    int g_rolledNight = -1;    // rolled time of day (0 day, 1 night)
     unsigned g_rng = 0;
     unsigned Roll(unsigned n)
     {
@@ -831,7 +831,7 @@ namespace
         char text[8] = {};
         std::snprintf(text, sizeof(text), "%d", mode);
         WritePrivateProfileStringA("Weather", "Mode", text, g_ini.c_str());
-        Log("Wetter: Menue Modus %d", mode);
+        Log("Weather: menu mode %d", mode);
     }
 
     void __cdecl OnTimeChanged(void * acc)
@@ -845,18 +845,18 @@ namespace
         char text[8] = {};
         std::snprintf(text, sizeof(text), "%d", mode);
         WritePrivateProfileStringA("Weather", "TimeMode", text, g_ini.c_str());
-        Log("Wetter: Menue Tageszeit %d", mode);
+        Log("Weather: menu time of day %d", mode);
     }
 
-    // Trk_SelectTrackSpec(weather, time) läuft einmal je Rennstart (R_InitRace) vor Sky_Load/R_WeatherCreate.
-    // Die Strecken-Spec-Datei fehlt im Spiel, Trk_DefaultTrackSpec übernimmt TIME aus 0x657A30 (Nachtflag).
+    // Trk_SelectTrackSpec(weather, time) runs once per race start (R_InitRace) before Sky_Load/R_WeatherCreate.
+    // The track spec file is missing in the game, Trk_DefaultTrackSpec takes TIME from 0x657A30 (night flag).
     using SelectSpecFn = void (__cdecl *)(int weather, int time);
     SelectSpecFn g_origSelectSpec = nullptr;
 
-    // Trk_BWorldInit löscht das Nachtflag (Trk_ClearNightFlag 0x4B68E7: mov byte [0x628A28],0), danach setzen
-    // Streckenschichten 0x8002/0x8003/0x8011 es wieder. Bei „Nacht“ bleibt es nach dem Löschen an.
+    // Trk_BWorldInit clears the night flag (Trk_ClearNightFlag 0x4B68E7: mov byte [0x628A28],0), after that
+    // track layers 0x8002/0x8003/0x8011 set it again. With "night" it stays on after clearing.
     float g_nightMul[3] = { 0.22f, 0.27f, 0.44f };
-    std::string g_nightTracks = "monaco3"; // Strecken, die das Spiel selbst bei Nacht zeigt (kein Abdunkeln)
+    std::string g_nightTracks = "monaco3"; // tracks that the game shows at night itself (no darkening)
     constexpr std::uintptr_t kTrackName = 0x657444; // Game_gTrackName
 
     bool NativeNight()
@@ -897,26 +897,26 @@ namespace
             if (g_rolledMode < 0)
             {
                 g_rolledMode = kAll[Roll(g_stormOn && g_randomStorm ? 5u : 3u)];
-                Log("Wetter: Zufall -> Modus %d", g_rolledMode);
+                Log("Weather: random -> mode %d", g_rolledMode);
             }
             else
             {
-                Log("Wetter: Neustart/Wiederholung ohne Menue, Zufall bleibt Modus %d", g_rolledMode);
+                Log("Weather: restart/replay without the menu, random stays mode %d", g_rolledMode);
             }
             g_effMode = g_rolledMode;
         }
         g_skySampled = false;
-        g_flashNext = 0; // erster Blitz erst einige Sekunden nach dem Start
-        g_carSnow = 0.0f; // jedes Rennen mit sauberem, trockenem Auto
+        g_flashNext = 0; // the first flash only some seconds after the start
+        g_carSnow = 0.0f; // every race with a clean, dry car
         g_carWet = 0.0f;
         g_carTick = 0;
-        g_wetStep = -1; // Nässe beim ersten Bild des Rennens neu (StartWetness)
+        g_wetStep = -1; // wetness again at the first frame of the race (StartWetness)
         g_wetness = 0.0f;
         g_snowCover = 0.0f;
         g_gripNow = 1.0f;
         if (g_gripOn)
         {
-            *reinterpret_cast<int *>(kWeatherVar) = 0; // nicht ins nächste Rennen (Regenton, Streckendatensatz) tragen
+            *reinterpret_cast<int *>(kWeatherVar) = 0; // do not carry it into the next race (rain sound, track record)
         }
         if (g_timeMode != 0)
         {
@@ -925,12 +925,12 @@ namespace
                 g_rolledNight = static_cast<int>(Roll(2));
             }
             const int night = g_timeMode == 3 ? g_rolledNight : g_timeMode - 1;
-            Log("Wetter: Tageszeit %s (Wahl %d, Spiel %d)", night ? "Nacht" : "Tag", g_timeMode, time);
+            Log("Weather: time of day %s (choice %d, game %d)", night ? "night" : "day", g_timeMode, time);
             g_nightForce = night;
             g_nightSynthetic = night == 1 && !NativeNight();
             g_nightActive = g_nightGrade && g_nightSynthetic;
             g_flagLogPending = true;
-            Log("Wetter: Abdunkeln %s (Strecke '%.16s')", g_nightActive ? "an" : "aus (dx11z)", reinterpret_cast<const char *>(kTrackName));
+            Log("Weather: darken %s (track '%.16s')", g_nightActive ? "on" : "off (dx11z)", reinterpret_cast<const char *>(kTrackName));
             time = night;
             *reinterpret_cast<int *>(kTimeVar) = night;
         }
@@ -985,7 +985,7 @@ namespace
         reinterpret_cast<CleanupFn>(kTrackCleanup)(self);
     }
 
-    // ---- Texte zu den eigenen IDs ----
+    // ---- Texts for the own IDs ----
     using GetStringFn = const char * (__cdecl *)(unsigned id);
     GetStringFn g_origGetString = nullptr;
 
@@ -999,9 +999,9 @@ namespace
         return g_origGetString(id);
     }
 
-    // ---- Eintrag in die Layouts einfügen ----
-    // Jede .lay liegt nach dem Laden ganz im Speicher (FE_InitLayoutFileMap → File_GameLoadTagged, Block mit
-    // Größe bei −0xC) und wird von dort geparst. LFSP hängt einen Abschnitt an, kopiert vom Menüpunkt darüber.
+    // ---- Put the entry into the layouts ----
+    // After loading, every .lay is fully in memory (FE_InitLayoutFileMap → File_GameLoadTagged, block with
+    // the size at −0xC) and is parsed from there. LFSP appends a section, copied from the menu item above.
     using GameLoadFn = void * (__cdecl *)(const char * path, unsigned pool);
     GameLoadFn g_origGameLoad = nullptr;
 
@@ -1039,8 +1039,8 @@ namespace
             const int n = std::atoi(text.c_str() + s + 9);
             last = n > last ? n : last;
         }
-        // Zeilen des Vorbilds übernehmen, eigene Werte einsetzen. Liegt der Eintrag auf der anderen Bildhälfte als
-        // das Vorbild, werden Einflugrichtung (transon) und Verbindungslinie (stemleft/stemright) gespiegelt.
+        // Take over the lines of the template, put in own values. If the entry is on the other half of the screen than
+        // the template, the fly-in direction (transon) and the connecting line (stemleft/stemright) are mirrored.
         const bool right = std::atoi(pos.c_str()) >= 320;
         const std::size_t trans = text.find("transon=", begin);
         const bool templRight = trans < end && _strnicmp(text.c_str() + trans + 8, "RIGHT", 5) == 0;
@@ -1116,10 +1116,10 @@ namespace
         const std::string * posTime = nullptr;
         if (EndsWith(path, "location.lay"))
         {
-            // Treppe: je Zeile weiter unten um 24 nach außen (links x -51, y +24: Track 152,47 · Direction 101,71 · Traffic 50,95 ·
-            // Laps 9,119). Rechts records 326,47 · Wetter 377,71 · Tageszeit 428,95; die Verbindungslinie (stemleftheight) hat
-            // in der Zeile die Länge des linken Eintrags: Direction 17, Traffic 13.
-            templ = "Track1.Direction(SHORT)"; // gleiche Zeile auf der linken Seite
+            // Stairs: each line lower is 24 further out (left x -51, y +24: Track 152,47 · Direction 101,71 · Traffic 50,95 ·
+            // Laps 9,119). Right records 326,47 · weather 377,71 · time of day 428,95; the connecting line (stemleftheight) has
+            // the length of the left entry in that line: Direction 17, Traffic 13.
+            templ = "Track1.Direction(SHORT)"; // same line on the left side
             templTime = "Track1.Traffic";
             pos = &g_posLocation;
             posTime = &g_posTimeLocation;
@@ -1148,7 +1148,7 @@ namespace
         }
         if (!changed)
         {
-            Log("Wetter: %s: Vorbild %s nicht gefunden oder Eintraege schon da", path, templ);
+            Log("Weather: %s: template %s not found or the entries are already there", path, templ);
             return block;
         }
         using AllocFn = void * (__cdecl *)(const char * name, int size, unsigned pool);
@@ -1160,7 +1160,7 @@ namespace
         }
         std::memcpy(fresh, text.data(), text.size());
         reinterpret_cast<FreeFn>(kMemFree)(block);
-        Log("Wetter: Menuepunkt in %s eingefuegt (%d -> %u Byte)", path, size, static_cast<unsigned>(text.size()));
+        Log("Weather: menu item put into %s (%d -> %u bytes)", path, size, static_cast<unsigned>(text.size()));
         return fresh;
     }
 
@@ -1193,7 +1193,7 @@ namespace
 {
     bool g_installed = false;
 
-    // Alle Werte aus [Weather] und [Wet]. Beim Neuladen (lfsp_weather::Reload) ebenso.
+    // All values from [Weather] and [Wet]. The same on a reload (lfsp_weather::Reload).
     void ReadConfig(const char * ini)
     {
         g_stormOn = IniInt("Weather", "Storm", 1, ini) != 0;
@@ -1282,23 +1282,23 @@ namespace
             g_meltSpeed = wet("MeltSpeed", "0.005", 0.0001f, 10.0f);
             g_startSnow = wet("StartSnowCover", "0.6", 0.0f, 1.0f);
             g_wetLog = g_logOn != 0;
-            Log("Wetter: Haftung aus Naesse %d (ab %.1f ganz, sonst fest nach Modus)", g_wetOn && g_gripWet ? 1 : 0, kGripFull);
-            Log("Wetter: Naesse %d (nass %.3f/s, trocken %.3f/s, Start %.2f), Schneedecke (%.4f/s, Abbau %.4f/s, Start %.2f), Log %d",
+            Log("Weather: grip from wetness %d (fully from %.1f, else fixed by mode)", g_wetOn && g_gripWet ? 1 : 0, kGripFull);
+            Log("Weather: wetness %d (wet %.3f/s, dry %.3f/s, start %.2f), snow cover (%.4f/s, melt %.4f/s, start %.2f), log %d",
                 g_wetOn ? 1 : 0, g_wetSpeed, g_drySpeed, g_startWet, g_snowSpeed, g_meltSpeed, g_startSnow, g_wetLog ? 1 : 0);
         }
-        Log("Wetter: Modus %d, Tageszeit %d, Menue %d, Regen %.2f, Schnee %.2f, Abdeckung %d (%.1f s), Tropfen %d (Wind %.2f, %.0f-%.0f km/h, "
-            "Rutschen %.2f)",
+        Log("Weather: mode %d, time of day %d, menu %d, rain %.2f, snow %.2f, cover %d (%.1f s), drops %d (wind %.2f, %.0f-%.0f km/h, "
+            "slide %.2f)",
             g_mode, g_timeMode, g_menu, g_rainAmount, g_snowAmount, g_coverOn, g_coverFade, g_dropsOn, g_dropWind, g_windStart,
             g_windFull, g_dropSlide);
-        Log("Wetter: Gewitter Licht %.2f %.2f %.2f, Himmel %.2f %.2f %.2f", g_thunderWorld[0], g_thunderWorld[1], g_thunderWorld[2],
+        Log("Weather: thunderstorm light %.2f %.2f %.2f, sky %.2f %.2f %.2f", g_thunderWorld[0], g_thunderWorld[1], g_thunderWorld[2],
             g_thunderSky[0], g_thunderSky[1], g_thunderSky[2]);
-        Log("Wetter: Sturm %d (Regen %.2f, Licht %.2f %.2f %.2f, Himmel %.2f %.2f %.2f, Nebel %.2f, Fahrtwind x%.2f), Blitze %.0f-%.0f s "
-            "(Welt %.2f, Himmel %.2f), Donner %d (%.1f-%.1f s), Schnee-Weiss %.2f (Entsaettigen %.2f, Neigung %.2f, Test %d)",
+        Log("Weather: storm %d (rain %.2f, light %.2f %.2f %.2f, sky %.2f %.2f %.2f, fog %.2f, airflow x%.2f), lightning %.0f-%.0f s "
+            "(world %.2f, sky %.2f), thunder %d (%.1f-%.1f s), snow white %.2f (desaturate %.2f, slope %.2f, test %d)",
             g_stormOn ? 1 : 0, g_stormRain, g_stormWorld[0], g_stormWorld[1], g_stormWorld[2], g_stormSky[0], g_stormSky[1], g_stormSky[2],
             g_stormFog, g_stormDropWind, g_lightMin, g_lightMax, g_lightWorld, g_lightSky, g_thunderOn ? 1 : 0, g_thunderMin, g_thunderMax,
             g_snowWhite, g_snowDesat, g_snowSlope, g_snowDebug);
-        Log("Wetter: Haftung %d (Regen %.2f, Schnee %.2f, Sturm %.2f, KI %d), Auto: Schnee %.2f (%.0f s, Abbau %.0f s), Tropfen %.2f "
-            "(nass %.0f s, trocken %.0f s, unter Dach %.0f s, Fahrtwind %.2f s bei 80 km/h ab %.0f km/h)",
+        Log("Weather: grip %d (rain %.2f, snow %.2f, storm %.2f, AI %d), car: snow %.2f (%.0f s, melt %.0f s), drops %.2f "
+            "(wet %.0f s, dry %.0f s, under a roof %.0f s, airflow %.2f s at 80 km/h from %.0f km/h)",
             g_gripOn ? 1 : 0, g_gripRain, g_gripSnow, g_gripStorm, g_gripAi ? 1 : 0, g_carSnowMax, g_carSnowTime, g_carSnowMelt,
             g_carDrops, g_carWetTime, g_carDryTime, g_carDryRoof, g_carBlowTime, g_carBlowFrom);
     }
@@ -1310,7 +1310,7 @@ void lfsp_weather::Install(const char * ini, LogFn log)
     g_ini = ini;
     if (!IniInt("Weather", "Enabled", 1, ini))
     {
-        Log("Wetter: aus");
+        Log("Weather: off");
         return;
     }
     g_installed = true;
@@ -1318,38 +1318,38 @@ void lfsp_weather::Install(const char * ini, LogFn log)
     BuildWeatherList();
 
     static const unsigned char kSkyBytes[] = { 0x51, 0x56, 0x8B, 0xF1, 0x8B, 0x46, 0x50 };
-    PatchJump("Regen (Sky_InterpLerp18)", kSkyRain, kSkyBytes, sizeof(kSkyBytes), reinterpret_cast<void *>(&SkyRainHook));
-    PatchJump("Schnee (Sky_InterpLerp20)", kSkySnow, kSkyBytes, sizeof(kSkyBytes), reinterpret_cast<void *>(&SkySnowHook));
+    PatchJump("rain (Sky_InterpLerp18)", kSkyRain, kSkyBytes, sizeof(kSkyBytes), reinterpret_cast<void *>(&SkyRainHook));
+    PatchJump("snow (Sky_InterpLerp20)", kSkySnow, kSkyBytes, sizeof(kSkyBytes), reinterpret_cast<void *>(&SkySnowHook));
     if (g_dropsOn)
     {
-        PatchCall("Scheibentropfen", kDropsTickCall, kDropsTick, reinterpret_cast<void *>(&DropsTickHook));
+        PatchCall("windscreen drops", kDropsTickCall, kDropsTick, reinterpret_cast<void *>(&DropsTickHook));
     }
     if (g_dropCockpit)
     {
-        PatchCall("Scheibentropfen im Cockpit (CarDropCockpit, B2)", kShieldCall, kShieldDraw, reinterpret_cast<void *>(&ShieldDrawHook));
+        PatchCall("windscreen drops in the cockpit (CarDropCockpit, B2)", kShieldCall, kShieldDraw, reinterpret_cast<void *>(&ShieldDrawHook));
     }
     if (g_gripOn)
     {
         static const unsigned char kGripBytes[] = { 0x83, 0xEC, 0x08, 0x53, 0x55 };
         static const unsigned char kPlanBytes[] = { 0x55, 0x8B, 0xEC, 0x83, 0xEC, 0x3C };
-        InstallHook("Haftung (Sim_UpdateWheelGrip)", kWheelGrip, kGripBytes, sizeof(kGripBytes),
+        InstallHook("grip (Sim_UpdateWheelGrip)", kWheelGrip, kGripBytes, sizeof(kGripBytes),
                     reinterpret_cast<void *>(&WheelGripHook), reinterpret_cast<void **>(&g_origWheelGrip));
         if (g_gripAi)
         {
-            InstallHook("KI-Tempo (AI_PlanRaceSpeed)", kPlanRaceSpeed, kPlanBytes, sizeof(kPlanBytes),
+            InstallHook("AI speed (AI_PlanRaceSpeed)", kPlanRaceSpeed, kPlanBytes, sizeof(kPlanBytes),
                         reinterpret_cast<void *>(&PlanSpeedHook), reinterpret_cast<void **>(&g_origPlanSpeed));
         }
     }
-    if (true) // immer: die Wahl kann im Menü wechseln
+    if (true) // always: the choice can change in the menu
     {
         static const unsigned char kSelectBytes[] = { 0x83, 0xEC, 0x10, 0x8B, 0x44, 0x24, 0x14 };
-        InstallHook("Rennstart-Spec (Zufall, Tageszeit)", kSelectSpec, kSelectBytes, sizeof(kSelectBytes),
+        InstallHook("race start spec (random, time of day)", kSelectSpec, kSelectBytes, sizeof(kSelectBytes),
                     reinterpret_cast<void *>(&SelectSpecHook), reinterpret_cast<void **>(&g_origSelectSpec));
     }
     {
         static const unsigned char kClearBytes[] = { 0xC6, 0x05, 0x28, 0x8A, 0x62, 0x00, 0x00 };
         static void * dummy = nullptr;
-        InstallHook("Nachtflag loeschen", 0x4B68E7, kClearBytes, sizeof(kClearBytes),
+        InstallHook("clear the night flag", 0x4B68E7, kClearBytes, sizeof(kClearBytes),
                     reinterpret_cast<void *>(&ClearNightHook), &dummy);
     }
     if (g_menu)
@@ -1360,21 +1360,21 @@ void lfsp_weather::Install(const char * ini, LogFn log)
                                     reinterpret_cast<void *>(&TrackInitHook));
         const bool cleanup = init && PatchSlot("FEdaTrack Cleanup", kTrackVtable + 8, kTrackCleanup,
                                                reinterpret_cast<void *>(&TrackCleanupHook));
-        const bool texts = cleanup && InstallHook("FE-Texte", kGetString, kGetStringBytes, sizeof(kGetStringBytes),
+        const bool texts = cleanup && InstallHook("FE texts", kGetString, kGetStringBytes, sizeof(kGetStringBytes),
                                                   reinterpret_cast<void *>(&GetStringHook),
                                                   reinterpret_cast<void **>(&g_origGetString));
-        g_menuReady = texts && InstallHook("Layout laden", kGameLoad, kGameLoadBytes, sizeof(kGameLoadBytes),
+        g_menuReady = texts && InstallHook("layout load", kGameLoad, kGameLoadBytes, sizeof(kGameLoadBytes),
                                            reinterpret_cast<void *>(&GameLoadHook),
                                            reinterpret_cast<void **>(&g_origGameLoad));
         if (cleanup && !g_menuReady)
         {
-            Log("Wetter: Menuepunkt fehlt (Hook fehlgeschlagen), Accessor wird trotzdem angelegt");
+            Log("Weather: menu item missing (hook failed), the accessor is made anyway");
         }
     }
 }
 
-// Nacht-Abdunkeln für dx11z (doc/PLAN.md 15.1): Faktor je Farbkanal für die Welt. 1 = aktiv (Rennen, „Nacht“ auf
-// einer Strecke, die das Spiel bei Tag zeigt), 0 = nichts tun.
+// Night darkening for dx11z (doc/PLAN.md 15.1): factor per colour channel for the world. 1 = active (race, "night" on
+// a track that the game shows by day), 0 = do nothing.
 extern "C" __declspec(dllexport) int LfspNightGrade(float * rgb)
 {
     if (!lfsp_weather::NightGradeActive(rgb))
@@ -1389,8 +1389,8 @@ void lfsp_weather::NoteFrontend()
     g_rollFresh = true;
 }
 
-// [General] ReloadKey: Zahlenwerte neu lesen. Wahl im Menü (Mode, TimeMode), Menüpunkte und Schalter, die Hooks
-// brauchen (Storm, Drops, Grip, GripAi), bleiben bis zum Neustart.
+// [General] ReloadKey: read the numbers again. Menu choice (Mode, TimeMode), menu items and switches that need hooks
+// (Storm, Drops, Grip, GripAi) stay until the restart.
 void lfsp_weather::Reload()
 {
     if (!g_installed)
@@ -1413,11 +1413,11 @@ void lfsp_weather::Reload()
     g_posQuick = posQ;
     g_posTimeLocation = posTL;
     g_posTimeQuick = posTQ;
-    Log("Wetter: Werte neu gelesen (Modus, Tageszeit, Menue und Schalter bleiben)");
+    Log("Weather: values read again (mode, time of day, menu and switches stay)");
 }
 
-// Für das Verdeck der Gegner (lfsp.cpp, OpponentRoofs 1): 1 = nass, Schnee oder Nacht, 0 = trocken bei Tag,
-// -1 = Wetter dieses Rennens noch nicht abgefragt. Ohne [Weather] nur nach dem Nachtflag der Strecke.
+// For the roofs of the opponents (lfsp.cpp, OpponentRoofs 1): 1 = wet, snow or night, 0 = dry by day,
+// -1 = weather of this race not queried yet. Without [Weather] only by the night flag of the track.
 int lfsp_weather::RoofHint()
 {
     const bool night = g_nightForce == 1 || *reinterpret_cast<const unsigned char *>(0x628A28) != 0;
@@ -1443,8 +1443,8 @@ bool lfsp_weather::NightGradeActive(float * rgb)
     return true;
 }
 
-// dx11z: 1, wenn im Rennen „Nacht“ auf einer Strecke gilt, die das Spiel selbst bei Tag zeigt. Das Nachtflag ist dort
-// gesetzt, aber die Streckenschichten für das Scheinwerferlicht (LayerVertexLight) fehlen; dx11z nimmt dann den Tag-Pfad.
+// dx11z: 1 if "night" applies in the race on a track that the game itself shows by day. The night flag is set there,
+// but the track layers for the headlight light (LayerVertexLight) are missing; dx11z then takes the day path.
 extern "C" __declspec(dllexport) int LfspNightSynthetic()
 {
     return lfsp_weather::NightSynthetic() ? 1 : 0;
@@ -1455,7 +1455,7 @@ bool lfsp_weather::NightSynthetic()
     return g_nightSynthetic && *reinterpret_cast<const int *>(kFeGlobal) == 0;
 }
 
-// dx11z (Build 9e): je 3 Werte Welt, Himmel, Leuchtsprites. 1 = Abdunkeln aktiv.
+// dx11z (build 9e): 3 values each for world, sky, light sprites. 1 = darkening active.
 extern "C" __declspec(dllexport) int LfspNightGradeEx(float * out)
 {
     return lfsp_weather::NightGradeEx(out) ? 1 : 0;
@@ -1471,15 +1471,15 @@ bool lfsp_weather::NightGradeEx(float * out)
     for (int i = 0; i < 3; ++i)
     {
         out[i] = world[i];
-        out[3 + i] = 1.0f + (world[i] - 1.0f) * g_skyDarken; // Himmel: nur ein Teil des Welt-Faktors, bleibt bläulich
+        out[3 + i] = 1.0f + (world[i] - 1.0f) * g_skyDarken; // sky: only a part of the world factor, stays bluish
         out[6 + i] = g_lightBoost;
     }
     return true;
 }
 
-// dx11z (Wetter w1): einmal je Bild. out[0…2] Faktor Welt, [3…5] Faktor Himmel (Sturm, Blitz), [6] Nebel-Exponent,
-// [7] Schnee-Weiß (0 = aus), [8] Entsättigen, [9] Neigung (0 gleichmäßig … 1 nur Flächen nach oben), [10] Testbild,
-// [11…13] Schneefarbe, [14] Blitz 0…1, [15] Modus. 1 = etwas davon aktiv.
+// dx11z (weather w1): once per frame. out[0…2] factor world, [3…5] factor sky (storm, flash), [6] fog exponent,
+// [7] snow white (0 = off), [8] desaturate, [9] slope (0 even … 1 only surfaces facing up), [10] test picture,
+// [11…13] snow colour, [14] flash 0…1, [15] mode. 1 = something of it is active.
 extern "C" __declspec(dllexport) int LfspWeatherFx(float * out)
 {
     return lfsp_weather::WeatherFx(out) ? 1 : 0;
@@ -1519,7 +1519,7 @@ bool lfsp_weather::WeatherFx(float * out)
         }
         else if (static_cast<int>(now - g_flashNext) >= 0)
         {
-            // Neuer Blitz: 1 bis 3 Stöße, der erste am hellsten
+            // New flash: 1 to 3 pulses, the first is the brightest
             g_flashStart = now;
             g_pulseCount = 1 + static_cast<int>(Roll(3));
             float at = 0.0f;
@@ -1532,8 +1532,8 @@ bool lfsp_weather::WeatherFx(float * out)
             g_flashNext = now + static_cast<DWORD>(1000.0f * (g_lightMin + (g_lightMax - g_lightMin) * Roll(1000) / 999.0f));
             if (g_thunderOn)
             {
-                // Takte bis zum Donner (64 je Sekunde): Snd_QueueThunder wartet 0x87 − abzug Takte, Snd_PlayQueued
-                // (Snd_RaceTick) lädt die Probe in der Wartezeit vor und spielt sie dann.
+                // Ticks until the thunder (64 per second): Snd_QueueThunder waits 0x87 − deduction ticks, Snd_PlayQueued
+                // (Snd_RaceTick) preloads the sample during the wait and then plays it.
                 const float delay = g_thunderMin + (g_thunderMax - g_thunderMin) * Roll(1000) / 999.0f;
                 const int ticks = static_cast<int>(delay * 64.0f) + 2;
                 using ThunderFn = void (__cdecl *)(int reduction, int pan);
@@ -1541,7 +1541,7 @@ bool lfsp_weather::WeatherFx(float * out)
             }
             if (g_logOn)
             {
-                Log("Wetter: Blitz (%d Stoesse), naechster in %.1f s", g_pulseCount, (g_flashNext - now) / 1000.0f);
+                Log("Weather: flash (%d pulses), next in %.1f s", g_pulseCount, (g_flashNext - now) / 1000.0f);
             }
         }
         const float t = (now - g_flashStart) / 1000.0f;
@@ -1564,7 +1564,7 @@ bool lfsp_weather::WeatherFx(float * out)
             }
         }
     }
-    // Schnee-Weiß bei Schnee aus dem Menü oder auf einer Schneestrecke (Wetterspur), nicht bei Regen oder Sturm
+    // Snow white with snow from the menu or on a snow track (weather track), not in rain or storm
     const float snow = g_effMode == 2 ? 1.0f : g_effMode == 0 ? std::fmin(g_rawSnow * 2.0f, 1.0f) : 0.0f;
     if (g_snowWhite > 0.0f && snow > 0.0f)
     {
@@ -1580,8 +1580,8 @@ bool lfsp_weather::WeatherFx(float * out)
     return active;
 }
 
-// dx11z (Wetter w2): einmal je Bild, für den Reflexionsdurchgang der Autos. out[0] Schnee auf dem Auto 0…1, [1] Tropfen
-// (Dichte × Nässe) 0…1, [2] Zeit in Sekunden (Tropfen erscheinen und vergehen), [3] SnowDebug, [4…7] frei. 1 = etwas davon aktiv.
+// dx11z (weather w2): once per frame, for the reflection pass of the cars. out[0] snow on the car 0…1, [1] drops
+// (density × wetness) 0…1, [2] time in seconds (drops appear and fade), [3] SnowDebug, [4…7] free. 1 = something active.
 extern "C" __declspec(dllexport) int LfspWeatherCar(float * out)
 {
     return lfsp_weather::WeatherCar(out) ? 1 : 0;
@@ -1601,7 +1601,7 @@ bool lfsp_weather::WeatherCar(float * out)
     const DWORD now = timeGetTime();
     const float dt = g_carTick ? std::fmin((now - g_carTick) / 1000.0f, 0.5f) : 0.0f;
     g_carTick = now;
-    // Schnee fällt (Menü oder Schneestrecke): steigt bis CarSnow; sonst Abbau, bei Regen doppelt so schnell
+    // Snow falls (menu or snow track): rises up to CarSnow; else it melts, twice as fast in rain
     const bool snowing = g_lastSnow > 0.05f;
     const bool raining = g_lastRain > 0.05f;
     if (g_carSnowMax > 0.0f)
@@ -1615,12 +1615,12 @@ bool lfsp_weather::WeatherCar(float * out)
             g_carSnow = std::fmax(g_carSnow - dt * g_carSnowMax / g_carSnowMelt * (raining ? 2.0f : 1.0f), 0.0f);
         }
     }
-    // B2c (REFLEXION-WETTER.md 15.3s): ohne Regen, auch unter Abdeckung (Tunnel, Brücke: g_lastRain enthält g_cover),
-    // kommen keine neuen Tropfen dazu: die Tropfenuhr steht (kein neuer Lebenszyklus der Perlen), die Dichte sinkt.
-    // Fahrtwind bläst sie ab CarDropBlowFrom weg, Stärke wie der Staudruck quadratisch im Tempo: Rate 1/CarDropBlowTime
-    // bei 80 km/h, höchstens das Vierfache (Vorgaben 20 km/h, 1,1 s: 80 km/h nach 2,5 s etwa 10 %, 120 km/h nach 1 s
-    // etwa 8 %). Dazu das Abtrocknen in CarDryTime, unter Abdeckung (g_cover) in CarDryRoofTime.
-    // Tempo = Kamera (Abdeckungs-Probe), sonst das der Scheibentropfen des Spiels.
+    // B2c (REFLEXION-WETTER.md 15.3s): without rain, also under cover (tunnel, bridge: g_lastRain holds g_cover),
+    // no new drops come: the drop clock stands (no new life cycle of the beads), the density sinks.
+    // The airflow blows them away from CarDropBlowFrom, strength like the dynamic pressure, square in the speed: rate
+    // 1/CarDropBlowTime at 80 km/h, at most four times (defaults 20 km/h, 1.1 s: 80 km/h after 2.5 s about 10 %, 120 km/h
+    // after 1 s about 8 %). Plus drying in CarDryTime, under cover (g_cover) in CarDryRoofTime.
+    // Speed = camera (cover probe), else that of the game's windscreen drops.
     const float vx = g_coverHave ? g_coverVel[0] : 0.0f;
     const float vz = g_coverHave ? g_coverVel[2] : 0.0f;
     const float kmh = (g_coverHave ? std::sqrt(vx * vx + vz * vz) : g_speed) * 3.6f;
@@ -1643,13 +1643,13 @@ bool lfsp_weather::WeatherCar(float * out)
         }
         if (raining != g_carRainPrev && dt > 0.0f)
         {
-            Log("Autotropfen (B2c): %s, Naesse %.2f, %.0f km/h, Regen %.2f, Abdeckung %.2f", raining ? "Regen wieder" : "kein Regen",
+            Log("Car drops (B2c): %s, wetness %.2f, %.0f km/h, rain %.2f, cover %.2f", raining ? "rain again" : "no rain",
                 g_carWet, kmh, g_lastRain, g_cover);
             g_carDryLogged = raining;
         }
         if (!raining && !g_carDryLogged && g_carWet < 0.1f)
         {
-            Log("Autotropfen (B2c): unter 10 %% Naesse, %.0f km/h", kmh);
+            Log("Car drops (B2c): below 10 %% wetness, %.0f km/h", kmh);
             g_carDryLogged = true;
         }
         g_carRainPrev = raining;
@@ -1661,13 +1661,13 @@ bool lfsp_weather::WeatherCar(float * out)
     out[0] = g_carSnow;
     out[1] = g_carDrops * g_carWet;
     out[2] = g_carDropClock;
-    out[3] = static_cast<float>(g_snowDebug); // 3 = Testbild „oben“ am Auto (dx11z)
+    out[3] = static_cast<float>(g_snowDebug); // 3 = test picture "up" on the car (dx11z)
     return out[0] > 0.0f || out[1] > 0.0f || g_snowDebug == 3;
 }
 
-// dx11z (16.1): einmal je Bild. out[0] Regen, [1] Schnee (nach Menü/Sturm, vor der Abdeckung), [2] Nässe der Strecke 0…1,
-// [3] Schneedecke 0…1, [4] Abdeckung über der Kamera (0 offen, 1 Dach), [5] Windstärke (0, Sturm: StormDropWind),
-// [6] frei, [7] Zeit seit Rennstart in s (Spieltakt). 1 = [Wet] Enabled und im Rennen.
+// dx11z (16.1): once per frame. out[0] rain, [1] snow (after menu/storm, before the cover), [2] wetness of the track 0…1,
+// [3] snow cover 0…1, [4] cover above the camera (0 open, 1 roof), [5] wind strength (0, storm: StormDropWind),
+// [6] free, [7] time since the race start in s (game tick). 1 = [Wet] Enabled and in the race.
 extern "C" __declspec(dllexport) int LfspWeatherState(float * out)
 {
     return lfsp_weather::WeatherState(out) ? 1 : 0;
@@ -1693,7 +1693,7 @@ bool lfsp_weather::WeatherState(float * out)
     return true;
 }
 
-// Die Exporte müssen zu den Typen in lfsp_api.h passen, die dx11z benutzt.
+// The exports must match the types in lfsp_api.h that dx11z uses.
 static_assert(std::is_same_v<decltype(&LfspNightGrade), LfspNightGradeFn>);
 static_assert(std::is_same_v<decltype(&LfspNightSynthetic), LfspNightSyntheticFn>);
 static_assert(std::is_same_v<decltype(&LfspNightGradeEx), LfspNightGradeExFn>);

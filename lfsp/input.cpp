@@ -4,7 +4,7 @@
 
 namespace lfsp
 {
-    // ---- Tasten ----
+    // ---- Keys ----
     bool GameInForeground()
     {
         HWND fg = GetForegroundWindow();
@@ -13,7 +13,7 @@ namespace lfsp
         return pid == GetCurrentProcessId();
     }
 
-    // Taste gedrückt und das Spielfenster vorn (sonst wirkt sie auch beim Tippen in anderen Programmen)
+    // Key held and the game window in front (else it also works when typing in other programs)
     bool GameKeyDown(int vk)
     {
         return vk != 0 && GameInForeground() && (GetAsyncKeyState(vk) & 0x8000) != 0;
@@ -27,19 +27,19 @@ namespace lfsp
         return pressed;
     }
 
-    // Menü: Beim Tippen (Fahrername, Spielstand) sollen F und V nicht Fenster oder Verdeck schalten. Im Menü gilt
-    // ein Druck erst, wenn kTypingGapMs davor und danach keine andere Zeichentaste kam; geschaltet wird darum
-    // kTypingGapMs später. Im Rennen sofort.
+    // Menu: when typing (driver name, save game) F and V should not switch windows or roof. In the menu a press
+    // only counts if no other character key came kTypingGapMs before and after it; so the switch happens
+    // kTypingGapMs later. In the race at once.
     constexpr DWORD kTypingGapMs = 400;
-    DWORD g_charKeyTick[256] = {}; // letzter Druck je Zeichentaste (GetTickCount | 1), 0 = noch keiner
+    DWORD g_charKeyTick[256] = {}; // last press per character key (GetTickCount | 1), 0 = none yet
     bool g_charKeyDown[256] = {};
-    DWORD g_windowPending = 0;     // Zeitpunkt des Drucks im Menü, 0 = keiner
+    DWORD g_windowPending = 0;     // time of the press in the menu, 0 = none
     DWORD g_roofPending = 0;
 
     bool IsCharKey(int vk)
     {
-        // Satzzeichen-Tasten (VK_OEM_1..VK_OEM_3 = 0xBA..0xC0, VK_OEM_4..VK_OEM_8 = 0xDB..0xDF, VK_OEM_102 = 0xE2)
-        // tippen ebenfalls Zeichen, seit lfsp_keys.h ihre Namen kennt
+        // Punctuation keys (VK_OEM_1..VK_OEM_3 = 0xBA..0xC0, VK_OEM_4..VK_OEM_8 = 0xDB..0xDF, VK_OEM_102 = 0xE2)
+        // also type characters, since lfsp_keys.h knows their names
         return (vk >= 'A' && vk <= 'Z') || (vk >= '0' && vk <= '9') || vk == VK_SPACE || vk == VK_BACK ||
                (vk >= VK_OEM_1 && vk <= VK_OEM_3) || (vk >= VK_OEM_4 && vk <= VK_OEM_8) || vk == VK_OEM_102;
     }
@@ -99,7 +99,7 @@ namespace lfsp
             else
             {
                 ++g_windowToggles;
-                Log("Fenster-Taste gedrueckt (%s)", fe ? "Menue" : "Rennen");
+                Log("Window key pressed (%s)", fe ? "menu" : "race");
             }
         }
         if (KeyPressed(g_roofKey, g_roofKeyDown))
@@ -111,7 +111,7 @@ namespace lfsp
             else
             {
                 ++g_roofToggles;
-                Log("Verdeck-Taste gedrueckt (%s)", fe ? "Menue" : "Rennen");
+                Log("Roof key pressed (%s)", fe ? "menu" : "race");
             }
         }
         if (!fe)
@@ -122,12 +122,12 @@ namespace lfsp
         {
             if (TypedNear(g_windowKey, g_windowPending))
             {
-                Log("Fenster-Taste im Menue beim Tippen, nicht geschaltet");
+                Log("Window key in the menu while typing, not switched");
             }
             else
             {
                 ++g_windowToggles;
-                Log("Fenster-Taste gedrueckt (Menue)");
+                Log("Window key pressed (menu)");
             }
             g_windowPending = 0;
         }
@@ -135,12 +135,12 @@ namespace lfsp
         {
             if (TypedNear(g_roofKey, g_roofPending))
             {
-                Log("Verdeck-Taste im Menue beim Tippen, nicht geschaltet");
+                Log("Roof key in the menu while typing, not switched");
             }
             else
             {
                 ++g_roofToggles;
-                Log("Verdeck-Taste gedrueckt (Menue)");
+                Log("Roof key pressed (menu)");
             }
             g_roofPending = 0;
         }

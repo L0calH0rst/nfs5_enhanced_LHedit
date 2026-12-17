@@ -4,151 +4,151 @@
 
 namespace lfsp
 {
-    // ---- Konfiguration ----
+    // ---- Settings ----
 
     int g_measure     = 0;
     int g_windowKey   = 'F';
     int g_roofKey     = 'V';
     int g_roofTimeMs  = 2200;
-    int g_applyTo     = 0; // 0 = im Rennen nur Spielerauto, 1 = alle Autos
-    // Geräusche über MCI (WAV und MP3, mehrere gleichzeitig); Dateien relativ zum Plugin-Ordner
+    int g_applyTo     = 0; // 0 = in the race only the player car, 1 = all cars
+    // Sounds through MCI (WAV and MP3, several at the same time); files relative to the plugin folder
     std::string g_soundDir;
-    std::string g_roofOpenSound  = "lfsp_roof_open.wav";  // fesfx.bnk Nr. 14
-    std::string g_roofCloseSound = "lfsp_roof_close.wav"; // fesfx.bnk Nr. 15
+    std::string g_roofOpenSound  = "lfsp_roof_open.wav";  // fesfx.bnk no. 14
+    std::string g_roofCloseSound = "lfsp_roof_close.wav"; // fesfx.bnk no. 15
     std::string g_windowSound    = "lfsp_window.wav";
-    int g_roofVolume   = 40; // Prozent
+    int g_roofVolume   = 40; // percent
     int g_windowVolume = 50;
-    int g_roofInMenu  = 0; // 1 = Verdeck-Taste auch im Menü (das Menü setzt am Ende seinen eigenen Stand)
-    bool g_soundFollowGame = true; // Geräusche mit dem Effekte-Regler des Spiels (0x5D1744) und leiser mit Abstand
-    float g_soundDistance = 4.0f;  // bis zu diesem Abstand Hörer–Auto volle Lautstärke (m), darüber ∝ 1/Abstand
-    int g_oppRoofs = 1;            // Verdeck der Gegner: 0 Spiel, 1 nach Wetter und Tageszeit, 2 Zufall
-    int g_oppRoofsOpen = 80;       // OpponentRoofs 1: Anteil offener Verdecke im Trockenen bei Tag (%)
-    int g_reloadKey = VK_END;      // lfsp.ini neu laden, 0 = keine Taste (F5 blendet im Spiel das HUD aus)
+    int g_roofInMenu  = 0; // 1 = roof key also in the menu (at the end the menu sets its own state)
+    bool g_soundFollowGame = true; // sounds follow the game's effects slider (0x5D1744) and get quieter with distance
+    float g_soundDistance = 4.0f;  // full volume up to this listener–car distance (m), beyond it ∝ 1/distance
+    int g_oppRoofs = 1;            // roofs of the opponents: 0 game, 1 by weather and time of day, 2 random
+    int g_oppRoofsOpen = 80;       // OpponentRoofs 1: share of open roofs when dry by day (%)
+    int g_reloadKey = VK_END;      // reload lfsp.ini, 0 = no key (F5 hides the HUD in the game)
     bool g_reloadKeyDown = false;
-    int g_smokeInfoKey = 0;        // [Debug] SmokeInfoKey: Reifenrauch-Anzeige in dx11z, 0 = keine Taste
+    int g_smokeInfoKey = 0;        // [Debug] SmokeInfoKey: tyre smoke panel in dx11z, 0 = no key
     bool g_smokeInfoKeyDown = false;
-    int g_configGeneration = 0;    // Zähler der Neuladungen (Export LfspConfigGeneration für dx11z)
+    int g_configGeneration = 0;    // counter of the reloads (export LfspConfigGeneration for dx11z)
     std::string g_iniPath;
-    // Scheiben-Animation (8.3e): beim Öffnen absenken, dann Variante "offen"; beim Schließen umgekehrt
-    int g_windowAnimate   = 1;     // 0 = Scheiben ohne Bewegung umschalten
-    int g_windowAxis      = 1;     // Achse "oben" der Modelldaten (y, Log v4a)
-    int g_windowDownSign  = -1;    // Richtung "unten" auf dieser Achse
-    float g_windowDepth   = 1.05f; // Weg in Scheibenhöhen (etwas mehr als 1: Oberkante verschwindet sicher in der Tür)
-    int g_windowTimeMs    = 1200;  // Dauer für den ganzen Weg
-    int g_windowSideAxis  = 0;     // Querachse (x): Scheibe folgt beim Absenken ihrer Neigung
-    float g_windowTilt    = 1.0f;  // Anteil der gemessenen Neigung (0 = senkrecht nach unten)
-    float g_windowSink    = 0.33f; // so weit (Scheibenhöhen) darf die Unterkante unter die Brüstung sinken
-    float g_windowForward = 0.15f; // Versatz nach vorn (Scheibenhöhen) am Ende des Wegs der Oberkante
-    int g_windowForwardSign = -1;  // Richtung "vorn" auf der Längsachse (z; Heckspoiler Boxster bei z +1,9)
-    std::map< std::string, WindowValues > g_openValues; // Schlüssel "964.1" = Fahrzeug.[styleN]
+    // Window animation (8.3e): when opening lower the glass, then the variant "open"; when closing the other way
+    int g_windowAnimate   = 1;     // 0 = switch the windows without movement
+    int g_windowAxis      = 1;     // axis "up" of the model data (y, log v4a)
+    int g_windowDownSign  = -1;    // direction "down" on this axis
+    float g_windowDepth   = 1.05f; // way in window heights (a bit more than 1: the top edge surely goes into the door)
+    int g_windowTimeMs    = 1200;  // time for the whole way
+    int g_windowSideAxis  = 0;     // side axis (x): the glass follows its tilt while going down
+    float g_windowTilt    = 1.0f;  // share of the measured tilt (0 = straight down)
+    float g_windowSink    = 0.33f; // how far (window heights) the lower edge may sink below the belt line
+    float g_windowForward = 0.15f; // offset forward (window heights) at the end of the way of the top edge
+    int g_windowForwardSign = -1;  // direction "forward" on the long axis (z; rear spoiler Boxster at z +1.9)
+    std::map< std::string, WindowValues > g_openValues; // key "964.1" = car.[styleN]
 
     int g_colourByYear = 1;
-    // [World] TrackDetail (B19, doc/BUGS.md §16): 1 = Strecke immer in der feinsten Detailstufe,
-    // 2 = zusätzlich ohne Reichweiten-Grenze je Abschnitt
+    // [World] TrackDetail (B19, doc/BUGS.md §16): 1 = track always in the finest detail level,
+    // 2 = also without the range limit per section
     int g_trackDetail = 1;
-    // [World] TrackRange: Faktor auf die Reichweite je Abschnitt (nur TrackDetail = 1); als 1/Faktor² auf die Entfernung²
+    // [World] TrackRange: factor on the range per section (only TrackDetail = 1); as 1/factor² on the distance²
     float g_trackRange = 1.5f;
     float g_trackDistScale = 1.0f;
-    // [World] TrackRangeFollowsView (3C.4 F2, doc/BUGS.md §2.1): Reichweite je Abschnitt mit der Sichtweite D der
-    // gerade gezeichneten Ansicht mitziehen, Faktor f = max(Basis, D / 600); Basis = TrackRange (TrackDetail = 1)
-    // bzw. 1 (TrackDetail = 0). Die Reichweiten in den Daten sind auf D <= 600 m (Original) bemessen.
+    // [World] TrackRangeFollowsView (3C.4 F2, doc/BUGS.md §2.1): move the range per section with the view distance D
+    // of the view being drawn, factor f = max(base, D / 600); base = TrackRange (TrackDetail = 1)
+    // or 1 (TrackDetail = 0). The ranges in the data are made for D <= 600 m (original).
     int g_trackFollowView = 1;
-    // [World] TrackDiag (B21, doc/BUGS.md §18): 1 = vom Spiel verworfene Strecken-Objekte auf Taste protokollieren,
-    // 2 = zusätzlich zeichnen (wie deckende Objekte)
+    // [World] TrackDiag (B21, doc/BUGS.md §18): 1 = log the track objects that the game drops (on a key),
+    // 2 = also draw them (like covering objects)
     int g_trackDiag = 0;
     int g_trackDiagKey = 'G';
-    // [World] ClipDiag (B21): Dreieck-Clipper von EAGL (0x54C030/0x5498B0) gegenprüfen; verworfene sichtbare Dreiecke ins Log
+    // [World] ClipDiag (B21): check the triangle clipper of EAGL (0x54C030/0x5498B0); dropped visible triangles go to the log
     int g_clipDiag = 0;
-    bool g_guardBand = true; // [World] GuardBand (B15): Verwerfen erst am Guard-Band
-    float g_cullRadiusScale = 2.0f; // [World] CullRadiusScale (B15): Kugeltest der Objektauswahl mit größerem Radius
+    bool g_guardBand = true; // [World] GuardBand (B15): drop only at the guard band
+    float g_cullRadiusScale = 2.0f; // [World] CullRadiusScale (B15): sphere test of the object choice with a larger radius
 
     std::vector< YearColour > g_yearColours;
 
-    // [Lights] Fernlicht (9.10, doc/LICHT.md §8.4): Taste gedrückt halten; L ist im Spiel der Lichtschalter.
+    // [Lights] high beam (9.10, doc/LICHT.md §8.4): hold the key; in the game L is the light switch.
     int g_highKey = 'K';
     int g_highFadeMs = 90;
-    float g_highBeam = 0.0f;   // 0 = Abblendlicht, 1 = Fernlicht, weich überblendet
-    double g_highTick = -1.0;  // AnimNowMs beim letzten Bild, < 0 = noch keins
+    float g_highBeam = 0.0f;   // 0 = low beam, 1 = high beam, faded softly
+    double g_highTick = -1.0;  // AnimNowMs at the last frame, < 0 = none yet
     bool g_highLogged = false;
-    bool g_highDown = false;   // Taste gerade gedrückt (ohne Überblenden)
-    // Lichthupe öffnet Klappscheinwerfer (9.10e), ohne den Lichtschalter zu ändern
+    bool g_highDown = false;   // key held right now (without fading)
+    // The headlight flasher opens pop-up headlights (9.10e) without changing the light switch
     int g_flashPopUps = 1;
-    int g_signalsInSync = 1; // 11.5f: Blinker hinten (6/7) im Takt der vorderen statt gegenphasig
-    int g_thirdBrakeOnly = 1; // 11.5i: mittiges 3. Bremslicht nur beim Bremsen, nicht als Rücklicht bei Licht an
-    float g_highGlow = 1.6f;      // 9.10f: Glow der Scheinwerfer am Spielerauto bei Fernlicht × diesen Faktor
-    float g_lampBoost = 1.0f;     // Faktor für die gerade geprüfte Leuchte (LampTest → Glow 0x43CDD0)
-    // 9.11e: kleinste Größe des Scheinwerfer-Glows auf dem Bild (Pixel bei 1440 Zeilen, 0 = wie das Spiel)
+    int g_signalsInSync = 1; // 11.5f: rear indicators (6/7) in step with the front ones instead of opposite
+    int g_thirdBrakeOnly = 1; // 11.5i: centre 3rd brake light only when braking, not as a tail light with the lights on
+    float g_highGlow = 1.6f;      // 9.10f: glow of the headlights of the player car with high beam × this factor
+    float g_lampBoost = 1.0f;     // factor for the lamp being tested now (LampTest → glow 0x43CDD0)
+    // 9.11e: smallest size of the headlight glow on the screen (pixels at 1440 lines, 0 = as in the game)
     float g_glowMinSize = 2.0f;
-    bool g_lampHeadGlow = false;  // die gerade geprüfte Leuchte ist ein Scheinwerfer (LampTest → Glow 0x43CDD0)
-    float g_glowSize = 1.0f;      // Größenfaktor des laufenden Glows (0x43D26D, gilt auch für 0x43D284)
+    bool g_lampHeadGlow = false;  // the lamp being tested now is a headlight (LampTest → glow 0x43CDD0)
+    float g_glowSize = 1.0f;      // size factor of the current glow (0x43D26D, also applies to 0x43D284)
     int g_glowMinLogged = 0;
-    bool g_highBroken = false; // 11.5i: beide Scheinwerfer des Spielerautos kaputt, kein Fernlicht
-    int g_gaugesFollowLights = 1; // HUD-Instrumente folgen dem Lichtschalter (11.3)
-    unsigned char * g_flashCar = nullptr; // Auto, dessen Klappen LFSP gerade für die Lichthupe geöffnet hat
-    // [Camera] Cinematic (11.1) und Action (11.2), doc/KAMERA.md
-    int g_cineInCycle = 1;     // Cinematic als fünfte Ansicht der Kamerataste des Spiels (C)
-    int g_cineKey = 0;         // eigene Taste zum Umschalten, 0 = keine
-    int g_cineEngine = 1;      // Motor in Cinematic laut wie in der Wiederholung
-    float g_tvSoundDist = 3.0f; // Streckenkameras: Hörer genau so weit vom Auto (m), gleicher Pegel; 0 = Original
-    int g_sprayColour = -1;    // B29: RGB der Wasser-Gischt (WTSP), -1 = Original
-    int g_action = 1;          // Verfolgerkameras reagieren auf die Fahrt
-    int g_actionKey = 0;       // Taste: Action an/aus, 0 = keine
-    unsigned g_actionCams = (1u << 2) | (1u << 3) | (1u << 4); // Kameratypen mit Action-Verhalten (TailCam0..2)
-    float g_actSide = 1.0f;    // Seitversatz in Kurven, Meter bei voller Querbeschleunigung
-    float g_actLook = 7.0f;    // Blick in die Kurve, Grad bei voller Querbeschleunigung
-    float g_actHeight = 0.25f; // Kamera höher als im Spiel, Meter
-    float g_actBrake = 0.8f;   // Heranrücken beim Bremsen, Meter bei voller Verzögerung
-    float g_actBounce = 1.5f;  // Mitschwingen bei Sprüngen, Anteil (0 = aus)
-    float g_actFov = 0.25f;    // FOV-Zuwachs bei hoher Geschwindigkeit (Anteil)
-    float g_actShake = 1.0f;   // Wackeln auf unebenem Grund, Anteil (0 = aus)
-    float g_actRoll = 2.5f;    // Rollen zur Kurveninnenseite, Grad bei voller Querbeschleunigung
-    float g_actOvershoot = 0.5f; // Schwung beim Einlenken und Nachschwingen (0 = ohne, 2 = stark)
-    float g_actBuildUp = 1.2f; // Sekunden, bis der Kurven-Effekt beim Lenken aufgebaut ist
-    float g_actSpeedBoost = 0.35f; // Kurven-Effekte bei hohem Tempo stärker (Anteil)
-    float g_cockpitFov = 88.0f; // Innenansichten: FOV in Grad (Spiel: 75), 0 = unverändert
-    float g_replayMinFov = 30.0f; // Außenansichten/Wiederholung: Mindest-FOV in Grad, 0 = aus
+    bool g_highBroken = false; // 11.5i: both headlights of the player car broken, no high beam
+    int g_gaugesFollowLights = 1; // HUD gauges follow the light switch (11.3)
+    unsigned char * g_flashCar = nullptr; // car whose pop-ups LFSP has just opened for the headlight flasher
+    // [Camera] Cinematic (11.1) and Action (11.2), doc/KAMERA.md
+    int g_cineInCycle = 1;     // Cinematic as fifth view of the game's camera key (C)
+    int g_cineKey = 0;         // own key to switch, 0 = none
+    int g_cineEngine = 1;      // engine in Cinematic as loud as in the replay
+    float g_tvSoundDist = 3.0f; // track cameras: listener exactly this far from the car (m), same level; 0 = original
+    int g_sprayColour = -1;    // B29: RGB of the water spray (WTSP), -1 = original
+    int g_action = 1;          // chase cameras react to the driving
+    int g_actionKey = 0;       // key: Action on/off, 0 = none
+    unsigned g_actionCams = (1u << 2) | (1u << 3) | (1u << 4); // camera types with Action behaviour (TailCam0..2)
+    float g_actSide = 1.0f;    // side offset in corners, metres at full lateral acceleration
+    float g_actLook = 7.0f;    // look into the corner, degrees at full lateral acceleration
+    float g_actHeight = 0.25f; // camera higher than in the game, metres
+    float g_actBrake = 0.8f;   // move closer when braking, metres at full deceleration
+    float g_actBounce = 1.5f;  // swing along on jumps, share (0 = off)
+    float g_actFov = 0.25f;    // FOV increase at high speed (share)
+    float g_actShake = 1.0f;   // shake on rough ground, share (0 = off)
+    float g_actRoll = 2.5f;    // roll to the inside of the corner, degrees at full lateral acceleration
+    float g_actOvershoot = 0.5f; // swing when turning in and swinging back (0 = none, 2 = strong)
+    float g_actBuildUp = 1.2f; // seconds until the corner effect is built up when steering
+    float g_actSpeedBoost = 0.35f; // corner effects stronger at high speed (share)
+    float g_cockpitFov = 88.0f; // inside views: FOV in degrees (game: 75), 0 = unchanged
+    float g_replayMinFov = 30.0f; // outside views/replay: minimum FOV in degrees, 0 = off
     DWORD g_fovLogTick = 0;
-    float g_engineRoofBoost = 0.6f;    // Innenansicht: Motor lauter bei offenem Verdeck (Anteil)
-    float g_engineWindowBoost = 0.25f; // Innenansicht: Motor lauter bei offenen Fenstern (Anteil)
-    float g_actImpact = 1.0f;  // Stoß-Wackeln bei Aufprall und Landung, Anteil (0 = aus)
-    int g_actWallCheck = 1;    // Action-Versatz noch einmal gegen die Streckenwände prüfen (wie Game_CamView)
+    float g_engineRoofBoost = 0.6f;    // inside view: engine louder with an open roof (share)
+    float g_engineWindowBoost = 0.25f; // inside view: engine louder with open windows (share)
+    float g_actImpact = 1.0f;  // shake on crash and landing, share (0 = off)
+    int g_actWallCheck = 1;    // check the Action offset again against the track walls (like Game_CamView)
     bool g_cineKeyDown = false;
     bool g_actionKeyDown = false;
-    // Freecam zum Testen: Kamera frei bewegen (Numpad), Blick mit der Maus
-    int g_freeKey = VK_F9;     // Taste: Freecam an/aus, 0 = keine
-    float g_freeSpeed = 15.0f; // m/s, mit Umschalt × g_freeFast, mit Strg × 0,2
-    float g_freeFast = 10.0f;  // Faktor mit Umschalt
-    float g_freeFov = 75.0f;   // FOV in Grad
-    float g_freeMouse = 0.15f; // Grad je Mauspixel
+    // Free camera for tests: move the camera freely (numpad), look with the mouse
+    int g_freeKey = VK_F9;     // key: free camera on/off, 0 = none
+    float g_freeSpeed = 15.0f; // m/s, with Shift × g_freeFast, with Ctrl × 0.2
+    float g_freeFast = 10.0f;  // factor with Shift
+    float g_freeFov = 75.0f;   // FOV in degrees
+    float g_freeMouse = 0.15f; // degrees per mouse pixel
     bool g_freeKeyDown = false;
-    // Menükamera: rechte Maustaste halten = Kamera im 3D-Raum des Menüs frei bewegen
-    int g_menuCam = 1;            // 1 = an
-    float g_menuCamSpeed = 2.0f;  // m/s mit dem Numpad wie die Freecam, mit Umschalt × 4, mit Strg × 0,2
-    float g_menuCamMouse = 0.2f;  // Grad je Mauspixel (negativ = Blick links/rechts umgekehrt)
-    int g_menuCamStopSpin = 1;    // 1 = Drehscheibe (Auto, Licht, Händler-Bühne) hält an, solange die Kamera frei ist
-    int g_menuCamKeep = 0;        // 1 = Kamera bleibt beim Menüwechsel im selben 3D-Raum stehen
+    // Menu camera: hold the right mouse button = move the camera freely in the 3D room of the menu
+    int g_menuCam = 1;            // 1 = on
+    float g_menuCamSpeed = 2.0f;  // m/s with the numpad like the free camera, with Shift × 4, with Ctrl × 0.2
+    float g_menuCamMouse = 0.2f;  // degrees per mouse pixel (negative = look left/right reversed)
+    int g_menuCamStopSpin = 1;    // 1 = turntable (car, light, dealer stage) stops while the camera is free
+    int g_menuCamKeep = 0;        // 1 = camera stays where it is in the same 3D room when the menu changes
     unsigned g_windowToggles = 0;
     unsigned g_roofToggles = 0;
     bool g_windowKeyDown = false;
     bool g_roofKeyDown = false;
 
-    // Verkehr (Phase 12): Messung von Anzahl und Modellwahl
-    int g_trafficMeasure = 1; // 1 = Rennaufbau, Modell-Lookup und Simulationsautos ins Log
-    int g_trafficRandom = 1;  // 1 = Verkehrsmodelle zufällig aus dem Pool statt fest aus der Strecke (i % 7)
-    std::vector<std::string> g_trafficPoolNames; // leer = alle Verkehrsmodelle des Spiels
-    std::vector<std::string> g_trafficTrackOnly;  // nur auf Strecken, die das Modell selbst eintragen (Schneepflug EAS4)
-    int g_trafficCount[4] = { 0, 2, 5, 12 };      // Verkehrsautos je Menüstufe Kein/Leicht/Mittel/Schwer (Spiel: 0/2/5/7)
-    int g_trafficPorsches = 2;                    // Anteil Porsches im Verkehr in Prozent (0 = nur Verkehrsmodelle)
-    int g_trafficOvertake = 0;                    // 1 = Verkehr überholt über die Gegenfahrbahn (Spiel), 0 = nie
-    int g_trafficFollowGap = 6;                   // Mindestlücke zum Vordermann in m, Stoßstange zu Stoßstange (0 = Spiel)
-    int g_trafficFollowTime = 10;                 // zusätzliche Zeitlücke in 1/10 s (10 = 1 s × eigenes Tempo)
-    // Lacke des Verkehrs (12.8): Farbe 0xRRGGBB mit Gewicht; leer = Zufallsfarbe des Spiels
+    // Traffic (phase 12): measuring count and model choice
+    int g_trafficMeasure = 1; // 1 = race setup, model lookup and simulation cars to the log
+    int g_trafficRandom = 1;  // 1 = random traffic models from the pool instead of fixed from the track (i % 7)
+    std::vector<std::string> g_trafficPoolNames; // empty = all traffic models of the game
+    std::vector<std::string> g_trafficTrackOnly;  // only on tracks that list the model themselves (snow plough EAS4)
+    int g_trafficCount[4] = { 0, 2, 5, 12 };      // traffic cars per menu level none/light/medium/heavy (game: 0/2/5/7)
+    int g_trafficPorsches = 2;                    // share of Porsches in the traffic in percent (0 = only traffic models)
+    int g_trafficOvertake = 0;                    // 1 = traffic overtakes over the oncoming lane (game), 0 = never
+    int g_trafficFollowGap = 6;                   // minimum gap to the car in front in m, bumper to bumper (0 = game)
+    int g_trafficFollowTime = 10;                 // extra time gap in 1/10 s (10 = 1 s × own speed)
+    // Paints of the traffic (12.8): colour 0xRRGGBB with weight; empty = random colour of the game
     std::vector<std::pair<std::uint32_t, int>> g_trafficColours;
-    int g_trafficColourRandom = 10;               // Anteil in Prozent, der die Zufallsfarbe des Spiels behält
-    int g_trafficActive = 6;                      // höchstens gleichzeitig fahrende Verkehrsautos (Spiel: 5)
+    int g_trafficColourRandom = 10;               // share in percent that keeps the random colour of the game
+    int g_trafficActive = 6;                      // most traffic cars driving at the same time (game: 5)
 
-    int g_maxCars = kGameCars;                              // [Cars] MaxCars; 9 = Spiel unverändert
-    std::uint8_t * g_carLimitNew[kCarLimitRegionCount] = {}; // neuer Ort je Bereich (nullptr = nicht verlegt)
+    int g_maxCars = kGameCars;                              // [Cars] MaxCars; 9 = game unchanged
+    std::uint8_t * g_carLimitNew[kCarLimitRegionCount] = {}; // new place per area (nullptr = not moved)
 
     // "964.tpg", ".\\gamedata\\carmodel\\964" -> "964"
     std::string CarKey(const char * name)
@@ -171,14 +171,14 @@ namespace lfsp
         return s;
     }
 
-    // Tastennamen wie in lfsp_keys.h (auch für dx11z DistanceKey): F, 7, F5, 0x46, INSERT, PAGEUP, NUMPAD4 ...
+    // Key names as in lfsp_keys.h (also for dx11z DistanceKey): F, 7, F5, 0x46, INSERT, PAGEUP, NUMPAD4 ...
     int ParseKey(const char * text)
     {
         return LfspParseKey(text);
     }
 
-    // Taste aus der INI. Fehlt der Schlüssel: Vorgabe. Leer: keine Taste (0, Funktion ohne Taste). Unbekannter
-    // Name: Vorgabe mit Meldung.
+    // Key from the INI. Key missing: the default. Empty: no key (0, the function has no key). Unknown
+    // name: the default, with a message.
     int ReadKey(const char * ini, const char * name, const char * fallback, const char * section = "General")
     {
         fallback = LfspDefaultText(section, name, fallback);
@@ -201,13 +201,13 @@ namespace lfsp
         const int vk = ParseKey(text);
         if (vk == 0)
         {
-            Log("INI: [%s] %s '%s' unbekannt, nehme '%s'", section, name, text, fallback);
+            Log("INI: [%s] %s '%s' unknown, using '%s'", section, name, text, fallback);
             return ParseKey(fallback);
         }
         return vk;
     }
 
-    // Kommagetrennte Namensliste aus der INI (Leerzeichen am Rand werden entfernt)
+    // Comma separated list of names from the INI (spaces at the ends are removed)
     std::vector<std::string> ReadNameList(const char * ini, const char * section, const char * key, const char * fallback)
     {
         char list[512] = {};
@@ -240,35 +240,35 @@ namespace lfsp
         return names;
     }
 
-    // Auspuffrauch bei Motorschaden ([Damage], InstallExhaustSmoke)
+    // Exhaust smoke on engine damage ([Damage], InstallExhaustSmoke)
     int g_exhaustSmoke = 1;
-    // [SimTrace]: Zugriffe auf carSpecs-Felder per Hardware-Haltepunkt (StartSimTrace)
+    // [SimTrace]: accesses to carSpecs fields by hardware breakpoint (StartSimTrace)
     int g_simTrace = 0;
     int g_simTraceFields[4] = {};
     int g_simTraceFieldCount = 0;
-    int g_simTraceCar = 0;       // 0 = Spielerauto, n = Platz n in der Liste der Rennautos
+    int g_simTraceCar = 0;       // 0 = player car, n = place n in the list of race cars
     int g_simTraceDumpSec = 10;
-    // [Debug] ForceCops: Polizei in jedem Rennen (Test der .cop-Dateien, InstallForceCops)
+    // [Debug] ForceCops: police in every race (test of the .cop files, InstallForceCops)
     int g_forceCops = 0;
-    // [Debug] StateLog: Menü- und Modusvariablen bei jeder Änderung ins Log (StartStateLog)
+    // [Debug] StateLog: menu and mode variables to the log on every change (StartStateLog)
     int g_stateLog = 0;
     float g_exhaustStart = 45.0f, g_exhaustFull = 200.0f, g_exhaustMin = 0.25f, g_exhaustMax = 1.8f;
     float g_exhaustBack = 0.9f, g_exhaustSide = 0.62f, g_exhaustHeight = -0.05f;
-    // Abgasdampf ohne Schaden: im Stand (Leerlauf), bei Regen und bei Schnee (kalte Luft)
+    // Exhaust vapour without damage: standing (idle), in rain and in snow (cold air)
     float g_exhaustIdle = 0.12f, g_exhaustRain = 0.1f, g_exhaustSnow = 0.25f;
-    // Aussehen des Auspuffrauchs: Rohre, Strahl nach hinten, Steigen, Lebensdauer, Größe
+    // Look of the exhaust smoke: pipes, jet backwards, rising, lifetime, size
     int g_exhaustPipes = 2;
     float g_exhaustSpeed = 1.0f, g_exhaustRise = 0.3f, g_exhaustLifetime = 1.5f;
     float g_exhaustStartSize = 0.08f, g_exhaustEndSize = 0.3f;
 
     void CheckConfig(const char * ini);
 
-    // reload = true: [General] ReloadKey. MaxCars und SimTrace bleiben dann (Speicher und Faden vom Start).
+    // reload = true: [General] ReloadKey. MaxCars and SimTrace then stay (memory and thread from the start).
     void LoadConfig(const std::string & iniPath, bool reload)
     {
         const char * ini = iniPath.c_str();
         const int keepMaxCars = g_maxCars;
-        // Diagnose-Schalter stehen in [Debug]; Dateien vor v9u haben sie noch in [General]/[World]/[Traffic]
+        // Diagnosis switches are in [Debug]; files before v9u still have them in [General]/[World]/[Traffic]
         g_measure = lfsp_ini::IntMoved("Debug", "Measure", "General", "Measure", 0, ini);
         g_applyTo = IniInt("General", "ApplyTo", 0, ini);
         g_roofTimeMs = IniInt("General", "RoofTime", 2200, ini);
@@ -299,7 +299,7 @@ namespace lfsp
         g_roofKey = ReadKey(ini, "RoofKey", "V");
         g_windowAnimate = IniInt("General", "WindowAnimate", 1, ini);
         g_windowAxis = IniInt("General", "WindowAxis", 1, ini);
-        // GetPrivateProfileIntA liefert UINT: -1 kommt als 0xFFFFFFFF an (v4b fuhr deshalb nach oben)
+        // GetPrivateProfileIntA returns UINT: -1 comes as 0xFFFFFFFF (so v4b moved up)
         g_windowDownSign = static_cast<int>(IniInt("General", "WindowDownSign", -1, ini)) < 0 ? -1 : 1;
         g_windowTimeMs = IniInt("General", "WindowTime", 1200, ini);
         g_windowSideAxis = IniInt("General", "WindowSideAxis", 0, ini);
@@ -316,7 +316,7 @@ namespace lfsp
         char forward[32] = {};
         IniString("General", "WindowForward", "0.15", forward, sizeof(forward), ini);
         g_windowForward = static_cast<float>(std::atof(forward));
-        // UINT-Rückgabe: -1 kommt als 0xFFFFFFFF an
+        // UINT return: -1 comes as 0xFFFFFFFF
         g_windowForwardSign =
             static_cast<int>(IniInt("General", "WindowForwardSign", -1, ini)) < 0 ? -1 : 1;
         if (g_windowSideAxis < 0 || g_windowSideAxis > 2)
@@ -354,10 +354,10 @@ namespace lfsp
             char scale[32] = {};
             IniString("World", "CullRadiusScale", "2.0", scale, sizeof(scale), ini);
             g_cullRadiusScale = std::min(std::max(static_cast<float>(std::atof(scale)), 1.0f), 8.0f);
-            // Der größere Radius ist nur für die Wasserspiegelung da (Teile neben dem Bild); ohne sie kostet er nur
+            // The larger radius is only there for the water reflection (parts next to the picture); without it it only costs
             if (g_cullRadiusScale > 1.0f && GetPrivateProfileIntA("Water", "Reflections", LfspDefaultInt("Water", "Reflections", 1), ini) == 0)
             {
-                Log("Strecke: CullRadiusScale %.2f ohne Wirkung ([Water] Reflections = 0), bleibt 1", g_cullRadiusScale);
+                Log("Track: CullRadiusScale %.2f has no effect ([Water] Reflections = 0), stays 1", g_cullRadiusScale);
                 g_cullRadiusScale = 1.0f;
             }
         }
@@ -366,7 +366,7 @@ namespace lfsp
             IniString("World", "ClipMargin", "1", margin, sizeof(margin), ini);
             g_clipMargin = std::min(std::max(static_cast<float>(std::atof(margin)), 0.0f), 2.0f);
         }
-        Log("Strecke: TrackDetail %d, TrackRange %.2f, TrackRangeFollowsView %d, TrackDiag %d (Taste 0x%02X), ClipDiag %d",
+        Log("Track: TrackDetail %d, TrackRange %.2f, TrackRangeFollowsView %d, TrackDiag %d (key 0x%02X), ClipDiag %d",
             g_trackDetail, g_trackRange, g_trackFollowView, g_trackDiag, g_trackDiagKey, g_clipDiag);
 
         auto readFloat = [ini](const char * name, const char * fallback, float lo, float hi) {
@@ -424,13 +424,13 @@ namespace lfsp
         g_replayMinFov = readFloat("ReplayMinFov", "30", 0.0f, 90.0f);
         g_engineRoofBoost = readFloat("EngineRoofBoost", "0.6", 0.0f, 2.0f);
         g_engineWindowBoost = readFloat("EngineWindowBoost", "0.25", 0.0f, 2.0f);
-        Log("Kamera: EngineRoofBoost %.2f, EngineWindowBoost %.2f", g_engineRoofBoost, g_engineWindowBoost);
-        Log("Kamera: SpeedBoost %.2f, CockpitFov %.0f, ReplayMinFov %.0f", g_actSpeedBoost, g_cockpitFov, g_replayMinFov);
+        Log("Camera: EngineRoofBoost %.2f, EngineWindowBoost %.2f", g_engineRoofBoost, g_engineWindowBoost);
+        Log("Camera: SpeedBoost %.2f, CockpitFov %.0f, ReplayMinFov %.0f", g_actSpeedBoost, g_cockpitFov, g_replayMinFov);
         g_actImpact = readFloat("ActionImpact", "1.0", 0.0f, 3.0f);
         g_actWallCheck = IniInt("Camera", "ActionWallCheck", 1, ini);
-        Log("Kamera: Roll %.1f, Overshoot %.2f, BuildUp %.2f, Impact %.2f, WallCheck %d", g_actRoll, g_actOvershoot,
+        Log("Camera: Roll %.1f, Overshoot %.2f, BuildUp %.2f, Impact %.2f, WallCheck %d", g_actRoll, g_actOvershoot,
             g_actBuildUp, g_actImpact, g_actWallCheck);
-        Log("Kamera: CinematicInCycle %d, CinematicKey 0x%02X, Action %d, ActionKey 0x%02X, ActionCams 0x%X, "
+        Log("Camera: CinematicInCycle %d, CinematicKey 0x%02X, Action %d, ActionKey 0x%02X, ActionCams 0x%X, "
             "Side %.2f Look %.1f Height %.2f Brake %.2f Bounce %.2f Fov %.2f Shake %.2f",
             g_cineInCycle, g_cineKey, g_action, g_actionKey, g_actionCams, g_actSide, g_actLook, g_actHeight, g_actBrake,
             g_actBounce, g_actFov, g_actShake);
@@ -440,14 +440,14 @@ namespace lfsp
         g_freeFast = readFloat("FreeCamFast", "10", 1.0f, 100.0f);
         g_freeFov = readFloat("FreeCamFov", "75", 10.0f, 150.0f);
         g_freeMouse = readFloat("FreeCamMouse", "0.15", 0.01f, 2.0f);
-        Log("Kamera: FreeCamKey 0x%02X, Speed %.1f, Fov %.0f, Mouse %.2f", g_freeKey, g_freeSpeed, g_freeFov,
+        Log("Camera: FreeCamKey 0x%02X, Speed %.1f, Fov %.0f, Mouse %.2f", g_freeKey, g_freeSpeed, g_freeFov,
             g_freeMouse);
         g_menuCam = IniInt("Camera", "MenuCam", 1, ini);
         g_menuCamSpeed = readFloat("MenuCamSpeed", "2", 0.1f, 100.0f);
         g_menuCamMouse = readFloat("MenuCamMouse", "0.2", -2.0f, 2.0f);
         g_menuCamStopSpin = IniInt("Camera", "MenuCamStopSpin", 1, ini);
         g_menuCamKeep = IniInt("Camera", "MenuCamKeep", 0, ini);
-        Log("Kamera: MenuCam %d, Speed %.1f, Mouse %.2f, StopSpin %d, Keep %d", g_menuCam, g_menuCamSpeed,
+        Log("Camera: MenuCam %d, Speed %.1f, Mouse %.2f, StopSpin %d, Keep %d", g_menuCam, g_menuCamSpeed,
             g_menuCamMouse, g_menuCamStopSpin, g_menuCamKeep);
 
         g_highKey = ReadKey(ini, "HeadlightsHighKey", "K", "Lights");
@@ -464,11 +464,11 @@ namespace lfsp
             char size[32] = {};
             IniString("Lights", "LampGlowMinSize", "2", size, sizeof(size), ini);
             g_glowMinSize = std::fmin(8.0f, std::fmax(0.0f, static_cast<float>(std::atof(size))));
-            Log("Licht: Scheinwerfer-Glow mindestens %.1f px (bei 1440 Zeilen)%s", g_glowMinSize,
-                g_glowMinSize > 0.0f ? "" : ", aus (wie das Spiel)");
+            Log("Lights: headlight glow at least %.1f px (at 1440 lines)%s", g_glowMinSize,
+                g_glowMinSize > 0.0f ? "" : ", off (as in the game)");
         }
         g_gaugesFollowLights = IniInt("Lights", "InstrumentsFollowLights", 1, ini);
-        Log("Licht: Fernlicht-Taste 0x%02X, Ueberblenden %d ms", g_highKey, g_highFadeMs);
+        Log("Lights: high beam key 0x%02X, fade %d ms", g_highKey, g_highFadeMs);
         g_colourByYear = IniInt("Lights", "HeadlightsColourByYear", 1, ini);
         g_yearColours.clear();
         for (int i = 1; i <= 16; ++i)
@@ -476,7 +476,7 @@ namespace lfsp
             char key[16] = {};
             char value[64] = {};
             std::snprintf(key, sizeof(key), "Year%d", i);
-            // Year1..Year4 mit eingebautem Wert (lfsp_defaults.h), weitere Stützpunkte nur, wenn sie in der Datei stehen
+            // Year1..Year4 with a built-in value (lfsp_defaults.h), more points only if they are in the file
             if (i <= 4)
             {
                 IniString("Lights", key, "", value, sizeof(value), ini);
@@ -501,12 +501,12 @@ namespace lfsp
                 ++at;
             }
             g_yearColours.insert(at, stop);
-            Log("Licht: Stuetzpunkt %d = %06X, Helligkeit %.2f", stop.year, rgb, stop.strength);
+            Log("Lights: point %d = %06X, brightness %.2f", stop.year, rgb, stop.strength);
         }
-        Log("Licht: HeadlightsColourByYear=%d, %u Stuetzpunkte", g_colourByYear,
+        Log("Lights: HeadlightsColourByYear=%d, %u points", g_colourByYear,
             static_cast<unsigned>(g_yearColours.size()));
 
-        // Fenster-Tabelle fest eingebaut (windows_table.h); [Windows] in der INI ersetzt oder ergänzt Einträge
+        // Window table built in (windows_table.h); [Windows] in the INI replaces or adds entries
         g_openValues.clear();
         for (const auto & e : kWindowTable)
         {
@@ -545,30 +545,30 @@ namespace lfsp
         g_maxCars = std::clamp(g_maxCars, kGameCars, kMaxCarsLimit);
         if (reload)
         {
-            g_maxCars = keepMaxCars; // Tabellen sind beim Start verlegt worden
+            g_maxCars = keepMaxCars; // the tables were moved at the start
         }
-        Log("Autos: MaxCars %d%s", g_maxCars, reload ? " (unveraendert bis zum Neustart)" : "");
+        Log("Cars: MaxCars %d%s", g_maxCars, reload ? " (unchanged until the restart)" : "");
         g_trafficCount[1] = IniInt("Traffic", "Light", 2, ini);
         g_trafficCount[2] = IniInt("Traffic", "Medium", 5, ini);
         g_trafficCount[3] = IniInt("Traffic", "Heavy", 12, ini);
         for (int i = 1; i < 4; ++i)
         {
-            // Obergrenze MaxCars - 1 (Spieler); das Spiel kürzt ohnehin auf MaxCars Autos gesamt (VERKEHR.md §2)
+            // Upper limit MaxCars - 1 (player); the game cuts to MaxCars cars in total anyway (VERKEHR.md §2)
             const int most = g_maxCars - 1;
             g_trafficCount[i] = g_trafficCount[i] < 0 ? 0 : (g_trafficCount[i] > most ? most : g_trafficCount[i]);
         }
-        Log("Verkehr: Stufen Leicht %d, Mittel %d, Schwer %d", g_trafficCount[1], g_trafficCount[2], g_trafficCount[3]);
+        Log("Traffic: levels light %d, medium %d, heavy %d", g_trafficCount[1], g_trafficCount[2], g_trafficCount[3]);
         g_trafficPorsches = IniInt("Traffic", "Porsches", 2, ini);
         g_trafficPorsches = g_trafficPorsches < 0 ? 0 : (g_trafficPorsches > 100 ? 100 : g_trafficPorsches);
-        Log("Verkehr: Porsches %d %%", g_trafficPorsches);
+        Log("Traffic: Porsches %d %%", g_trafficPorsches);
         g_trafficOvertake = IniInt("Traffic", "Overtake", 0, ini) != 0;
-        Log("Verkehr: Overtake %d", g_trafficOvertake);
+        Log("Traffic: Overtake %d", g_trafficOvertake);
         g_trafficFollowGap = IniInt("Traffic", "FollowGap", 6, ini);
         g_trafficFollowGap = g_trafficFollowGap <= 0 ? 0 : (g_trafficFollowGap < 2 ? 2 : (g_trafficFollowGap > 50 ? 50 : g_trafficFollowGap));
         g_trafficFollowTime = IniInt("Traffic", "FollowTime", 10, ini);
         g_trafficFollowTime = g_trafficFollowTime < 0 ? 0 : (g_trafficFollowTime > 40 ? 40 : g_trafficFollowTime);
-        Log("Verkehr: FollowGap %d m Luecke + FollowTime %d/10 s (0 = Spiel)", g_trafficFollowGap, g_trafficFollowTime);
-        // Colours = RRGGBB:Gewicht, ... (Vorgabe: Lacke, wie sie um 2000 auf der Straße häufig waren)
+        Log("Traffic: FollowGap %d m gap + FollowTime %d/10 s (0 = game)", g_trafficFollowGap, g_trafficFollowTime);
+        // Colours = RRGGBB:weight, ... (default: paints that were common on the road around 2000)
         g_trafficColours.clear();
         for (const auto & entry : ReadNameList(ini, "Traffic", "Colours", LfspDefaultText("Traffic", "Colours", "")))
         {
@@ -576,18 +576,18 @@ namespace lfsp
             int weight = 1;
             if (std::sscanf(entry.c_str(), "%x:%d", &colour, &weight) >= 1 && weight > 0)
             {
-                // Obergrenze je Gewicht: die Summe (TrafficColourTotal) bleibt so sicher im int-Bereich
+                // Upper limit per weight: so the sum (TrafficColourTotal) surely stays in the int range
                 g_trafficColours.emplace_back(colour & 0xFFFFFF, std::min(weight, 1000000));
             }
         }
         g_trafficColourRandom = IniInt("Traffic", "ColourRandom", 10, ini);
         g_trafficColourRandom = g_trafficColourRandom < 0 ? 0 : (g_trafficColourRandom > 100 ? 100 : g_trafficColourRandom);
-        Log("Verkehr: %u Lacke (leer = Zufallsfarbe des Spiels), %d %% Zufallsfarbe",
+        Log("Traffic: %u paints (empty = random colour of the game), %d %% random colour",
             static_cast<unsigned>(g_trafficColours.size()), g_trafficColourRandom);
         g_trafficActive = IniInt("Traffic", "Active", 6, ini);
         g_trafficActive = g_trafficActive < 1 ? 1 : (g_trafficActive > g_maxCars - 1 ? g_maxCars - 1 : g_trafficActive);
-        Log("Verkehr: gleichzeitig hoechstens %d", g_trafficActive);
-        Log("Verkehr: Measure %d, RandomModels %d, Models %u Namen (leer = alle), TrackOnly %u Namen", g_trafficMeasure,
+        Log("Traffic: at most %d at the same time", g_trafficActive);
+        Log("Traffic: Measure %d, RandomModels %d, Models %u names (empty = all), TrackOnly %u names", g_trafficMeasure,
             g_trafficRandom, static_cast<unsigned>(g_trafficPoolNames.size()),
             static_cast<unsigned>(g_trafficTrackOnly.size()));
         g_simTrace = reload ? g_simTrace : static_cast<int>(IniInt("SimTrace", "Enabled", 0, ini));
@@ -607,11 +607,11 @@ namespace lfsp
                 p = end;
                 if (off < 0 || off >= 0x1C4 || (off & 3) != 0)
                 {
-                    Log("SimTrace: Feld 0x%lX ungueltig (0..0x1C0, durch 4 teilbar), uebergangen", off);
+                    Log("SimTrace: field 0x%lX not valid (0..0x1C0, divisible by 4), skipped", off);
                 }
                 else if (g_simTraceFieldCount == 4)
                 {
-                    Log("SimTrace: mehr als 4 Felder, 0x%lX uebergangen", off);
+                    Log("SimTrace: more than 4 fields, 0x%lX skipped", off);
                 }
                 else
                 {
@@ -621,7 +621,7 @@ namespace lfsp
             g_simTraceCar = IniInt("SimTrace", "Car", 0, ini);
             g_simTraceDumpSec = IniInt("SimTrace", "DumpSeconds", 10, ini);
             g_simTraceDumpSec = g_simTraceDumpSec < 1 ? 1 : g_simTraceDumpSec;
-            Log("SimTrace: an, %d Felder, Car %d, DumpSeconds %d", g_simTraceFieldCount, g_simTraceCar,
+            Log("SimTrace: on, %d fields, Car %d, DumpSeconds %d", g_simTraceFieldCount, g_simTraceCar,
                 g_simTraceDumpSec);
             if (g_simTraceFieldCount == 0)
             {
@@ -654,24 +654,24 @@ namespace lfsp
             g_exhaustStartSize = readDamage("ExhaustStartSize", "0.08", 0.02f, 3.0f);
             g_exhaustEndSize = readDamage("ExhaustEndSize", "0.3", 0.02f, 5.0f);
         }
-        Log("Schaden: Auspuffrauch %d ab %.0f, voll ab %.0f, Staerke %.2f..%.2f, Lage %.2f/%.2f/%.2f, Dampf Stand %.2f "
-            "Regen %.2f Schnee %.2f, %d Rohr(e), %.1f m/s, Steigen %.2f m/s, %.1f s, Groesse %.2f..%.2f", g_exhaustSmoke, g_exhaustStart, g_exhaustFull, g_exhaustMin, g_exhaustMax,
+        Log("Damage: exhaust smoke %d from %.0f, full from %.0f, strength %.2f..%.2f, position %.2f/%.2f/%.2f, vapour idle %.2f "
+            "rain %.2f snow %.2f, %d pipe(s), %.1f m/s, rise %.2f m/s, %.1f s, size %.2f..%.2f", g_exhaustSmoke, g_exhaustStart, g_exhaustFull, g_exhaustMin, g_exhaustMax,
             g_exhaustBack, g_exhaustSide, g_exhaustHeight, g_exhaustIdle, g_exhaustRain, g_exhaustSnow, g_exhaustPipes,
             g_exhaustSpeed, g_exhaustRise, g_exhaustLifetime, g_exhaustStartSize, g_exhaustEndSize);
         lfsp_smoke::Configure(ini, &Log, reload);
-        Log("Konfig:Measure=%d WindowKey=0x%02X RoofKey=0x%02X RoofTime=%d ApplyTo=%d, %u Fenster-Eintraege",
+        Log("Config: Measure=%d WindowKey=0x%02X RoofKey=0x%02X RoofTime=%d ApplyTo=%d, %u window entries",
             g_measure, g_windowKey, g_roofKey, g_roofTimeMs, g_applyTo,
             static_cast<unsigned>(g_openValues.size()));
-        Log("Konfig: ReloadKey 0x%02X, OpponentRoofs %d (offen %d %%), SoundFollowGame %d, SoundDistance %.1f m",
+        Log("Config: ReloadKey 0x%02X, OpponentRoofs %d (open %d %%), SoundFollowGame %d, SoundDistance %.1f m",
             g_reloadKey, g_oppRoofs, g_oppRoofsOpen, g_soundFollowGame ? 1 : 0, g_soundDistance);
         CheckConfig(ini);
     }
 
-    // Bericht beim Laden: doppelt belegte Tasten, Tasten des Spiels und Schalter, die einen anderen brauchen.
-    // Liest nur, ändert nichts.
+    // Report when loading: keys used twice, keys of the game and switches that need another one.
+    // Only reads, changes nothing.
     void CheckConfig(const char * ini)
     {
-        // Ohne Bericht lesen, eingebaute Werte aus lfsp_defaults.h
+        // read without a report, built-in values from lfsp_defaults.h
         auto f = [ini](const char * sec, const char * key) {
             char text[64] = {};
             GetPrivateProfileStringA(sec, key, LfspDefaultText(sec, key, "0"), text, sizeof(text), ini);
@@ -683,10 +683,10 @@ namespace lfsp
         int warnings = 0;
         auto warn = [&warnings](const char * text) {
             ++warnings;
-            Log("INI-Hinweis: %s", text);
+            Log("INI note: %s", text);
         };
 
-        // Tasten
+        // keys
         struct KeyUse
         {
             const char * name;
@@ -706,17 +706,17 @@ namespace lfsp
             { "[Debug] TrackDiagKey", g_trackDiag ? g_trackDiagKey : 0 },
             { "[Debug] SmokeInfoKey", g_smokeInfoKey },
         };
-        // Standardbelegung des Spiels (SaveData/*.sav, doc/LICHT.md §9.10)
+        // default keys of the game (SaveData/*.sav, doc/LICHT.md §9.10)
         const KeyUse game[] = {
-            { "Licht", 'L' }, { "Warnblinker", 'T' }, { "Blinker links", 'W' }, { "Blinker rechts", 'E' }, { "Hupe", 'H' },
-            { "Blick zurueck", 'B' }, { "Kamera", 'C' }, { "Zuruecksetzen", 'R' }, { "Pause", 'P' }, { "Hochschalten", 'A' },
-            { "Runterschalten", 'Z' }, { "Blick links/rechts/vorn", 'Y' }, { "Blick", 'U' }, { "Blick", 'I' },
-            { "Handbremse", VK_SPACE },
-            // Rennen und Pause (doc/re/10-EINGABE.md §3.5, Tastenhilfe im Pausenmenü)
-            { "HUD und Pausenmenue aus", VK_F1 }, { "Pausenkamera rechts", VK_F2 }, { "Pausenkamera stopp", VK_F3 },
-            { "Pausenkamera links", VK_F4 }, { "HUD an/aus", VK_F5 }, { "Rueckspiegel", VK_F6 }, { "Karte", VK_F7 },
-            { "HUD durchsichtig", VK_F8 }, { "Musik an/aus", VK_F9 }, { "Toneffekte an/aus", VK_F10 },
-            { "Sichtweite", VK_F11 }, { "Himmel", VK_F12 }, { "HUD-Modus", VK_TAB },
+            { "lights", 'L' }, { "hazard lights", 'T' }, { "indicator left", 'W' }, { "indicator right", 'E' }, { "horn", 'H' },
+            { "look back", 'B' }, { "camera", 'C' }, { "reset", 'R' }, { "pause", 'P' }, { "shift up", 'A' },
+            { "shift down", 'Z' }, { "look left/right/forward", 'Y' }, { "look", 'U' }, { "look", 'I' },
+            { "handbrake", VK_SPACE },
+            // race and pause (doc/re/10-EINGABE.md §3.5, key help in the pause menu)
+            { "HUD and pause menu off", VK_F1 }, { "pause camera right", VK_F2 }, { "pause camera stop", VK_F3 },
+            { "pause camera left", VK_F4 }, { "HUD on/off", VK_F5 }, { "rear view mirror", VK_F6 }, { "map", VK_F7 },
+            { "HUD see-through", VK_F8 }, { "music on/off", VK_F9 }, { "sound effects on/off", VK_F10 },
+            { "view distance", VK_F11 }, { "sky", VK_F12 }, { "HUD mode", VK_TAB },
         };
         char line[256];
         for (std::size_t i = 0; i < sizeof(keys) / sizeof(keys[0]); ++i)
@@ -729,7 +729,7 @@ namespace lfsp
             {
                 if (keys[j].vk == keys[i].vk)
                 {
-                    std::snprintf(line, sizeof(line), "Taste 0x%02X ist doppelt belegt: %s und %s", keys[i].vk, keys[i].name,
+                    std::snprintf(line, sizeof(line), "key 0x%02X is used twice: %s and %s", keys[i].vk, keys[i].name,
                                   keys[j].name);
                     warn(line);
                 }
@@ -738,64 +738,64 @@ namespace lfsp
             {
                 if (g.vk == keys[i].vk)
                 {
-                    std::snprintf(line, sizeof(line), "%s = 0x%02X ist im Spiel (Standardbelegung) die Taste fuer %s",
+                    std::snprintf(line, sizeof(line), "%s = 0x%02X is the game's key (default keys) for %s",
                                   keys[i].name, keys[i].vk, g.name);
                     warn(line);
                 }
             }
             if (g_freeKey && keys[i].vk >= VK_NUMPAD0 && keys[i].vk <= VK_DIVIDE)
             {
-                std::snprintf(line, sizeof(line), "%s liegt auf dem Ziffernblock, den die Freecam und die Menuekamera nutzen",
+                std::snprintf(line, sizeof(line), "%s is on the number pad, which the free camera and the menu camera use",
                               keys[i].name);
                 warn(line);
             }
         }
 
-        // Abhängigkeiten
+        // dependencies
         const int headlights = n("Lights", "Headlights");
         const int headlightsDay = n("Lights", "HeadlightsDay");
         const int carRefl = n("CarReflections", "Reflections");
         if (f("Weather", "SnowWhite") > 0.0f && headlights == 0)
         {
-            warn("[Weather] SnowWhite wirkt nur mit [Lights] Headlights 1 oder 2");
+            warn("[Weather] SnowWhite only works with [Lights] Headlights 1 or 2");
         }
         if (f("Weather", "SnowSlope") > 0.0f && headlightsDay == 0)
         {
-            warn("[Weather] SnowSlope wirkt nur mit [Lights] HeadlightsDay 1 oder 2");
+            warn("[Weather] SnowSlope only works with [Lights] HeadlightsDay 1 or 2");
         }
         if ((f("Weather", "CarSnow") > 0.0f || f("Weather", "CarDrops") > 0.0f) && carRefl == 0)
         {
-            warn("[Weather] CarSnow/CarDrops wirken nur mit [CarReflections] Reflections 1");
+            warn("[Weather] CarSnow/CarDrops only work with [CarReflections] Reflections 1");
         }
         if (!g_guardBand && std::fabs(g_clipMargin - LfspDefaultFloat("World", "ClipMargin", 1.0f)) > 1e-3f)
         {
-            warn("[World] ClipMargin wirkt nur mit [World] GuardBand 1");
+            warn("[World] ClipMargin only works with [World] GuardBand 1");
         }
         if (n("CarReflections", "Sky") && !n("CarReflections", "SkyByDirection") && !n("Water", "ReflectionSky"))
         {
-            warn("[CarReflections] Sky braucht [Water] ReflectionSky 1 oder [CarReflections] SkyByDirection 1");
+            warn("[CarReflections] Sky needs [Water] ReflectionSky 1 or [CarReflections] SkyByDirection 1");
         }
         if (n("CarReflections", "SeamFix") && !n("CarReflections", "ObjectNormals"))
         {
-            warn("[CarReflections] SeamFix wirkt nur mit [CarReflections] ObjectNormals 1");
+            warn("[CarReflections] SeamFix only works with [CarReflections] ObjectNormals 1");
         }
         if (f("Water", "ShoreWaterLight") > 0.0f && n("Water", "WaterEvenColour") == 0)
         {
-            warn("[Water] ShoreWaterLight wirkt nur mit [Water] WaterEvenColour 1 oder 2");
+            warn("[Water] ShoreWaterLight only works with [Water] WaterEvenColour 1 or 2");
         }
         if (n("Wet", "Grip") && !n("Wet", "Enabled") && n("Weather", "Grip"))
         {
-            warn("[Wet] Grip braucht [Wet] Enabled 1, die Haftung folgt so fest dem Wettermodus");
+            warn("[Wet] Grip needs [Wet] Enabled 1, otherwise the grip follows the weather mode only");
         }
         if (n("Weather", "Grip") && !n("Weather", "Enabled"))
         {
-            warn("[Weather] Grip wirkt nur mit [Weather] Enabled 1");
+            warn("[Weather] Grip only works with [Weather] Enabled 1");
         }
         if (g_oppRoofs == 1 && !n("Weather", "Enabled"))
         {
-            warn("[General] OpponentRoofs 1 kennt ohne [Weather] Enabled nur die Tageszeit, nicht Regen und Schnee");
+            warn("[General] OpponentRoofs 1 only knows the time of day without [Weather] Enabled, not rain and snow");
         }
-        Log("INI: %d Hinweise, %d fehlende Schluessel (eingebaute Werte, siehe oben)", warnings, lfsp_ini::g_missing);
+        Log("INI: %d notes, %d missing keys (built-in values, see above)", warnings, lfsp_ini::g_missing);
     }
 
     std::vector< HookSetting > HookSettings()
@@ -835,12 +835,12 @@ namespace lfsp
         };
     }
 
-    std::vector< HookSetting > g_hookSettings; // Stand bei Init (leer: Init hat keine Hooks gesetzt)
+    std::vector< HookSetting > g_hookSettings; // state at Init (empty: Init has set no hooks)
 
-    // [General] ReloadKey: lfsp.ini neu lesen. dx11z sieht den Zähler (LfspConfigGeneration) und liest seine Werte nach.
+    // [General] ReloadKey: read lfsp.ini again. dx11z sees the counter (LfspConfigGeneration) and reads its values again.
     void ReloadConfig()
     {
-        Log("INI: neu laden (%s)", g_iniPath.c_str());
+        Log("INI: reloading (%s)", g_iniPath.c_str());
         LoadConfig(g_iniPath, true);
         if (!g_hookSettings.empty())
         {
@@ -856,7 +856,7 @@ namespace lfsp
             }
             if (!changed.empty())
             {
-                Log("INI: geaendert, wirkt erst nach einem Neustart ganz (Hooks beim Start): %s", changed.c_str());
+                Log("INI: changed, only works fully after a restart (hooks at the start): %s", changed.c_str());
             }
         }
         lfsp_weather::Reload();
@@ -864,10 +864,10 @@ namespace lfsp
         {
             QueueSound(std::string("close ") + alias);
         }
-        g_soundsOpen = false; // beim nächsten Bild mit den neuen Dateien öffnen
-        g_tpgStyles.clear();  // geänderte .tpg neu lesen
+        g_soundsOpen = false; // open with the new files at the next frame
+        g_tpgStyles.clear();  // read changed .tpg files again
         ++g_configGeneration;
-        Log("INI: neu geladen (Nr. %d). Schalter, die Hooks oder Speicher brauchen, gelten erst nach einem Neustart",
+        Log("INI: reloaded (no. %d). Switches that need hooks or memory only apply after a restart",
             g_configGeneration);
     }
 }

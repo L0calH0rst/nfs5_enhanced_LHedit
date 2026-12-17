@@ -5,7 +5,7 @@
 
 namespace lfsp
 {
-    // ---- B21: Dreieck-Clipper von EAGL gegenprüfen (ClipDiag) ----
+    // ---- B21: check the triangle clipper of EAGL (ClipDiag) ----
     void * g_clipOrig[2] = {};
     unsigned g_clipLost = 0;
     unsigned g_clipLogged = 0;
@@ -18,7 +18,7 @@ namespace lfsp
 
     int ClipPlane(const ClipPt * in, int n, ClipPt * out, float a, float b, float c, float d)
     {
-        // behält a*x + b*y + c*z + d >= 0
+        // keeps a*x + b*y + c*z + d >= 0
         int m = 0;
         for (int i = 0; i < n; ++i)
         {
@@ -95,12 +95,12 @@ namespace lfsp
             if (down && !g_clipKeyDown)
             {
                 g_clipDumpUntil = now + 100;
-                Log("B21 Clip: Messung (Taste)");
+                Log("B21 Clip: measure (key)");
             }
             g_clipKeyDown = down;
         }
 
-        // Fläche in (x/z, y/z), das Bild ist 2 x 2; 1e-4 sind grob 20 Pixel.
+        // Area in (x/z, y/z), the picture is 2 x 2; 1e-4 is roughly 20 pixels.
         if (mine > 1e-4f && game < mine * 0.5f)
         {
             ++g_clipLost;
@@ -111,7 +111,7 @@ namespace lfsp
                 const float * a = v + ia * 8;
                 const float * b = v + ib * 8;
                 const float * c = v + ic * 8;
-                Log("B21 Clip%c: Dreieck verloren, Codes 0x%02X, Guard %.2f, near %.3f far %.1f, Flaeche LFSP %.4f (%d Ecken) Spiel %.4f (%d Ecken)",
+                Log("B21 Clip%c: triangle lost, codes 0x%02X, guard %.2f, near %.3f far %.1f, area LFSP %.4f (%d corners) game %.4f (%d corners)",
                     which ? 'B' : 'A', codes, guard, nearz, farz, mine, n, game, gn);
                 Log("B21 Clip:   (%.2f %.2f %.2f) (%.2f %.2f %.2f) (%.2f %.2f %.2f)", a[0], a[1], a[2], b[0], b[1], b[2], c[0],
                     c[1], c[2]);
@@ -121,7 +121,7 @@ namespace lfsp
         {
             if (g_clipLost != 0)
             {
-                Log("B21 Clip: %u sichtbare Dreiecke in %u ms verloren", g_clipLost, static_cast<unsigned>(now - g_clipTick));
+                Log("B21 Clip: %u visible triangles lost in %u ms", g_clipLost, static_cast<unsigned>(now - g_clipTick));
             }
             g_clipLost = 0;
             g_clipTick = now;

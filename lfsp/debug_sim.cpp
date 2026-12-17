@@ -4,14 +4,14 @@
 
 namespace lfsp
 {
-    // ---- carSpecs-Tracer ([SimTrace], Phase 14 Stufe 2, doc/TOOLS.md) ----
-    // Bis zu 4 Felder der carSpecs eines Rennautos ([car + 0x760] + Offset) als Daten-Haltepunkte DR0–DR3
-    // (Lesen/Schreiben, 4 Byte) auf allen Threads des Spiels. Der Exception-Handler zählt nur: je Feld und EIP,
-    // getrennt nach "Wert danach unverändert" (Lesen oder Schreiben desselben Werts) und "Wert geändert" (Schreiben).
-    // Ein eigener Thread setzt die Haltepunkte im Rennen, erneuert sie jede Sekunde (neue Threads), entfernt sie beim
-    // Verlassen des Rennens und schreibt die Tabelle alle DumpSeconds nach lfsp_simtrace.log.
-    // EIP ist der Befehl NACH dem Zugriff (Daten-Haltepunkte sind Traps).
-    constexpr int kTraceSlots = 2048; // je Feld, offene Adressierung über EIP
+    // ---- carSpecs tracer ([SimTrace], phase 14 step 2, doc/TOOLS.md) ----
+    // Up to 4 fields of the carSpecs of a race car ([car + 0x760] + offset) as data breakpoints DR0–DR3
+    // (read/write, 4 bytes) on all threads of the game. The exception handler only counts: per field and EIP,
+    // split into "value unchanged after" (read or write of the same value) and "value changed" (write).
+    // An own thread sets the breakpoints in the race, renews them every second (new threads), removes them when
+    // leaving the race and writes the table to lfsp_simtrace.log every DumpSeconds.
+    // EIP is the instruction AFTER the access (data breakpoints are traps).
+    constexpr int kTraceSlots = 2048; // per field, open addressing by EIP
     struct TraceHit
     {
         volatile LONG eip;
@@ -19,14 +19,14 @@ namespace lfsp
         volatile LONG changed;
     };
     TraceHit g_traceHits[4][kTraceSlots] = {};
-    volatile LONG g_traceLost = 0;   // Treffer, für die kein Platz mehr frei war
+    volatile LONG g_traceLost = 0;   // hits for which no free place was left
     volatile LONG g_traceTotal = 0;
-    volatile LONG g_traceArmed = 0;  // 1 = Adressen gültig, Treffer zählen
+    volatile LONG g_traceArmed = 0;  // 1 = addresses valid, count hits
     std::uintptr_t g_traceAddr[4] = {};
-    std::uintptr_t g_tracePrev[4] = {};  // Adressen des vorigen Rennens (gelten nicht als fremd)
-    volatile LONG g_traceValue[4] = {}; // letzter gesehener Wert je Feld
+    std::uintptr_t g_tracePrev[4] = {};  // addresses of the previous race (do not count as foreign)
+    volatile LONG g_traceValue[4] = {}; // last seen value per field
     std::string g_tracePath;
-    DWORD g_traceSelfBase = 0;  // Abbild von lfsp.asi (Treffer durch den Handler selbst erkennen)
+    DWORD g_traceSelfBase = 0;  // image of lfsp.asi (to spot hits caused by the handler itself)
     DWORD g_traceSelfSize = 0;
 
     void TraceCount(int field, std::uintptr_t eip, bool changed)
@@ -46,7 +46,7 @@ namespace lfsp
         InterlockedIncrement(&g_traceLost);
     }
 
-    // Debug-Register Nr. slot aus einem Kontext
+    // Debug register no. slot from a context
     DWORD & TraceDr(CONTEXT & c, int slot)
     {
         DWORD * dr[4] = { &c.Dr0, &c.Dr1, &c.Dr2, &c.Dr3 };
@@ -60,8 +60,8 @@ namespace lfsp
             return EXCEPTION_CONTINUE_SEARCH;
         }
         CONTEXT & c = *info->ContextRecord;
-        // Der Handler liest das Feld selbst, dabei löst derselbe Haltepunkt erneut aus (DR7 bleibt während der
-        // Ausnahme aktiv). Treffer aus LFSP selbst nur quittieren, sonst ruft sich der Handler endlos auf.
+        // The handler reads the field itself, and the same breakpoint fires again (DR7 stays active during the
+        // exception). Only acknowledge hits from LFSP itself, else the handler calls itself without end.
         if (c.Eip - g_traceSelfBase < g_traceSelfSize && (c.Dr6 & ((1u << g_simTraceFieldCount) - 1)) != 0)
         {
             c.Dr6 = 0;
@@ -71,7 +71,7 @@ namespace lfsp
         bool mine = false;
         for (int i = 0; i < g_simTraceFieldCount; ++i)
         {
-            // nur Treffer auf eigenen Slots mit eigener Adresse (dx11z benutzt DR0 für seinen Mess-Snapshot)
+            // only hits on own slots with an own address (dx11z uses DR0 for its measure snapshot)
             if ((c.Dr6 & (1u << i)) == 0 ||
                 (hasDr && ((c.Dr7 & (3u << (2 * i))) == 0 ||
                            (TraceDr(c, i) != g_traceAddr[i] && TraceDr(c, i) != g_tracePrev[i]))))
@@ -81,7 +81,7 @@ namespace lfsp
             mine = true;
             if (!g_traceArmed || (hasDr && TraceDr(c, i) != g_traceAddr[i]))
             {
-                // nach dem Entfernen: der Kontext dieser Exception setzte den Slot sonst beim Fortsetzen wieder
+                // after removing: else the context of this exception would set the slot again when going on
                 if (hasDr)
                 {
                     c.Dr7 &= ~(3u << (2 * i));
@@ -109,8 +109,8 @@ namespace lfsp
         return EXCEPTION_CONTINUE_EXECUTION;
     }
 
-    // DR0..DR(n-1)/DR7 auf allen Threads des Spiels außer dem eigenen setzen (arm) bzw. die eigenen Slots löschen.
-    // foreign: Threads mit fremdem Haltepunkt auf einem unserer Slots (dort setzt LFSP nichts).
+    // Set DR0..DR(n-1)/DR7 on all threads of the game except our own (arm), or clear our own slots.
+    // foreign: threads with a foreign breakpoint on one of our slots (LFSP sets nothing there).
     struct TraceApply
     {
         int threads = 0;
@@ -145,7 +145,7 @@ namespace lfsp
                 continue;
             }
             ++r.threads;
-            // zwischen Suspend und Resume nichts, was Sperren nimmt (kein Log, kein Speicher)
+            // between suspend and resume nothing that takes locks (no log, no memory)
             if (SuspendThread(t) != static_cast<DWORD>(-1))
             {
                 CONTEXT c = {};
@@ -173,7 +173,7 @@ namespace lfsp
                             dr7 &= ~((3u << (2 * i)) | (0xFu << (16 + 4 * i)));
                             if (arm)
                             {
-                                dr7 |= (1u << (2 * i)) | (0xFu << (16 + 4 * i)); // L, RW = 11, LEN = 11 (4 Byte)
+                                dr7 |= (1u << (2 * i)) | (0xFu << (16 + 4 * i)); // L, RW = 11, LEN = 11 (4 bytes)
                             }
                         }
                         bool change = dr7 != c.Dr7;
@@ -212,7 +212,7 @@ namespace lfsp
         return r;
     }
 
-    // carSpecs des beobachteten Autos im Rennen, sonst nullptr
+    // carSpecs of the watched car in the race, else nullptr
     unsigned char * SimTraceSpecs()
     {
         __try
@@ -228,7 +228,7 @@ namespace lfsp
             }
             else
             {
-                // Liste aller Autos (mit Gegnern), nicht kCars: dort stehen nur die Spielerautos
+                // list of all cars (with opponents), not kCars: that one only holds the player cars
                 car = CarAt(static_cast<std::uint32_t>(g_simTraceCar - 1));
             }
             return car ? *reinterpret_cast<unsigned char **>(car + kCarSpecs) : nullptr;
@@ -239,7 +239,7 @@ namespace lfsp
         }
     }
 
-    // Name und Ausgangswerte der Felder lesen; false, wenn die carSpecs nicht lesbar sind
+    // Read the name and start values of the fields; false if the carSpecs cannot be read
     bool SimTraceRead(const unsigned char * specs, char (&name)[32])
     {
         __try
@@ -265,19 +265,19 @@ namespace lfsp
         {
             return;
         }
-        std::fprintf(f, "; LFSP SimTrace: Zugriffe auf carSpecs (= [Auto + 0x760], .sim bis 0x147), Daten-Haltepunkte "
-                        "Lesen/Schreiben\n");
-        std::fprintf(f, "; EIP = Befehl NACH dem Zugriff. Art R = Wert danach unveraendert (Lesen oder Schreiben desselben "
-                        "Werts), W = Wert geaendert (Schreiben)\n");
-        std::fprintf(f, "; Funktionsnamen: python simtrace_report.py lfsp_simtrace.log function_map.csv\n");
-        std::fprintf(f, "; Car %d, Felder", g_simTraceCar);
+        std::fprintf(f, "; LFSP SimTrace: accesses to carSpecs (= [car + 0x760], .sim up to 0x147), data breakpoints "
+                        "read/write\n");
+        std::fprintf(f, "; EIP = instruction AFTER the access. Kind R = value unchanged after (read or write of the same "
+                        "value), W = value changed (write)\n");
+        std::fprintf(f, "; function names: python simtrace_report.py lfsp_simtrace.log function_map.csv\n");
+        std::fprintf(f, "; Car %d, fields", g_simTraceCar);
         for (int i = 0; i < g_simTraceFieldCount; ++i)
         {
             std::fprintf(f, " 0x%03X", g_simTraceFields[i]);
         }
-        std::fprintf(f, "\n; Rennen %d (%s), Treffer %ld, ohne Platz %ld, Stand %lu ms\n", races, names.c_str(),
+        std::fprintf(f, "\n; Race %d (%s), hits %ld, without place %ld, time %lu ms\n", races, names.c_str(),
                      g_traceTotal, g_traceLost, GetTickCount());
-        std::fprintf(f, "; Feld  EIP         Art  Anzahl\n");
+        std::fprintf(f, "; Field EIP         Kind Count\n");
         for (int i = 0; i < g_simTraceFieldCount; ++i)
         {
             std::vector<std::pair<LONG, std::pair<std::uint32_t, char>>> rows;
@@ -295,7 +295,7 @@ namespace lfsp
             std::sort(rows.begin(), rows.end(), [](const auto & a, const auto & b) { return a.first > b.first; });
             if (rows.empty())
             {
-                std::fprintf(f, "; 0x%03X ohne Zugriff\n", g_simTraceFields[i]);
+                std::fprintf(f, "; 0x%03X no access\n", g_simTraceFields[i]);
             }
             for (const auto & row : rows)
             {
@@ -308,7 +308,7 @@ namespace lfsp
 
     DWORD WINAPI SimTraceThread(void *)
     {
-        unsigned char * specs = nullptr; // beobachtete carSpecs, nullptr = nicht gesetzt
+        unsigned char * specs = nullptr; // watched carSpecs, nullptr = not set
         bool vehAdded = false;
         int races = 0;
         std::string names;
@@ -324,7 +324,7 @@ namespace lfsp
             {
                 g_traceArmed = 0;
                 const TraceApply r = SimTraceApply(false);
-                Log("SimTrace: Haltepunkte entfernt (%d Threads, %d geaendert, %d Fehler), Treffer bisher %ld", r.threads,
+                Log("SimTrace: breakpoints removed (%d threads, %d changed, %d errors), hits so far %ld", r.threads,
                     r.changed, r.failed, g_traceTotal);
                 for (int i = 0; i < g_simTraceFieldCount; ++i)
                 {
@@ -339,7 +339,7 @@ namespace lfsp
             {
                 if (!vehAdded)
                 {
-                    // erst jetzt: ein später angemeldeter Handler steht vorn in der Kette (vor dem von dx11z)
+                    // only now: a handler registered later is at the front of the chain (before the one of dx11z)
                     AddVectoredExceptionHandler(1, &SimTraceVeh);
                     vehAdded = true;
                 }
@@ -354,22 +354,22 @@ namespace lfsp
                 names += names.empty() ? "" : "; ";
                 names += name;
                 lastApply = tick;
-                Log("SimTrace: Rennen %d, '%s', carSpecs %p: Haltepunkte auf %d Threads (%d gesetzt, %d fremd belegt, %d "
-                    "Fehler)", races, name, now, r.threads, r.changed, r.foreign, r.failed);
+                Log("SimTrace: race %d, '%s', carSpecs %p: breakpoints on %d threads (%d set, %d used by others, %d "
+                    "errors)", races, name, now, r.threads, r.changed, r.foreign, r.failed);
                 if (r.foreign)
                 {
-                    Log("SimTrace: WARNUNG %d Threads haben schon Haltepunkte auf DR0-DR%d, dort wird nicht gemessen",
+                    Log("SimTrace: WARNING %d threads already have breakpoints on DR0-DR%d, no measuring there",
                         r.foreign, g_simTraceFieldCount - 1);
                 }
             }
             else if (specs && tick - lastApply >= 1000)
             {
-                // neue Threads (Laden, Ton) und verlorene DR7 nachziehen
+                // catch up with new threads (loading, sound) and lost DR7
                 const TraceApply r = SimTraceApply(true);
                 lastApply = tick;
                 if (r.changed || r.foreign)
                 {
-                    Log("SimTrace: Haltepunkte erneuert auf %d von %d Threads (%d fremd belegt)", r.changed, r.threads,
+                    Log("SimTrace: breakpoints renewed on %d of %d threads (%d used by others)", r.changed, r.threads,
                         r.foreign);
                 }
             }
@@ -385,18 +385,18 @@ namespace lfsp
         }
     }
 
-    // ---- Polizei erzwingen ([Debug] ForceCops) ----
-    // Das Spiel lädt die Polizei-Stellen (.cop) und setzt Polizei nur, wenn COPS (0x657414) beim Rennstart gesetzt ist.
-    // Polizeiautos legt der Rennaufbau (kRaceSetup) an: im Einzelrennen nur mit Cheat 5, sonst in einzelnen
-    // Veranstaltungen. ForceCops setzt Cheat 5 in RaceSetupBefore und zur Sicherheit COPS = 1 am Anfang von
-    // Sim_RaceInit (0x414DB0, vor AI_LoadCopFile).
+    // ---- Force the police ([Debug] ForceCops) ----
+    // The game loads the police places (.cop) and only sets police if COPS (0x657414) is set at the race start.
+    // Police cars are made by the race setup (kRaceSetup): in a single race only with cheat 5, else in some
+    // events. ForceCops sets cheat 5 in RaceSetupBefore and, to be safe, COPS = 1 at the start of
+    // Sim_RaceInit (0x414DB0, before AI_LoadCopFile).
     constexpr std::uintptr_t kSimRaceInit = 0x414DB0;
     void * g_origSimRaceInit = nullptr;
 
     void __cdecl ForceCopsBefore()
     {
         int & cops = *reinterpret_cast<int *>(kCops);
-        Log("ForceCops: Rennstart, COPS %d -> 1", cops);
+        Log("ForceCops: race start, COPS %d -> 1", cops);
         cops = 1;
     }
 
@@ -412,9 +412,9 @@ namespace lfsp
         }
     }
 
-    // ---- Menü- und Modusvariablen mitschreiben ([Debug] StateLog) ----
-    // Alle 100 ms lesen, jede Änderung ins Log (doc/re/OFFEN.md Prüfzeilen 10, 11, 14): FEGAME_TYPE, RACE_TYPE,
-    // Rückgabe des Menüs, Ergebnis PlayGame, Car Chrome, Car Detail, Modus kFeMode.
+    // ---- Log menu and mode variables ([Debug] StateLog) ----
+    // Read every 100 ms, every change goes to the log (doc/re/OFFEN.md check lines 10, 11, 14): FEGAME_TYPE, RACE_TYPE,
+    // return value of the menu, result of PlayGame, Car Chrome, Car Detail, mode kFeMode.
     struct StateVar
     {
         const char * name;
@@ -422,13 +422,13 @@ namespace lfsp
     };
     const StateVar kStateVars[] = {
         { "FEGAME_TYPE 0x6573E8", 0x6573E8 }, { "RACE_TYPE 0x6573EC", 0x6573EC },
-        { "Menue-Code 0x5DC1C0", 0x5DC1C0 },  { "PlayGame 0x699FC8", 0x699FC8 },
+        { "menu code 0x5DC1C0", 0x5DC1C0 },  { "PlayGame 0x699FC8", 0x699FC8 },
         { "CarChrome 0x657D60", 0x657D60 },   { "CarDetail 0x657D68", 0x657D68 },
         { "COPS 0x657414", 0x657414 },
     };
 
-    // MSVC verlangt die Rückgabe am Ende (C4716) und meldet sie zugleich als unerreichbar (C4702). C4702 kommt vom
-    // Optimierer, daher gilt die Abschaltung für die ganze Funktion.
+    // MSVC wants the return at the end (C4716) and at the same time reports it as unreachable (C4702). C4702 comes from
+    // the optimiser, so turning it off applies to the whole function.
 #pragma warning(push)
 #pragma warning(disable : 4702)
     DWORD WINAPI StateLogThread(void *)
@@ -450,7 +450,7 @@ namespace lfsp
                 }
                 if (!have || v != last[i])
                 {
-                    Log("StateLog: %s = %d (0x%X)%s", kStateVars[i].name, v, v, InRace() ? " im Rennen" : "");
+                    Log("StateLog: %s = %d (0x%X)%s", kStateVars[i].name, v, v, InRace() ? " in the race" : "");
                     last[i] = v;
                 }
             }
@@ -468,7 +468,7 @@ namespace lfsp
             return;
         }
         HANDLE t = CreateThread(nullptr, 0, &StateLogThread, nullptr, 0, nullptr);
-        Log("StateLog: Thread %s", t ? "gestartet" : "fehlgeschlagen");
+        Log("StateLog: Thread %s", t ? "started" : "failed");
         if (t)
         {
             CloseHandle(t);
@@ -482,7 +482,7 @@ namespace lfsp
             return;
         }
         static const unsigned char kBytes[] = { 0x56, 0x57, 0xBE, 0x01, 0x00, 0x00, 0x00 }; // push esi; push edi; mov esi, 1
-        InstallHook("Polizei erzwingen", kSimRaceInit, kBytes, sizeof(kBytes), reinterpret_cast<void *>(&HookSimRaceInit),
+        InstallHook("force the police", kSimRaceInit, kBytes, sizeof(kBytes), reinterpret_cast<void *>(&HookSimRaceInit),
                     &g_origSimRaceInit);
     }
 
@@ -503,7 +503,7 @@ namespace lfsp
             g_traceSelfSize = nt->OptionalHeader.SizeOfImage;
         }
         HANDLE t = CreateThread(nullptr, 0, &SimTraceThread, nullptr, 0, nullptr);
-        Log("SimTrace: Thread %s, Ausgabe %s", t ? "gestartet" : "fehlgeschlagen", g_tracePath.c_str());
+        Log("SimTrace: thread %s, output %s", t ? "started" : "failed", g_tracePath.c_str());
         if (t)
         {
             CloseHandle(t);

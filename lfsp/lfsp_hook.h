@@ -1,6 +1,6 @@
-// lfsp_hook.h – Patch- und Hook-Helfer für lfsp.asi (lfsp.cpp, weather.cpp). Jede Stelle wird vor dem Schreiben gegen
-// ihre Originalbytes geprüft; passt sie nicht, bleibt sie unverändert und das Log nennt sie. Bis v9v hatten lfsp.cpp
-// und weather.cpp je eine eigene Fassung.
+// lfsp_hook.h – patch and hook helpers for lfsp.asi (lfsp.cpp, weather.cpp). Every place is checked against its
+// original bytes before writing; if it does not match, it stays unchanged and the log names it. Until v9v lfsp.cpp
+// and weather.cpp each had their own version.
 #pragma once
 
 #include <windows.h>
@@ -13,7 +13,7 @@ namespace lfsp_hook
 {
     using LogFn = void (*)(const char *, ...);
 
-    // Bytes in den Code schreiben, Seitenschutz danach wie vorher
+    // Write bytes into the code, page protection afterwards as before
     inline bool Write(std::uintptr_t target, const void * data, std::size_t size)
     {
         DWORD old = 0;
@@ -27,7 +27,7 @@ namespace lfsp_hook
         return true;
     }
 
-    // Platz für Trampoline: ein gemeinsamer Block statt eines VirtualAlloc (64 KB Adressraum) je Hook
+    // Room for trampolines: one shared block instead of one VirtualAlloc (64 KB address space) per hook
     inline SRWLOCK g_trampLock = SRWLOCK_INIT;
     inline unsigned char * g_trampBlock = nullptr;
     inline std::size_t g_trampUsed = 0;
@@ -52,27 +52,27 @@ namespace lfsp_hook
         return p;
     }
 
-    // Bytes ersetzen, nur wenn die Originalbytes passen
+    // Replace bytes, only if the original bytes match
     inline bool PatchBytes(LogFn log, const char * prefix, const char * name, std::uintptr_t target,
                            const unsigned char * expected, const unsigned char * replacement, std::size_t size)
     {
         if (std::memcmp(reinterpret_cast<void *>(target), expected, size) != 0 || !Write(target, replacement, size))
         {
-            log("%sPatch %s @%08X: Bytes passen nicht, uebersprungen", prefix, name, static_cast<unsigned>(target));
+            log("%sPatch %s @%08X: bytes do not match, skipped", prefix, name, static_cast<unsigned>(target));
             return false;
         }
-        log("%sPatch %s @%08X installiert", prefix, name, static_cast<unsigned>(target));
+        log("%sPatch %s @%08X installed", prefix, name, static_cast<unsigned>(target));
         return true;
     }
 
-    // JMP dest an target (Rest mit NOP), nur wenn die Originalbytes passen
+    // JMP dest at target (rest with NOP), only if the original bytes match
     inline bool PatchJump(LogFn log, const char * prefix, const char * name, std::uintptr_t target,
                           const unsigned char * expected, std::size_t size, void * dest)
     {
         unsigned char code[32] = {};
         if (size < 5 || size > sizeof(code) || std::memcmp(reinterpret_cast<void *>(target), expected, size) != 0)
         {
-            log("%sPatch %s @%08X: Bytes passen nicht, uebersprungen", prefix, name, static_cast<unsigned>(target));
+            log("%sPatch %s @%08X: bytes do not match, skipped", prefix, name, static_cast<unsigned>(target));
             return false;
         }
         code[0] = 0xE9;
@@ -81,28 +81,28 @@ namespace lfsp_hook
         std::memset(code + 5, 0x90, size - 5);
         if (!Write(target, code, size))
         {
-            log("%sPatch %s @%08X: Schreiben fehlgeschlagen", prefix, name, static_cast<unsigned>(target));
+            log("%sPatch %s @%08X: write failed", prefix, name, static_cast<unsigned>(target));
             return false;
         }
-        log("%sPatch %s @%08X installiert", prefix, name, static_cast<unsigned>(target));
+        log("%sPatch %s @%08X installed", prefix, name, static_cast<unsigned>(target));
         return true;
     }
 
-    // Inline-Hook: die ersten size Bytes (ganze Befehle ohne relative Adressen, mindestens 5) wandern in ein
-    // Trampolin, das hinter ihnen weiterspringt; *original zeigt darauf, bevor der Sprung zu detour geschrieben wird.
+    // Inline hook: the first size bytes (whole instructions without relative addresses, at least 5) move into a
+    // trampoline that jumps on behind them; *original points to it before the jump to detour is written.
     inline bool InstallHook(LogFn log, const char * prefix, const char * name, std::uintptr_t target,
                             const unsigned char * expected, std::size_t size, void * detour, void ** original)
     {
         unsigned char code[32] = {};
         if (size < 5 || size > sizeof(code) || std::memcmp(reinterpret_cast<void *>(target), expected, size) != 0)
         {
-            log("%sHook %s @%08X: Bytes passen nicht, uebersprungen", prefix, name, static_cast<unsigned>(target));
+            log("%sHook %s @%08X: bytes do not match, skipped", prefix, name, static_cast<unsigned>(target));
             return false;
         }
         unsigned char * tramp = AllocTrampoline(size + 5);
         if (!tramp)
         {
-            log("%sHook %s @%08X: kein Speicher fuer das Trampolin", prefix, name, static_cast<unsigned>(target));
+            log("%sHook %s @%08X: no memory for the trampoline", prefix, name, static_cast<unsigned>(target));
             return false;
         }
         std::memcpy(tramp, expected, size);
@@ -117,10 +117,10 @@ namespace lfsp_hook
         std::memset(code + 5, 0x90, size - 5);
         if (!Write(target, code, size))
         {
-            log("%sHook %s @%08X: Schreiben fehlgeschlagen", prefix, name, static_cast<unsigned>(target));
+            log("%sHook %s @%08X: write failed", prefix, name, static_cast<unsigned>(target));
             return false;
         }
-        log("%sHook %s @%08X installiert", prefix, name, static_cast<unsigned>(target));
+        log("%sHook %s @%08X installed", prefix, name, static_cast<unsigned>(target));
         return true;
     }
 }

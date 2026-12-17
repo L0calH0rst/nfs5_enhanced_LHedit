@@ -1,58 +1,58 @@
-// tyresmoke.cpp – Reifenrauch mit Reifenwärme, Fahrtwind, Auftrieb und Wind ([TyreSmoke] in lfsp.ini).
+// tyresmoke.cpp – tyre smoke with tyre heat, airflow, lift and wind ([TyreSmoke] in lfsp.ini).
 //
-// Das Spiel (R3DCarParticle::Update 0x43EF80) schaltet den Rauch je Rad hart ein, sobald die Rutschstärke des Rads
-// (Radblock +0xB8, 0…1) 0,5 erreicht, auf festem Belag (0x5CD964[Belag] = 1) und ohne Regen. Die Teilchen starten mit
-// einem Bruchteil der Autogeschwindigkeit, werden waagrecht je Schritt mit airFriction gebremst, steigen mit fester
-// Beschleunigung ohne Grenze und leben 12 bzw. 26 Schritte (0,4 bzw. 0,8 s; Systeme SMFT/SMRT in carpart.dat).
+// The game (R3DCarParticle::Update 0x43EF80) switches the smoke per wheel hard on as soon as the slide strength of the
+// wheel (wheel block +0xB8, 0…1) reaches 0.5, on a firm surface (0x5CD964[surface] = 1) and without rain. The particles
+// start with a part of the car speed, are slowed level per step by airFriction, rise with a fixed acceleration
+// without a limit and live 12 or 26 steps (0.4 or 0.8 s; systems SMFT/SMRT in carpart.dat).
 //
-// Hier, nach dem Spiel (Hooks in lfsp.cpp an Update und Takt der Partikel-Sätze):
-//  - Menge: Jedes Rad hat eine Oberflächentemperatur in °C (Start 20). Sie steigt mit der Reibleistung je kg (W/kg =
-//    Reifenkraft in m/s² mal Gleitgeschwindigkeit in m/s). Kühlung mit der Zeitkonstante CoolTime bei stehendem Auto,
-//    sonst schneller um den Faktor 1 + 0,6·(u / 10 m/s)^0,8 + 0,4·(v / 10 m/s)^0,8: u = Umfangsgeschwindigkeit des
-//    Rads (Kontakt mit der kühlen Straße bei jeder Umdrehung, beim blockierten Rad 0), v = Tempo des Autos (Fahrtwind,
-//    auch beim blockierten Rad). Exponent 0,8 wie bei erzwungener turbulenter Konvektion (Nu ~ Re^0,8), Anteile
-//    0,6/0,4 geschätzt (Kontakt zur Straße leitet weit mehr als Luft). Rauch zwischen
-//    SmokeTemp und FullTemp (Gummi verdampft ab etwa 200 °C), nur solange Leistung anliegt, die Rate wächst mit der
-//    Menge^1,5 (erst dünn um den Reifen, dann schnell mehr). Anlauf: Die Menge folgt diesem Ziel mit RampTime (steigend)
-//    bzw. 0,3 s (fallend). Ohne das sprang sie bei warmen Reifen in unter 1 s von 0 auf 1 (Log 2026-12-06); im
-//    Burnout-Vorbild (GTA V) ist der Rauch nach ~0,5 s dünn, nach ~1 s mäßig und nach ~2 s voll.
-//    Blockiertes Rad: es rollt nicht (keine Kühlung durch Umdrehung) und die Wärme bleibt in der Aufstandsfläche statt
-//    sich über den Umfang zu verteilen: Heizen x kLockHeat (Umfang ~1,9 m zu Aufstandslänge ~0,15 m wären ~13,
-//    geschätzt 8). Kern: Die Oberfläche kühlt zur Kerntemperatur des Reifens, nicht zur Umgebung. Der Kern wärmt sich
-//    langsam an der Oberfläche (60 s) und durch Walken beim Rollen (+0,1 °C/s bei 30 m/s) und kühlt mit 300 s zur
-//    Umgebung (20 °C); warm gefahrene Reifen liegen so bei etwa 50 °C und rauchen früher. Alle drei Zeiten geschätzt. Nässe und Schneedecke ([Wet]) dämpfen ihn, ohne [Wet] gilt die Regen-Sperre des Spiels.
-//    Die Rutschstärke des Spiels (Radblock +0xB8) taugt dafür nicht: hinten ist sie (3·B8 + (C − L')·12)/4 und beim
-//    Durchdrehen ohne Traktionskontrolle sofort 1 (Sim_WheelFrictionCircle 0x4A1DC0), also schon knapp über der
-//    Haftgrenze voll, unabhängig vom Tempo des Rutschens.
-//    Gleitgeschwindigkeit je Rad aus dem Spiel (Sim_DriveStep 0x49F160, Sim_WheelForces 0x4A20D0, Sim_EngineStep
-//    0x49E440): quer −Haltekraft(+0x9C)/16 (mit Gieranteil, vorn in Radachsen gedreht), längs bei blockiertem Rad
-//    (+0xBC) das ganze Längstempo, beim Durchdrehen unter Gas das Tempo, das die Motordrehzahl (+0xDB4) im Gang
-//    (+0xD82) vorgibt (Drehzahl / ratios[Gang], carSpecs +0x60, Drehzahl je m/s), minus Längstempo (+0xD60).
-//    Kraft = Reifenkraft quer/längs (+0x90/+0x98, m/s²).
-//  - Bewegung je Teilchen (Ornstein-Uhlenbeck um eine Zielgeschwindigkeit): v → Ziel + (v − Ziel)·e^(−dt/DragTime)
-//    + Zufall mit der Streuung Turbulence. Ziel = Wind waagrecht, Auftrieb Rise·(1 − e^(−t/RiseDelay))·e^(−t/RiseTime)
-//    senkrecht: erst flach am Boden, dann steigt der warme Rauch, mischt sich und kühlt ab. Start: Wake x
-//    Autogeschwindigkeit (Nachlauf hinter dem Auto).
-//  - Neue Teilchen liegen zufällig auf dem Weg des Rads seit dem letzten Schritt und über die Reifenbreite verteilt.
-//    Ohne das entstehen sie 32-mal je Sekunde am selben Punkt (Klumpen bei Tempo).
-//  - Durchdrehendes Rad (Vorbild: Burnout-Video aus GTA V, 2026-11-29): Die Lauffläche läuft an der Aufstandsfläche
-//    mit dem Schlupf nach hinten und wirft den Rauch flach am Boden weg (Throw x Schlupf, höchstens 6 m/s, nach DragTime
-//    abgebremst). Ein Anteil Wrap der Teilchen entsteht auf der Lauffläche hinten und oben (bis ~115° ab der
-//    Aufstandsfläche, Radius kWheelRadius geschätzt): der drehende Reifen trägt den Rauch mit in den Radkasten.
-//    Drift unter Gas: Das Spiel hat keine Raddrehzahl, die Motordrehzahl folgt dem Längstempo (re/05 §3.1), das Log
-//    zeigt dort hinten Längsschlupf 0. Ein echtes Hinterrad dreht im Drift unter Gas durch; als Schätzung gilt dann
-//    ein Schlupf so groß wie das Quergleiten (kDriftSpin), nur für Wurf und Lauffläche, nicht für die Wärme.
-//    Vorbild Drift-Video (BMW M5, 2026-12-06): bei wenig Tempo und ohne Wind eine dichte Wolke direkt hinter dem Rad.
-//  - Schneller Drift (Video Rennstrecke, 2026-12-06): Der Rauch entsteht als schmaler Strahl tief an der Aufstandsfläche
-//    hinten außen, nicht im Radkasten, und bleibt als durchgehendes Band auf der Fahrlinie liegen. Darum (1) die
-//    Lauffläche (Wrap) nur bei wenig Tempo, linear bis 0 bei kWrapFade m/s (der Fahrtwind reißt den Rauch vorher vom
-//    Reifen, geschätzt), und (2) bei Tempo mehr Teilchen: höchstens StartSize Abstand auf dem Weg des Rads, sonst bei
-//    20 m/s und 20/s je 1 m Abstand bei 0,3 m Startgröße (Perlenkette statt Band).
-//  - Aussehen über die gemeinsame Definition der Systeme: Lebensdauer, Größe, Deckkraft; Bremsen und Steigen des
-//    Spiels aus (airFriction 1, weight 0), die Bewegung kommt von hier.
+// Here, after the game (hooks in lfsp.cpp on update and tick of the particle sets):
+//  - Amount: every wheel has a surface temperature in °C (start 20). It rises with the friction power per kg (W/kg =
+//    tyre force in m/s² times sliding speed in m/s). Cooling with the time constant CoolTime for a standing car,
+//    else faster by the factor 1 + 0.6·(u / 10 m/s)^0.8 + 0.4·(v / 10 m/s)^0.8: u = rim speed of the wheel
+//    (contact with the cool road at every turn, 0 for a locked wheel), v = speed of the car (airflow, also for a
+//    locked wheel). Exponent 0.8 as for forced turbulent convection (Nu ~ Re^0.8), shares 0.6/0.4 estimated
+//    (contact with the road carries far more heat than air). Smoke between
+//    SmokeTemp and FullTemp (rubber vaporises from about 200 °C), only while power is applied, the rate grows with the
+//    amount^1.5 (first thin around the tyre, then quickly more). Ramp: the amount follows this target with RampTime
+//    (rising) or 0.3 s (falling). Without it it jumped from 0 to 1 in under 1 s with warm tyres (log 2026-12-06); in the
+//    burnout model (GTA V) the smoke is thin after ~0.5 s, medium after ~1 s and full after ~2 s.
+//    Locked wheel: it does not roll (no cooling by turning) and the heat stays in the contact patch instead of
+//    spreading over the circumference: heating x kLockHeat (circumference ~1.9 m to contact length ~0.15 m would be
+//    ~13, estimated 8). Core: the surface cools towards the core temperature of the tyre, not the air. The core warms
+//    slowly from the surface (60 s) and by flexing when rolling (+0.1 °C/s at 30 m/s) and cools to the air with 300 s
+//    (20 °C); tyres driven warm so sit at about 50 °C and smoke earlier. All three times estimated. Wetness and snow cover ([Wet]) damp it, without [Wet] the rain lock of the game applies.
+//    The slide strength of the game (wheel block +0xB8) is no good for this: at the rear it is (3·B8 + (C − L')·12)/4
+//    and when spinning without traction control at once 1 (Sim_WheelFrictionCircle 0x4A1DC0), so already full just
+//    above the grip limit, no matter how fast the sliding is.
+//    Sliding speed per wheel from the game (Sim_DriveStep 0x49F160, Sim_WheelForces 0x4A20D0, Sim_EngineStep
+//    0x49E440): sideways −holding force(+0x9C)/16 (with the yaw part, at the front turned into wheel axes), lengthwise
+//    for a locked wheel (+0xBC) the whole long speed, when spinning under throttle the speed that the engine rpm
+//    (+0xDB4) gives in the gear (+0xD82) (rpm / ratios[gear], carSpecs +0x60, rpm per m/s), minus the long speed (+0xD60).
+//    Force = tyre force sideways/lengthwise (+0x90/+0x98, m/s²).
+//  - Movement per particle (Ornstein-Uhlenbeck around a target speed): v → target + (v − target)·e^(−dt/DragTime)
+//    + random with the spread Turbulence. Target = wind level, lift Rise·(1 − e^(−t/RiseDelay))·e^(−t/RiseTime)
+//    vertical: first flat on the ground, then the warm smoke rises, mixes and cools. Start: Wake x
+//    car speed (wake behind the car).
+//  - New particles lie at random on the way of the wheel since the last step and spread over the tyre width.
+//    Without this they appear 32 times per second at the same point (lumps at speed).
+//  - Spinning wheel (model: burnout video from GTA V, 2026-11-29): the tread runs backwards at the contact patch with the
+//    slip and throws the smoke flat on the ground (Throw x slip, at most 6 m/s, slowed down after DragTime).
+//    A share Wrap of the particles appears on the tread at the back and on top (up to ~115° from the
+//    contact patch, radius kWheelRadius estimated): the turning tyre carries the smoke into the wheel arch.
+//    Drift under throttle: the game has no wheel speed, the engine rpm follows the long speed (re/05 §3.1), the log
+//    shows long slip 0 there at the rear. A real rear wheel spins in a drift under throttle; as an estimate a slip as
+//    large as the side sliding then applies (kDriftSpin), only for throw and tread, not for the heat.
+//    Model drift video (BMW M5, 2026-12-06): at low speed and without wind a dense cloud right behind the wheel.
+//  - Fast drift (race track video, 2026-12-06): the smoke appears as a narrow jet low at the contact patch at the
+//    outer rear, not in the wheel arch, and stays as a continuous band on the driving line. So (1) the tread
+//    (Wrap) only at low speed, linear down to 0 at kWrapFade m/s (the airflow tears the smoke off the tyre before,
+//    estimated), and (2) more particles at speed: at most StartSize gap on the way of the wheel, else at
+//    20 m/s and 20/s a gap of 1 m at a start size of 0.3 m (string of beads instead of a band).
+//  - Look through the shared definition of the systems: lifetime, size, opacity; braking and rising of the
+//    game off (airFriction 1, weight 0), the movement comes from here.
 //
-// Takt: Game_SimStep 0x414FF0 ruft Car_UpdateAll und Car_ParticlesTickAll nur in ungeraden Schritten, also mit 32 Hz
-// beim 64-Hz-Spieltakt. [TyreSmoke] Log = 1 schreibt die gemessenen Takte je Sekunde mit ins Log.
+// Tick: Game_SimStep 0x414FF0 calls Car_UpdateAll and Car_ParticlesTickAll only in odd steps, so at 32 Hz
+// with the 64 Hz game tick. [TyreSmoke] Log = 1 also writes the measured ticks per second into the log.
 #include <windows.h>
 
 #include <algorithm>
@@ -88,25 +88,25 @@ namespace lfsp_smoke
 namespace
 {
     using namespace lfsp_addr;
-    // ---- Adressen (Porsche.exe v3.5) ----
-    constexpr std::uintptr_t kDetail      = 0x6197E0; // int Partikel-Detail 0…256 (0 = keine Partikel)
-    constexpr std::uintptr_t kSmokeTable  = 0x5CD964; // int[16] je Belag: 1 = fest (Rauch trocken)
-    constexpr std::uintptr_t kCameraPos   = 0x627EA4; // Kamera 0, Lage
+    // ---- Addresses (Porsche.exe v3.5) ----
+    constexpr std::uintptr_t kDetail      = 0x6197E0; // int particle detail 0…256 (0 = no particles)
+    constexpr std::uintptr_t kSmokeTable  = 0x5CD964; // int[16] per surface: 1 = firm (smoke when dry)
+    constexpr std::uintptr_t kCameraPos   = 0x627EA4; // camera 0, position
     constexpr std::uint32_t kTagFront     = 0x54464D53; // SMFT
     constexpr std::uint32_t kTagRear      = 0x54524D53; // SMRT
 
-    // Partikel-Satz (R3DCarParticle): +4 Datensätze (je 0x30 Byte: Lage, Boden-y, Achsen, Tag), +8…+0x14 die vier
-    // Rauch-Emitter (Rad 0…3), +0x34 Auto. Auto: +0x330 Lage, +0x33C Geschwindigkeit (m/s), +0x364/+0x37C rechts/vor,
-    // Radblock i bei +0x7B8 + i·0xC4 mit +0x40 Radpunkt, +0x8C Belag, +0xB8 Rutschstärke.
-    // Emitter (RGenericParticleSystem): +0x08 100, +0x10 Abstand² zur Kamera, +0x20 erstes Teilchen, +0x24 Definition,
-    // +0x2C an, +0x40 Rate je Schritt, +0x44 Stärke, +0x50 Anzahl, +0x54 höchstens.
-    // Definition (Tag 4 Byte davor): +4 Anzahl, +8…+0x1C Start-Streuung/Tempo, +0x20 airFriction, +0x3C/+0x40 Größe
-    // Start/Ende, +0x44 Lebensdauer (Schritte), +0x54/+0x58 weight/randweight, +0x6C…+0x78 Farben ARGB.
-    // Teilchen: +0 nächstes, +4 Lage, +0x14 Geschwindigkeit (je Schritt), +0x20 Alter (Schritte).
+    // Particle set (R3DCarParticle): +4 records (0x30 bytes each: position, ground y, axes, tag), +8…+0x14 the four
+    // smoke emitters (wheel 0…3), +0x34 car. Car: +0x330 position, +0x33C speed (m/s), +0x364/+0x37C right/forward,
+    // wheel block i at +0x7B8 + i·0xC4 with +0x40 wheel point, +0x8C surface, +0xB8 slide strength.
+    // Emitter (RGenericParticleSystem): +0x08 100, +0x10 distance² to the camera, +0x20 first particle, +0x24 definition,
+    // +0x2C on, +0x40 rate per step, +0x44 strength, +0x50 count, +0x54 most.
+    // Definition (tag 4 bytes before it): +4 count, +8…+0x1C start spread/speed, +0x20 airFriction, +0x3C/+0x40 size
+    // start/end, +0x44 lifetime (steps), +0x54/+0x58 weight/randweight, +0x6C…+0x78 colours ARGB.
+    // Particle: +0 next, +4 position, +0x14 speed (per step), +0x20 age (steps).
     constexpr std::size_t kDefSize = 0x7C;
     constexpr float kDt = 1.0f / 32.0f;
-    constexpr float kWheelRadius = 0.32f; // m, geschätzt (996: 255/40 R17 ≈ 0,32 m)
-    constexpr float kWrapFade = 15.0f;    // m/s, ab hier kein Rauch mehr auf der Lauffläche (geschätzt)
+    constexpr float kWheelRadius = 0.32f; // m, estimated (996: 255/40 R17 ≈ 0.32 m)
+    constexpr float kWrapFade = 15.0f;    // m/s, from here on no smoke on the tread (estimated)
 
     lfsp_smoke::LogFn Log = nullptr;
 
@@ -114,55 +114,55 @@ namespace
     {
         bool on = false;
         bool log = false;
-        float rate = 20.0f;         // Teilchen je Sekunde und Rad bei vollem Rauch
-        int maxParticles = 250;     // je Rad
+        float rate = 20.0f;         // particles per second and wheel at full smoke
+        int maxParticles = 250;     // per wheel
         float lifetime = 4.0f;      // s
-        float fullPower = 30.0f;    // W/kg Reibleistung für die volle Rauchmenge
-        float heatTime = 1.3f;      // s, die 150 W/kg (Burnout) für +180 °C brauchen (ohne Kühlung)
-        float coolTime = 6.0f;      // s Zeitkonstante der Kühlung bei stehendem Rad
-        float smokeTemp = 165.0f;   // °C Rauchbeginn
-        float fullTemp = 240.0f;    // °C voller Rauch
+        float fullPower = 30.0f;    // W/kg friction power for the full amount of smoke
+        float heatTime = 1.3f;      // s that 150 W/kg (burnout) need for +180 °C (without cooling)
+        float coolTime = 6.0f;      // s time constant of the cooling for a standing wheel
+        float smokeTemp = 165.0f;   // °C start of smoke
+        float fullTemp = 240.0f;    // °C full smoke
         std::uint32_t colour = 0xC8C8C8u;
         float startSize = 0.3f;
         float endSize = 3.0f;
         float opacity = 0.22f;
-        float nearDistance = 4.0f;  // m: näher an der Kamera vergehen Teilchen schneller
-        float nearLife = 0.5f;      // s Restleben direkt an der Kamera
-        float height = 0.15f;       // m über dem Radpunkt
+        float nearDistance = 4.0f;  // m: closer to the camera particles fade faster
+        float nearLife = 0.5f;      // s life left right at the camera
+        float height = 0.15f;       // m above the wheel point
         float tyreWidth = 0.25f;    // m
-        float wake = 0.2f;          // Anteil der Autogeschwindigkeit beim Start
+        float wake = 0.2f;          // share of the car speed at the start
         float dragTime = 0.35f;     // s
         float rise = 0.6f;          // m/s
         float riseTime = 2.0f;      // s
         float turbulence = 0.4f;    // m/s
-        float riseDelay = 0.8f;     // s bis der Auftrieb wirkt (vorher flach am Boden)
-        float rampTime = 0.8f;      // s Anlauf der Rauchmenge
-        float throwShare = 0.25f;   // Anteil des Schlupfs, mit dem ein durchdrehendes Rad den Rauch nach hinten wirft
-        float wrap = 0.35f;         // Anteil der Teilchen auf der Lauffläche (durchdrehendes Rad)
+        float riseDelay = 0.8f;     // s until the lift works (before that flat on the ground)
+        float rampTime = 0.8f;      // s ramp of the smoke amount
+        float throwShare = 0.25f;   // share of the slip with which a spinning wheel throws the smoke backwards
+        float wrap = 0.35f;         // share of the particles on the tread (spinning wheel)
         float windSpeed = 0.0f;     // m/s
-        float windDirection = 35.0f; // Grad, Richtung, in die der Wind weht (0 = +z, 90 = +x)
+        float windDirection = 35.0f; // degrees, direction the wind blows to (0 = +z, 90 = +x)
     };
     Config g_cfg;
-    bool g_wanted = false; // beim Start an: Hooks gesetzt
-    LfspSmokeInfoData g_info = {}; // Spielerauto für die Anzeige
+    bool g_wanted = false; // on at the start: hooks set
+    LfspSmokeInfoData g_info = {}; // player car for the panel
     unsigned g_infoTick = 0;
     bool g_infoValid = false;
     bool g_infoShown = false;
 
     struct Wheel
     {
-        float vel[3] = {};   // Welt, m/s (Auto)
-        float heat = 20.0f; // °C Oberfläche
-        float core = 20.0f; // °C Kern
-        float coolTau = 6.0f; // s, zuletzt
-        float produce = 0.0f; // Menge nach dem Anlauf (0…1), daraus die Rate
-        float target = 0.0f;  // Menge aus Wärme und Leistung (0…1)
+        float vel[3] = {};   // world, m/s (car)
+        float heat = 20.0f; // °C surface
+        float core = 20.0f; // °C core
+        float coolTau = 6.0f; // s, last
+        float produce = 0.0f; // amount after the ramp (0…1), the rate comes from it
+        float target = 0.0f;  // amount from heat and power (0…1)
         float power = 0.0f;  // W/kg
-        float slideQ = 0.0f; // m/s quer
-        float slideL = 0.0f; // m/s längs
-        float throwSpeed = 0.0f; // m/s nach hinten (durchdrehendes Rad), 0 sonst
-        float backDir = -1.0f;   // hinten = backDir · vor (Rückwärtsgang +1)
-        float where[3] = {}; // Ausstoß in diesem Schritt
+        float slideQ = 0.0f; // m/s sideways
+        float slideL = 0.0f; // m/s lengthwise
+        float throwSpeed = 0.0f; // m/s backwards (spinning wheel), else 0
+        float backDir = -1.0f;   // back = backDir · forward (reverse gear +1)
+        float where[3] = {}; // output in this step
     };
 
     struct SetState
@@ -175,7 +175,7 @@ namespace
     };
 
     std::map<void *, SetState> g_sets;
-    std::map<unsigned char *, std::array<unsigned char, kDefSize>> g_defs; // Original je Definition (ab Tag)
+    std::map<unsigned char *, std::array<unsigned char, kDefSize>> g_defs; // original per definition (from the tag)
     unsigned g_tick = 0;
     unsigned g_rand = 0x2545F491u;
     DWORD g_logTime = 0;
@@ -187,7 +187,7 @@ namespace
         return static_cast<float>(g_rand >> 8) * (1.0f / 16777216.0f);
     }
 
-    float RandSym() // gleichverteilt, Varianz 1
+    float RandSym() // uniform, variance 1
     {
         return (Rand01() * 2.0f - 1.0f) * 1.7320508f;
     }
@@ -215,26 +215,26 @@ namespace
     {
         if (g_defs.find(def) == g_defs.end())
         {
-            std::memcpy(g_defs[def].data(), def - 4, kDefSize); // Original für RestoreAll
+            std::memcpy(g_defs[def].data(), def - 4, kDefSize); // original for RestoreAll
         }
         At<int>(def, 0x04) = g_cfg.maxParticles;
         for (std::size_t off = 0x08; off <= 0x1C; off += 4)
         {
-            At<float>(def, off) = 0.0f; // Start-Streuung und Tempo: kommen von hier
+            At<float>(def, off) = 0.0f; // start spread and speed: come from here
         }
-        At<float>(def, 0x20) = 1.0f; // kein waagrechtes Bremsen des Spiels
+        At<float>(def, 0x20) = 1.0f; // no level braking by the game
         At<float>(def, 0x3C) = g_cfg.startSize;
         At<float>(def, 0x40) = g_cfg.endSize;
         At<int>(def, 0x44) = std::max(2, static_cast<int>(g_cfg.lifetime / kDt + 0.5f));
-        At<float>(def, 0x54) = 0.0f; // kein Steigen des Spiels
+        At<float>(def, 0x54) = 0.0f; // no rising by the game
         At<float>(def, 0x58) = 0.0f;
-        // Vier Farbstufen über die Lebensdauer (Byte +0x32, RGenericParticleSystem__Draw 0x454430 verteilt sie
-        // gleichmäßig): dicht am Reifen, dann weich ausblenden, während das Teilchen wächst.
+        // Four colour steps over the lifetime (byte +0x32, RGenericParticleSystem__Draw 0x454430 spreads them
+        // evenly): dense at the tyre, then fade out softly while the particle grows.
         At<unsigned char>(def, 0x32) = 4;
         const float alpha[4] = { g_cfg.opacity, g_cfg.opacity * 0.55f, g_cfg.opacity * 0.2f, 0.0f };
         for (int s = 0; s < 4; ++s)
         {
-            // Farbe neutral aus [TyreSmoke] Colour (das Spiel hatte Blaugrau 797C8A und Stufen mit Violettstich).
+            // Neutral colour from [TyreSmoke] Colour (the game had blue grey 797C8A and steps with a violet tint).
             const std::uint32_t a = static_cast<std::uint32_t>(std::fmin(1.0f, std::fmax(0.0f, alpha[s])) * 255.0f + 0.5f);
             At<std::uint32_t>(def, 0x6C + 4 * s) = (a << 24) | (g_cfg.colour & 0x00FFFFFFu);
         }
@@ -273,7 +273,7 @@ namespace
         return t * t * (3.0f - 2.0f * t);
     }
 
-    // Trockenheit der Straße 0…1: mit [Wet] aus Nässe und Schneedecke, sonst die Regen-Sperre des Spiels.
+    // Dryness of the road 0…1: with [Wet] from wetness and snow cover, else the rain lock of the game.
     float Dryness()
     {
         float state[8] = {};
@@ -336,14 +336,14 @@ void lfsp_smoke::Configure(const char * ini, LogFn log, bool reload)
     }
     else if (c.on && !g_wanted && Log)
     {
-        Log("Reifenrauch: Enabled = 1 gilt erst nach einem Neustart (Hooks)");
+        Log("Tyre smoke: Enabled = 1 only applies after a restart (hooks)");
     }
     const bool was = g_cfg.on;
     g_cfg = c;
     g_cfg.on = c.on && g_wanted;
     if (was && !g_cfg.on)
     {
-        RestoreAll(); // Spiel-Werte zurück
+        RestoreAll(); // game values back
     }
     else if (g_cfg.on)
     {
@@ -354,10 +354,10 @@ void lfsp_smoke::Configure(const char * ini, LogFn log, bool reload)
     }
     if (Log)
     {
-        Log("Reifenrauch: %s, %.0f/s, max %d je Rad, %.1f s, voll ab %.0f W/kg, heizen %.2f s, kuehlen %.1f s, Rauch %.0f-%.0f C, Farbe %06X, Groesse "
-            "%.2f-%.2f, Deckkraft %.2f, Nachlauf %.2f, Bremsen %.2f s, Auftrieb %.2f m/s (nach %.1f s, %.1f s), Wirbel %.2f m/s, Wind "
-            "%.1f m/s %.0f Grad, Kamera-Naehe %.1f m (%.2f s), Wurf %.2f, Laufflaeche %.2f, Anlauf %.1f s",
-            g_cfg.on ? "an" : "aus", g_cfg.rate, g_cfg.maxParticles, g_cfg.lifetime, g_cfg.fullPower, g_cfg.heatTime,
+        Log("Tyre smoke: %s, %.0f/s, max %d per wheel, %.1f s, full from %.0f W/kg, heat %.2f s, cool %.1f s, smoke %.0f-%.0f C, colour %06X, size "
+            "%.2f-%.2f, opacity %.2f, wake %.2f, drag %.2f s, lift %.2f m/s (after %.1f s, %.1f s), turbulence %.2f m/s, wind "
+            "%.1f m/s %.0f degrees, camera near %.1f m (%.2f s), throw %.2f, tread %.2f, ramp %.1f s",
+            g_cfg.on ? "on" : "off", g_cfg.rate, g_cfg.maxParticles, g_cfg.lifetime, g_cfg.fullPower, g_cfg.heatTime,
             g_cfg.coolTime, g_cfg.smokeTemp, g_cfg.fullTemp, static_cast<unsigned>(g_cfg.colour), g_cfg.startSize, g_cfg.endSize, g_cfg.opacity, g_cfg.wake, g_cfg.dragTime, g_cfg.rise,
             g_cfg.riseDelay, g_cfg.riseTime, g_cfg.turbulence, g_cfg.windSpeed, g_cfg.windDirection, g_cfg.nearDistance,
             g_cfg.nearLife, g_cfg.throwShare, g_cfg.wrap, g_cfg.rampTime);
@@ -374,11 +374,11 @@ void lfsp_smoke::ToggleInfo()
     g_infoShown = !g_infoShown;
     if (Log)
     {
-        Log("Reifenrauch: Anzeige %s", g_infoShown ? "an" : "aus");
+        Log("Tyre smoke: panel %s", g_infoShown ? "on" : "off");
     }
 }
 
-// Export für dx11z: Werte des Spielerautos, solange die Anzeige an ist und das Auto fährt (Wert jünger als 1 s).
+// Export for dx11z: values of the player car while the panel is on and the car is driving (value younger than 1 s).
 extern "C" __declspec(dllexport) int LfspSmokeInfo(LfspSmokeInfoData * out)
 {
     if (!out || !g_infoShown || !g_cfg.on || !g_infoValid || g_tick - g_infoTick > 32)
@@ -410,7 +410,7 @@ void lfsp_smoke::AfterSetUpdate(void * set, int enable)
     SetState & s = g_sets[set];
     s.car = car;
     s.live = true;
-    // Mehrere Aufrufe im selben Takt (das Log zeigte das Radtempo abwechselnd 0 und echt): Wärme nur einmal je Takt.
+    // Several calls in the same tick (the log showed the wheel speed as 0 and real in turns): heat only once per tick.
     const bool step = !s.stepped || s.lastTick != g_tick;
     s.stepped = true;
     s.lastTick = g_tick;
@@ -422,8 +422,8 @@ void lfsp_smoke::AfterSetUpdate(void * set, int enable)
     const auto * specs = At<unsigned char *>(car, 0x760);
     const int gear = static_cast<signed char>(At<unsigned char>(car, 0xD82));
     const float rpm = At<float>(car, 0xDB4);
-    const float along = At<float>(car, 0xD60); // Längstempo des Autos, m/s
-    float engineSpeed = 0.0f; // Tempo, das Motor und Gang dem angetriebenen Rad vorgeben
+    const float along = At<float>(car, 0xD60); // long speed of the car, m/s
+    float engineSpeed = 0.0f; // speed that engine and gear give the driven wheel
     if (specs && gear >= 2 && gear < 8)
     {
         const float ratio = At<float>(const_cast<unsigned char *>(specs), 0x60 + 4 * gear);
@@ -457,14 +457,14 @@ void lfsp_smoke::AfterSetUpdate(void * set, int enable)
         const int surface = At<int>(block, 0x8C) & 0xF;
         if (step)
         {
-            const float * hold = reinterpret_cast<const float *>(block + 0x9C);  // −16 · v lokal: quer, hoch, längs
-            const float * force = reinterpret_cast<const float *>(block + 0x90); // Reifenkraft quer, 0, längs (m/s²)
+            const float * hold = reinterpret_cast<const float *>(block + 0x9C);  // −16 · v local: sideways, up, lengthwise
+            const float * force = reinterpret_cast<const float *>(block + 0x90); // tyre force sideways, 0, lengthwise (m/s²)
             float vq = -hold[0] / 16.0f;
             const float vl = -hold[2] / 16.0f;
             if (At<int>(block, 0xC0) != 0)
             {
-                // Vorderrad: Querschlupf in Radachsen. Lenkwinkel ψ = steerRatio · δ / 17 in 1/256 Umdrehung. Der
-                // Drehsinn ist nicht belegt; der kleinere der beiden Querwerte zählt (so wird Lenken nie zu Schlupf).
+                // Front wheel: side slip in wheel axes. Steering angle ψ = steerRatio · δ / 17 in 1/256 turn. The
+                // turning sense is not proven; the smaller of the two side values counts (so steering never becomes slip).
                 const float psi = At<float>(block, 0xB4) * steerRatio / 17.0f * (6.2831853f / 256.0f);
                 const float a = vq * std::cos(psi) - vl * std::sin(psi);
                 const float b = vq * std::cos(psi) + vl * std::sin(psi);
@@ -474,14 +474,14 @@ void lfsp_smoke::AfterSetUpdate(void * set, int enable)
             bool spinning = false;
             if (At<int>(block, 0xBC) != 0)
             {
-                slideL = std::fabs(vl); // blockiert oder Handbremse: gleitet mit dem ganzen Längstempo
+                slideL = std::fabs(vl); // locked or handbrake: slides with the whole long speed
             }
             else if (throttle && engineSpeed > std::fabs(along) + 0.5f && std::fabs(force[2]) > 0.5f)
             {
-                slideL = engineSpeed - std::fabs(along); // dreht durch
+                slideL = engineSpeed - std::fabs(along); // spins
                 spinning = true;
             }
-            // Drift unter Gas an einem Hinterrad (Schätzung, siehe Kopf): Schlupf wie das Quergleiten
+            // Drift under throttle on a rear wheel (estimate, see the head): slip like the side sliding
             constexpr float kDriftSpin = 1.0f;
             float spin = spinning ? std::fmin(slideL, 80.0f) : 0.0f;
             if (throttle && At<int>(block, 0xC0) == 0 && At<int>(block, 0xBC) == 0 && std::fabs(vq) > 1.5f)
@@ -489,14 +489,14 @@ void lfsp_smoke::AfterSetUpdate(void * set, int enable)
                 spin = std::fmax(spin, kDriftSpin * std::fmin(std::fabs(vq), 80.0f));
             }
             w.throwSpeed = std::fmin(6.0f, spin * g_cfg.throwShare);
-            w.backDir = gear == 0 ? 1.0f : -1.0f; // Gang 0 = Rückwärtsgang
+            w.backDir = gear == 0 ? 1.0f : -1.0f; // gear 0 = reverse gear
             w.slideQ = std::fabs(vq);
             w.slideL = std::fmin(slideL, 80.0f);
             w.power = std::fabs(force[0]) * std::fmin(w.slideQ, 80.0f) + std::fabs(force[2]) * w.slideL;
-            // Temperatur: Heizen P · k mit k aus HeatTime (150 W/kg: +180 °C in HeatTime s), Kühlen zum Kern.
+            // Temperature: heating P · k with k from HeatTime (150 W/kg: +180 °C in HeatTime s), cooling towards the core.
             constexpr float kLockHeat = 8.0f;
             const bool locked = At<int>(block, 0xBC) != 0;
-            const float rolling = locked ? 0.0f : std::fabs(vl) + w.slideL; // Umfangsgeschwindigkeit des Rads
+            const float rolling = locked ? 0.0f : std::fabs(vl) + w.slideL; // rim speed of the wheel
             const float air = std::sqrt(carVel[0] * carVel[0] + carVel[1] * carVel[1] + carVel[2] * carVel[2]);
             w.coolTau = g_cfg.coolTime /
                         (1.0f + 0.6f * std::pow(rolling / 10.0f, 0.8f) + 0.4f * std::pow(std::fmin(air, 90.0f) / 10.0f, 0.8f));
@@ -539,7 +539,7 @@ void lfsp_smoke::AfterSetUpdate(void * set, int enable)
         At<int>(emitter, 0x08) = 100;
         At<float>(emitter, 0x10) = dx * dx + dy * dy + dz * dz;
         At<float>(emitter, 0x40) = 1.0f;
-        // Teilchen je Schritt: Rate, bei Tempo mindestens eines je StartSize Weg (durchgehendes Band)
+        // Particles per step: rate, at speed at least one per StartSize of way (continuous band)
         const float ground = std::sqrt(w.vel[0] * w.vel[0] + w.vel[2] * w.vel[2]);
         const float perStep = std::fmax(g_cfg.rate * kDt, ground * kDt / g_cfg.startSize);
         At<float>(emitter, 0x44) = perStep * w.produce * std::sqrt(w.produce);
@@ -548,7 +548,7 @@ void lfsp_smoke::AfterSetUpdate(void * set, int enable)
 
     if (step && car == *reinterpret_cast<unsigned char **>(kCarList))
     {
-        // Werte für die Anzeige in dx11z ([Debug] SmokeInfoKey, Export LfspSmokeInfo)
+        // Values for the panel in dx11z ([Debug] SmokeInfoKey, export LfspSmokeInfo)
         g_info.version = 1;
         g_info.dry = dry;
         g_info.smokeTemp = g_cfg.smokeTemp;
@@ -587,13 +587,13 @@ void lfsp_smoke::AfterSetUpdate(void * set, int enable)
             {
                 const Wheel & w = s.wheel[i];
                 auto * emitter = At<unsigned char *>(set, 8 + 4 * i);
-                n += std::snprintf(line + n, sizeof(line) - n, " | Rad %d: quer %.1f, laengs %.1f m/s, %.0f W/kg, %.0f C (Kern %.0f, kuehlt %.1f s), "
-                                   "Rauch %.2f, Teilchen %d", i, w.slideQ, w.slideL, w.power, w.heat, w.core, w.coolTau, w.produce,
+                n += std::snprintf(line + n, sizeof(line) - n, " | wheel %d: side %.1f, long %.1f m/s, %.0f W/kg, %.0f C (core %.0f, cools %.1f s), "
+                                   "smoke %.2f, particles %d", i, w.slideQ, w.slideL, w.power, w.heat, w.core, w.coolTau, w.produce,
                                    emitter ? At<int>(emitter, 0x50) : -1);
             }
-            Log("Reifenrauch: %u Takte in %.1f s, trocken %.2f, Gang %d, %.0f U/min, Motor-Radtempo %.1f, laengs %.1f m/s, "
-                "Gas %s%s", g_logTicks, (now - g_logTime) / 1000.0f, dry, gear, rpm, engineSpeed, along,
-                throttle ? "ja" : "nein", line);
+            Log("Tyre smoke: %u ticks in %.1f s, dry %.2f, gear %d, %.0f rpm, engine wheel speed %.1f, long %.1f m/s, "
+                "throttle %s%s", g_logTicks, (now - g_logTime) / 1000.0f, dry, gear, rpm, engineSpeed, along,
+                throttle ? "yes" : "no", line);
             g_logTime = now;
             g_logTicks = 0;
         }
@@ -643,7 +643,7 @@ void lfsp_smoke::AfterTick()
                 const float age = At<float>(p, 0x20);
                 if (age <= 1.5f)
                 {
-                    // neu: zufällig auf dem Weg des Rads seit dem letzten Schritt, über die Reifenbreite verteilt
+                    // new: at random on the way of the wheel since the last step, spread over the tyre width
                     const float back = Rand01() * kDt;
                     const float across = (Rand01() - 0.5f) * g_cfg.tyreWidth;
                     float along = (Rand01() - 0.5f) * 0.2f;
@@ -653,7 +653,7 @@ void lfsp_smoke::AfterTick()
                     const float wrapShare = g_cfg.wrap * std::fmax(0.0f, 1.0f - speed / kWrapFade);
                     if (w.throwSpeed > 0.0f && Rand01() < wrapShare)
                     {
-                        // auf der Lauffläche hinten/oben, θ ab der Aufstandsfläche; Lage relativ zu Höhe Height
+                        // on the tread at the back/top, θ from the contact patch; position relative to the height Height
                         const float theta = Rand01() * 2.0f;
                         along = w.backDir * std::sin(theta) * kWheelRadius;
                         up = kWheelRadius * (1.0f - std::cos(theta)) - g_cfg.height * std::cos(theta);
@@ -667,7 +667,7 @@ void lfsp_smoke::AfterTick()
                     }
                     pos[1] += up;
                     vel[0] += RandSym() * g_cfg.turbulence * kDt;
-                    vel[1] = (0.05f + 0.1f * Rand01()) * kDt; // flach am Boden, der Auftrieb kommt mit RiseDelay
+                    vel[1] = (0.05f + 0.1f * Rand01()) * kDt; // flat on the ground, the lift comes with RiseDelay
                     vel[2] += RandSym() * g_cfg.turbulence * kDt;
                     continue;
                 }
@@ -680,9 +680,9 @@ void lfsp_smoke::AfterTick()
                     const float next = target[c] + (v - target[c]) * keep + RandSym() * kick;
                     vel[c] = next * kDt;
                 }
-                vel[1] = std::fmax(vel[1], -0.05f * kDt); // sinkt nicht in die Straße
-                // Nahe der Kamera altert das Teilchen schneller (blasser, Ende nach NearLife direkt an der Kamera):
-                // sonst liegt die Wolke um ein stehendes Auto als Wand vor dem Bild.
+                vel[1] = std::fmax(vel[1], -0.05f * kDt); // does not sink into the road
+                // Near the camera the particle ages faster (paler, ends after NearLife right at the camera):
+                // else the cloud around a standing car lies like a wall in front of the picture.
                 if (near2 > 0.0f)
                 {
                     const float dx = pos[0] - cam[0];
