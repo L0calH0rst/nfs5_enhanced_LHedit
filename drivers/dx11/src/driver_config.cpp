@@ -209,12 +209,41 @@ namespace dx11z
         {
             m_ConfigWetDarken = ini_float( "Wet", "WetDarken", "0.65", 0.2f, 1.0f );
             m_ConfigWetDarkenRough = ini_float( "Wet", "WetDarkenRough", "0.75", 0.2f, 1.0f );
+            m_ConfigWetDarkenNight = ini_float( "Wet", "WetDarkenNight", "0.92", 0.2f, 1.0f );
             m_ConfigWetRoofDry = ini_float( "Wet", "WetRoofDry", "1", 0.0f, 1.0f );
-            m_ConfigWetDebug = std::clamp( static_cast<int>(ini_int( "Wet", "WetDebug", 0, lights_ini.c_str() )), 0, 2 );
+            m_ConfigWetDebug = std::clamp( static_cast<int>(ini_int( "Wet", "WetDebug", 0, lights_ini.c_str() )), 0, 4 );
+            m_ConfigWetReflectivity = ini_float( "Wet", "Reflectivity", "0.6", 0.0f, 2.0f );
+            m_ConfigWetSsr = ini_int( "Wet", "Ssr", 1, lights_ini.c_str() ) != 0;
+            m_ConfigWetSsrSteps = std::clamp( static_cast<int>(ini_int( "Wet", "SsrSteps", 24, lights_ini.c_str() )), 8, 64 );
+            m_ConfigWetReflectBlur = ini_float( "Wet", "ReflectBlur", "1", 0.0f, 4.0f );
+            m_ConfigWetReflectSmooth = ini_float( "Wet", "ReflectSmooth", "6", 0.0f, 15.0f );
+            // Names of four characters, as in the track files (mt+0x28).
+            {
+                char names[256] = {};
+                ini_string( "Weather", "StormGlowTextures", "lths,lthl,lamp,lite,lyte", names, sizeof( names ), lights_ini.c_str() );
+                m_ConfigStormGlow.clear();
+                for (const char * at = names; *at != 0;)
+                {
+                    const std::size_t length = std::strcspn( at, ", " );
+                    if (length == 4)
+                    {
+                        std::uint32_t name = 0;
+                        std::memcpy( &name, at, 4 );
+                        m_ConfigStormGlow.push_back( name );
+                    }
+                    at += length;
+                    at += std::strspn( at, ", " );
+                }
+                m_ConfigBeamSoftEdge = ini_int( "Weather", "BeamSoftEdge", 1, lights_ini.c_str() ) != 0;
+                Log( "Config StormGlowTextures '%s', %u names, BeamSoftEdge %d", names, static_cast<unsigned>(m_ConfigStormGlow.size()), m_ConfigBeamSoftEdge ? 1 : 0 );
+            }
             m_ConfigWetHook = ini_int( "Wet", "Enabled", 1, lights_ini.c_str() ) != 0 &&
-                (m_ConfigWetDarken < 0.999f || m_ConfigWetDarkenRough < 0.999f || m_ConfigWetDebug > 0);
+                (m_ConfigWetDarken < 0.999f || m_ConfigWetDarkenRough < 0.999f || m_ConfigWetDebug > 0 ||
+                    m_ConfigWetReflectivity > 0.0f);
             Log( "Wet surfaces (16.2a): %s, darken road %.2f, rough %.2f, roof keeps dry %.2f, test view %d", m_ConfigWetHook ? "on" : "off",
                 m_ConfigWetDarken, m_ConfigWetDarkenRough, m_ConfigWetRoofDry, m_ConfigWetDebug );
+            Log( "Wet road reflection (16.2b/c): reflectivity %.2f, ssr %d, %d steps, blur %.2f, smooth %.1f m", m_ConfigWetReflectivity, m_ConfigWetSsr ? 1 : 0,
+                m_ConfigWetSsrSteps, m_ConfigWetReflectBlur, m_ConfigWetReflectSmooth );
         }
         {
             char snow[32] = {};
@@ -258,7 +287,7 @@ namespace dx11z
                 m_ConfigPrecipHeadlights = ini_float( "Weather", "PrecipHeadlights", "1", 0.0f, 5.0f );
                 m_ConfigPrecipHeadForward = ini_float( "Weather", "PrecipHeadForward", "3", 0.0f, 10.0f );
                 m_ConfigPrecipTailLights = ini_float( "Weather", "PrecipTailLights", "0.5", 0.0f, 3.0f );
-                m_ConfigPrecipNightMin = ini_float( "Weather", "PrecipNightMin", "0.06", 0.0f, 0.5f );
+                m_ConfigPrecipNightMin = ini_float( "Weather", "PrecipNightMin", "0.45", 0.0f, 1.0f );
                 m_ConfigPrecipCabin = std::clamp( static_cast<int>(ini_int( "Weather", "PrecipCabin", 1, lights_ini.c_str() )), 0, 2 );
                 Log( "Precipitation (dx11z p2): %s, rain %.0f streaks, snow %.0f flakes, bright %.2f, cabin (B49) %d", m_ConfigPrecip > 0 ? "own" : "the game's",
                     m_ConfigPrecipRain, m_ConfigPrecipSnow, m_ConfigPrecipBright, m_ConfigPrecipCabin );
@@ -299,6 +328,8 @@ namespace dx11z
                 read_list( value, m_ConfigCloudHeight, 3, 0.0f, 20000.0f );
                 m_ConfigCloudSpeed = ini_float( "Weather", "CloudSpeed", "1", 0.0f, 10.0f );
                 m_ConfigCloudHorizon = ini_float( "Weather", "CloudHorizon", "2", -5.0f, 30.0f );
+                m_ConfigCloudHorizonStorm = ini_float( "Weather", "CloudHorizonStorm", "-0.5", -5.0f, 30.0f );
+                m_ConfigCloudHorizonFade = ini_float( "Weather", "CloudHorizonFade", "5", 0.5f, 30.0f );
                 m_ConfigCloudDebug = std::clamp( static_cast<int>(ini_int( "Weather", "CloudDebug", 0, lights_ini.c_str() )), 0, 2 );
                 ini_string( "Weather", "CloudScud", "0,0.5,0.3,0.9,1", value, sizeof( value ), lights_ini.c_str() );
                 read_list( value, m_ConfigCloudScud, 5, 0.0f, 1.0f );
@@ -370,6 +401,8 @@ namespace dx11z
             m_ConfigGuardBand = ini_int( "World", "GuardBand", 0, lights_ini.c_str() ) != 0;
             {
                 m_ConfigSkidBias = ini_float( "World", "SkidDepthBias", "0.003", 0.0f, 0.1f );
+                m_ConfigLampStreakLift = ini_float( "World", "LampStreakLift", "0.4", 0.0f, 2.0f );
+                m_ConfigLampStreakTest = ini_int( "Debug", "LampStreakTest", 0, lights_ini.c_str() ) != 0;
                 m_ConfigTextureLodBias = ini_float( "World", "TextureLodBias", "0", -2.0f, 4.0f );
             }
             m_ConfigForceMips = ini_int( "World", "ForceMips", 0, lights_ini.c_str() ) != 0;
@@ -488,6 +521,8 @@ namespace dx11z
             m_ConfigCarReflMatteGrey = to_int( car_value( "MatteGrey", "0" ), 0, 1 );
             m_ConfigCarReflMatteDark = to_int( car_value( "MatteDarkDistance", "0" ), 0, 64 );
             m_ConfigCarReflPaintMask = to_int( car_value( "PaintMask", "1" ), 0, 1 );
+            m_ConfigCarReflInteriorMatte = to_int( car_value( "InteriorMatte", "1" ), 0, 1 );
+            Log( "Config car reflections: interior matte %d", m_ConfigCarReflInteriorMatte );
             m_ConfigCarReflSkipAlphaMid = to_float( car_value( "SkipAlphaMid", "0.3" ), 0.0f, 1.0f );
             {
                 const std::string glass = car_value( "GlassParts", "35,47,48,50,54" );
@@ -680,6 +715,7 @@ namespace dx11z
         {
             InstallPrecipHooks();
             InstallLampGlowHooks();
+            InstallLampStreakHook();
             InstallParticleHook();
         }
 
@@ -706,6 +742,7 @@ namespace dx11z
         }
 
         Log( "Config SkidDepthBias %.4f", m_ConfigSkidBias );
+        Log( "Config LampStreakLift %.2f m, LampStreakTest %d", m_ConfigLampStreakLift, m_ConfigLampStreakTest ? 1 : 0 );
         Log( "Config TextureLodBias %.2f ForceMips %d", m_ConfigTextureLodBias, m_ConfigForceMips ? 1 : 0 );
         if (m_ConfigSkidBias > 0.0f && !reload)
         {
@@ -728,7 +765,7 @@ namespace dx11z
         X( m_ConfigAoFogFade ) X( m_ConfigAoDebug ) \
         X( m_ConfigCarRefl ) X( m_ConfigCarReflBlurChain ) X( m_ConfigCarReflClearCoat ) X( m_ConfigCarReflDebug ) \
         X( m_ConfigCarReflInterval ) X( m_ConfigCarReflMatteGrey ) X( m_ConfigCarReflMatteKeep ) X( m_ConfigCarReflObjectNormals ) \
-        X( m_ConfigCarReflPaintMask ) \
+        X( m_ConfigCarReflPaintMask ) X( m_ConfigCarReflInteriorMatte ) \
         X( m_ConfigCarReflSeamFix ) X( m_ConfigCarReflSky ) X( m_ConfigCarReflSkyPanorama ) X( m_ConfigCarReflSourceScale ) \
         X( m_ConfigCarReflCreaseCos ) X( m_ConfigCarReflCreaseDeg ) \
         X( m_ConfigEarlyZ ) X( m_ConfigForceMips ) X( m_ConfigGuardBand ) X( m_ConfigHeadMapFile ) X( m_ConfigHeadlights ) \

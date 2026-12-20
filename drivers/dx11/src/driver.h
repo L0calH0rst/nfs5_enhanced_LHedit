@@ -514,6 +514,7 @@ namespace dx11z
         // '[CarReflections] PaintMask' (B42, general fix of B28/B38/B42): 1 = matte parts take paint from the game's own paint
         // mask of the page (tinted texels, Car_BlitShape), the colour and cell rules stay only for pages without a mask.
         int m_ConfigCarReflPaintMask = 1;
+        int m_ConfigCarReflInteriorMatte = 1; // seats, dashboard and trim never reflect as paint
         int m_PaintMaskLines = 0; // log lines of masks taken by textures
         // '[CarReflections] SkipAlphaMid' (B34): textures whose share of half transparent texels (alpha 32..224) is at least
         // this get no reflection: grilles and meshes (GT1: part 27, 64 x 64, 58 %); their half covered texels reflected like
@@ -770,7 +771,7 @@ namespace dx11z
         float m_ConfigPrecipHeadlights = 1.0f;
         float m_ConfigPrecipHeadForward = 3.0f;
         float m_ConfigPrecipTailLights = 0.5f;
-        float m_ConfigPrecipNightMin = 0.06f;
+        float m_ConfigPrecipNightMin = 0.45f;
         bool PrecipLightsUpload( const float * clip_of_view, float box );
         ComPtr<ID3D11Buffer> m_PrecipLights;
         std::uint64_t m_PrecipLitDraws = 0, m_PrecipLitPlayer = 0, m_PrecipLitOthers = 0, m_PrecipLitRear = 0;
@@ -835,6 +836,8 @@ namespace dx11z
         float m_ConfigCloudSoftness = 1.0f; // W1: edge width and ramp (0 = hard as before W1, 1, up to 3)
         float m_ConfigCloudSpeed = 1.0f;
         float m_ConfigCloudHorizon = 2.0f;
+        float m_ConfigCloudHorizonStorm = -0.5f;
+        float m_ConfigCloudHorizonFade = 5.0f;
         int m_ConfigCloudDebug = 0;
         ComPtr<ID3D11VertexShader> m_CloudVs;
         ComPtr<ID3D11PixelShader> m_CloudPs;
@@ -931,6 +934,7 @@ namespace dx11z
 
         void InstallHeadlightHooks();
         void InstallSkidHook();
+        void InstallLampStreakHook();
         bool UpdateHeadMap(
             bool day
         );
@@ -989,6 +993,15 @@ namespace dx11z
         // of each depth bias per texture to dx11z.log. 0 = off.
         bool m_ConfigDepthBiasMeasure = false;
         bool m_LampGlowDraw = false; // inside Car_DrawLampGlow 0x43CDD0
+        bool m_LampStreakDraw = false; // inside R_DrawGlowSprite 0x451D60, the reflection of a lamp on the wet road (16.2d)
+        bool m_LampStreakLogged = false;
+        float m_LampStreakShiftMax = 0.0f;
+        float m_LampStreakShift = 0.0f; // road under the lamp minus the height the game gave (m)
+        float m_LampStreakDepth = 0.0f; // view depth of the lamp (m), 0 = not known
+        float m_LampStreakHeight = 1.0f; // camera above the road at the car (m)
+        std::uint32_t m_LampStreakVertices = 0;
+        float m_ConfigLampStreakLift = 0.4f; // '[World] LampStreakLift': height (m) the road may stand above the flat reflection
+        bool m_ConfigLampStreakTest = false; // '[Debug] LampStreakTest': reflections without depth test
         // '[Dx11] LampGlowMeasure' (B41a): the game draws a lamp glow without testing whether the lamp is hidden, only pulled
         // to the camera by its depth bias (BUGS.md 33). Each glow is tested at the queue end with occlusion queries at the
         // game's depth, at the lamp and 5 / 15 / 40 cm in front of it; the result goes to dx11z.log. Nothing is drawn differently.
@@ -1585,8 +1598,37 @@ namespace dx11z
         // rough yellow; 2 also other track draws red). m_ConfigWetHook: wanted at all (the track chunk draw is hooked for it).
         float m_ConfigWetDarken = 0.65f;
         float m_ConfigWetDarkenRough = 0.75f;
+        float m_ConfigWetDarkenNight = 0.92f; // both in the dark, when the head lights light the road
+        float m_WetDark = 0.0f; // 0 by day ... 1 in the dark, per frame
         float m_ConfigWetRoofDry = 1.0f;
         int m_ConfigWetDebug = 0;
+        // Reflection on the wet road (16.2b sky gloss, 16.2c screen space reflection, driver_wet.cpp): '[Wet] Reflectivity' strength
+        // (0 = off), Ssr, SsrSteps, ReflectBlur. m_WetGloss per frame: smoothstep( 0.15, 0.7, wetness ), dry under a roof and
+        // under snow. The road draws mark their pixels with the stencil value 8.
+        float m_ConfigWetReflectivity = 0.6f;
+        bool m_ConfigWetSsr = true;
+        int m_ConfigWetSsrSteps = 24;
+        float m_ConfigWetReflectBlur = 1.0f;
+        float m_ConfigWetReflectSmooth = 6.0f; // '[Wet] ReflectSmooth': the normal of the road averaged over this radius (m)
+        float m_WetGloss = 0.0f;
+        bool m_WetReflectOn = false;
+        std::uint64_t m_WetRoadDraws = 0; // road draws marked since the last pass
+        std::uint64_t m_WetReflectRuns = 0;
+        ULONGLONG m_WetReflectNextReport = 0;
+        ComPtr<ID3D11PixelShader> m_WetSourcePs;
+        ComPtr<ID3D11PixelShader> m_WetTracePs;
+        ComPtr<ID3D11PixelShader> m_WetRoadPs;
+        ComPtr<ID3D11Buffer> m_WetConstants;
+        ComPtr<ID3D11RasterizerState> m_WetRaster[2]; // 1: with the clip of the view
+        ComPtr<ID3D11BlendState> m_WetBlend;
+        ComPtr<ID3D11DepthStencilState> m_WetStencil;
+        static constexpr int WET_TARGETS = 5; // half size with levels: the frame, its far part, normals, reflection, its distance
+        ComPtr<ID3D11Texture2D> m_WetSource[WET_TARGETS];
+        ComPtr<ID3D11RenderTargetView> m_WetSourceRtv[WET_TARGETS];
+        ComPtr<ID3D11ShaderResourceView> m_WetSourceSrv[WET_TARGETS];
+        bool WetTargets();
+        void WetRelease();
+        void DrawWetRoad();
         bool m_ConfigWetHook = false;
         // Per frame: wet amount smoothstep( 0, 0.4, wetness ) x (1 - roof x WetRoofDry); m_WetFrameOn = darkening or test view on.
         float m_WetAmount = 0.0f;
@@ -1595,6 +1637,14 @@ namespace dx11z
         // 1 road, 2 rough, 3 other track (surface 0, 6, 8, 14).
         int m_TrackSurface = -1;
         int m_TrackClass = 0;
+        // '[Weather] StormGlowTextures': names (four characters) of self lit track textures the storm does not darken.
+        std::vector<std::uint32_t> m_ConfigStormGlow;
+        std::set<std::uint32_t> m_StormGlowLogged;
+        bool m_TrackGlow = false; // inside the draw of such a mesh
+        bool m_TrackBeam = false; // inside the draw of the lighthouse beam with 'BeamSoftEdge' on
+        bool m_TrackBeamLogged = false;
+        bool m_TrackLighthouse = false; // inside the draw of the lighthouse beam or its lamp: never darkened
+        bool m_ConfigBeamSoftEdge = true;
         // Log every 10 s: chunks per surface 0-15 and unreadable (16); wet draws road, rough, other track.
         std::uint64_t m_WetChunks[17] = {};
         std::uint64_t m_WetDraws[3] = {};
@@ -1898,7 +1948,16 @@ namespace dx11z
         // 16.2a: surface = mt+0 bits 0-3 of the chunk's render method (-1 = not readable), only meaningful at begin.
         void OnTrackChunk(
             bool begin,
-            int surface = -1
+            int surface = -1,
+            std::uint32_t self_lit = 0
+        );
+        bool StormGlowOn() const
+        {
+            return !m_ConfigStormGlow.empty() || m_ConfigBeamSoftEdge;
+        }
+        // Name of the self lit texture of the track mesh drawn next, 0 = none.
+        void SetTrackGlow(
+            std::uint32_t self_lit
         );
 
         // LFSP LfspWeatherFx once per frame into m_WeatherFx (storm, lightning, snow white). True when LFSP reports any.
@@ -1941,6 +2000,17 @@ namespace dx11z
         {
             m_LampGlowDraw = on;
         }
+        // 16.2d: the reflection of one lamp on the wet road begins / ends ('lamp' its place in the world, 'ground' the height of
+        // the road at the car).
+        // Returns the height of the road under this lamp (the game gives one height for the whole car).
+        float BeginLampStreak(
+            const float * lamp,
+            float ground
+        );
+        void EndLampStreak();
+        void LiftLampStreakVertex(
+            TlVertex & vertex
+        );
         // B41a: the glow of one lamp begins / ends (registers of R3DCarLOD::DrawLamps: ebx the LOD, ebp the lamp entry).
         bool LampGlowMeasureOn() const
         {

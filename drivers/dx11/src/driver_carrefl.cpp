@@ -508,6 +508,19 @@ namespace dx11z
         part.cells_key = cells_key;
     }
 
+    namespace
+    {
+        // Interior of a car and its people: driver 9, interior 24, headliner 25, dashboard 26, instruments 28-30, arms 43, door
+        // trim 44, seats 45, wheel 46, sun visors 49, hands 56, passenger 59.
+        bool IsInteriorPart(
+            int part
+        )
+        {
+            return part == 9 || (part >= 24 && part <= 26) || (part >= 28 && part <= 30) || (part >= 43 && part <= 46) || part == 49 ||
+                part == 56 || part == 59;
+        }
+    }
+
     // Step 3: matte parts (cloth tops, MatteParts, MatteSolid): find the triangles of paint in them (game paint mask,
     // colours, marked cells) into m_CarReflIndices. false = nothing of the part reflects.
     bool Driver::CarReflSplitMatte( CarReflPart & part )
@@ -526,15 +539,6 @@ namespace dx11z
             return { ia, ib, ic };
         };
 
-        // B42: the game's paint mask of this page (tinted texels, paint_mask.h). With it a matte part is split by it alone; the
-        // rules by cells and colours below (B28, B38, B42 MatteDarkDistance) stay for pages without a mask.
-        const paint_mask::Mask * const game_mask = m_ConfigCarReflPaintMask != 0 && m_CarPartMatte && texture != nullptr &&
-            texture->m_PaintMask ? texture->m_PaintMask.get() : nullptr;
-
-        // Cloth tops and other parts from '[CarReflections] MatteParts', apart from the paint in them (split below).
-        // B28: parts of '[CarReflections] MatteSolid' hold no paint, they stay matte all over.
-        const bool matte_solid = game_mask == nullptr && m_CarPartMatte && m_CarPart >= 0 &&
-            std::find( m_ConfigCarReflMatteSolid.begin(), m_ConfigCarReflMatteSolid.end(), m_CarPart >> 8 ) != m_ConfigCarReflMatteSolid.end();
         // B34: a body part may use a corner of the interior texture, that does not make the interior paint. A texture on which
         // one pure interior part has many triangles is the interior page, all matte parts on it stay matte. Measured on 40 paint
         // textures: at most 20 triangles of such a part (small trim); on the interior page 123 to 257.
@@ -553,7 +557,21 @@ namespace dx11z
             }
         }
         const bool interior_page = m_CarPartMatte && m_CarReflInteriorPages.count( hash ) != 0;
-        const auto paint_cells = game_mask == nullptr && m_CarPartMatte && !matte_solid && !interior_page && m_CarReflBodyTextures.count( hash ) != 0 ? m_CarReflPaintCells.find( hash )
+        // '[CarReflections] InteriorMatte': the game tints seats, dashboard and trim with a colour as well, so its paint mask took
+        // them for paint and the sky was mirrored in them. Interior parts (with door trim 44) and all matte parts on the interior
+        // page hold no paint, whatever the mask says.
+        const bool interior = m_CarPartMatte && m_ConfigCarReflInteriorMatte != 0 && (interior_page || IsInteriorPart( m_CarPart >= 0 ? m_CarPart >> 8 : -1 ));
+
+        // B42: the game's paint mask of this page (tinted texels, paint_mask.h). With it a matte part is split by it alone; the
+        // rules by cells and colours below (B28, B38, B42 MatteDarkDistance) stay for pages without a mask.
+        const paint_mask::Mask * const game_mask = m_ConfigCarReflPaintMask != 0 && m_CarPartMatte && !interior && texture != nullptr &&
+            texture->m_PaintMask ? texture->m_PaintMask.get() : nullptr;
+
+        // Cloth tops and other parts from '[CarReflections] MatteParts', apart from the paint in them (split below).
+        // B28: parts of '[CarReflections] MatteSolid' hold no paint, they stay matte all over.
+        const bool matte_solid = game_mask == nullptr && m_CarPartMatte && !interior && m_CarPart >= 0 &&
+            std::find( m_ConfigCarReflMatteSolid.begin(), m_ConfigCarReflMatteSolid.end(), m_CarPart >> 8 ) != m_ConfigCarReflMatteSolid.end();
+        const auto paint_cells = game_mask == nullptr && m_CarPartMatte && !matte_solid && !interior_page && !interior && m_CarReflBodyTextures.count( hash ) != 0 ? m_CarReflPaintCells.find( hash )
             : m_CarReflPaintCells.end();
         const bool matte_paint = paint_cells != m_CarReflPaintCells.end();
         const auto log_matte = [&]( std::size_t kept )
@@ -797,7 +815,7 @@ namespace dx11z
         {
             log_matte( 0 );
             ++stats.m_Matte;
-            m_CarReflOutcome = solid_outcome != nullptr ? solid_outcome : "matte part (MatteParts)";
+            m_CarReflOutcome = solid_outcome != nullptr ? solid_outcome : interior ? "interior, matte (InteriorMatte)" : "matte part (MatteParts)";
             return false;
         }
 
@@ -1731,8 +1749,7 @@ namespace dx11z
         // seats 45, wheel 46, sun visors 49, hands 56, passenger 59).
         const int dry_pass = static_cast<int>(mask & 0xFF);
         const int dry_part = m_CarPart >= 0 ? m_CarPart >> 8 : -1;
-        const bool interior_part = dry_part == 9 || (dry_part >= 24 && dry_part <= 26) || (dry_part >= 28 && dry_part <= 30) ||
-            (dry_part >= 43 && dry_part <= 46) || dry_part == 49 || dry_part == 56 || dry_part == 59;
+        const bool interior_part = IsInteriorPart( dry_part );
         const bool cockpit_dry = !glass_part && (dry_pass == 0x10 || dry_pass == 0x40 || dry_pass == 0x80 || interior_part);
         if (inside_glass && m_CarDropCockpitLogged < 8 && m_CarReflGlassLogged.insert( 0x40000000 | m_CarPart ).second)
         {

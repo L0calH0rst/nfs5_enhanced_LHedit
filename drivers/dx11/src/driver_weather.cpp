@@ -550,7 +550,9 @@ namespace dx11z
         k.m_Shape[0] = m_ConfigPrecipHeadlights * PRECIP_LIGHT_GAIN;
         k.m_Shape[1] = m_ConfigPrecipHeadForward;
         k.m_Shape[2] = m_ConfigPrecipTailLights;
-        k.m_Shape[3] = night ? m_ConfigPrecipNightMin : 0.0f;
+        // Dusk and storm without the night flag: by how dark the world is graded (0 at half the daylight, full at a fifth).
+        const float dark = night ? 1.0f : std::clamp( (0.5f - m_CarWeatherLight) / 0.3f, 0.0f, 1.0f );
+        k.m_Shape[3] = dark * m_ConfigPrecipNightMin;
         k.m_RearShape[0] = m_ConfigTailOffset;
         k.m_RearShape[1] = m_ConfigTailReach;
         k.m_RearShape[2] = m_ConfigTailWidth;
@@ -724,10 +726,11 @@ namespace dx11z
             return a + (b - a) * v;
         }
 
-        // Layer 0 the scud at half the lowest height, layers 1..3 the cloud layers ('[Weather] CloudHeight', 0 = off).
+        // Layer 0 the scud at 0.8 x the lowest height (half of it before: it crossed the deck more than twice as fast and looked
+        // detached, feedback 2026-12-19), layers 1..3 the cloud layers ('[Weather] CloudHeight', 0 = off).
         float CloudLayerHeight( const float * heights, int layer )
         {
-            return layer == 0 ? 0.5f * heights[0] : heights[layer - 1];
+            return layer == 0 ? 0.8f * heights[0] : heights[layer - 1];
         }
 
         // Tile of the noise per layer: the scud 2.5 x its height (fragments of about 200 m), the higher cloud layers relatively
@@ -975,7 +978,7 @@ namespace dx11z
         const float storm_wind = m_WeatherStateOn && m_WeatherState[5] > 0.0f ? m_WeatherState[5] : 1.8f;
         const float wind = 0.8f + (storm ? storm_wind * 3.0f : 0.0f);
         const float speed = m_ConfigCloudSpeed * (6.0f + 3.0f * wind);
-        const float layer_speed[4] = { 1.2f, 1.0f, 1.35f, 1.8f };
+        const float layer_speed[4] = { 1.0f, 1.0f, 1.35f, 1.8f };
         for (int l = 0; l < 4; ++l)
         {
             const double tile = CloudTile( m_ConfigCloudHeight, l );
@@ -1130,7 +1133,7 @@ namespace dx11z
             if (l == 0)
             {
                 c[37] = std::clamp( m_CloudScudNow, 0.0f, 1.0f );
-                c[39] = height > 0.0f && m_CloudScudNow > 0.01f ? 0.6f : 0.0f; // W1: 0.85 -> 0.6
+                c[39] = height > 0.0f && m_CloudScudNow > 0.01f ? 0.5f : 0.0f; // W1: 0.85 -> 0.6, then 0.5
             }
             else
             {
@@ -1152,16 +1155,21 @@ namespace dx11z
         c[75] = 0.18f; // edge softness
         std::memcpy( c + 76, m_CloudUnder, sizeof( m_CloudUnder ) );
         std::memcpy( c + 80, m_CloudHorizonColour, sizeof( m_CloudHorizonColour ) );
-        const float gone = m_ConfigCloudHorizon * 0.01745329f;
+        // In storm and thunderstorm the deck reaches further down ('CloudHorizonStorm'); 'CloudHorizonFade' degrees to full.
+        const float stormy = std::clamp( m_CloudWeights[3] + m_CloudWeights[4], 0.0f, 1.0f );
+        const float gone = (m_ConfigCloudHorizon + (m_ConfigCloudHorizonStorm - m_ConfigCloudHorizon) * stormy) * 0.01745329f;
         c[84] = std::sin( gone );
-        c[85] = std::sin( gone + 4.0f * 0.01745329f );
+        c[85] = std::sin( gone + m_ConfigCloudHorizonFade * 0.01745329f );
         c[86] = 0.5f; // denser towards the horizon
         c[87] = 60000.0f;
         std::memcpy( c + 88, m_CloudFlashDir, sizeof( m_CloudFlashDir ) );
         c[91] = 0.15f; // reach of a flash, about 32 degrees
         c[92] = m_ConfigCloudThickness;
         c[93] = 0.02f; // step towards the sun (tiles)
-        c[94] = 0.45f; // scud colour: W1 between underside and top (was underside x 0.8, the hard dark spots of test 2)
+        // Scud colour, share from underside to lit top: 0.45 under broken clouds, 0.2 under a closed deck. The deck itself shows
+        // about 0.1 to 0.25 there, so with 0.45 the scud stood out as a bright spot (feedback 2026-12-19).
+        const float closed = std::clamp( (m_CloudCoverNow - 0.6f) / 0.35f, 0.0f, 1.0f );
+        c[94] = 0.45f - 0.25f * closed * closed * (3.0f - 2.0f * closed);
         c[95] = m_ConfigCloudSoftness;
         std::memcpy( mapped.pData, c, sizeof( c ) );
         m_Context->Unmap( m_CloudConstants.Get(), 0 );
@@ -1256,7 +1264,19 @@ namespace dx11z
                 const float t = std::clamp( m_WeatherState[2] / 0.4f, 0.0f, 1.0f );
                 m_WetAmount = t * t * (3.0f - 2.0f * t) * (1.0f - std::clamp( m_WeatherState[4], 0.0f, 1.0f ) * m_ConfigWetRoofDry);
             }
+            m_WetDark = std::clamp( (0.5f - m_CarWeatherLight) / 0.3f, 0.0f, 1.0f );
             m_WetFrameOn = m_ConfigWetHook && (m_WetAmount > 1e-3f || m_ConfigWetDebug > 0);
+            // 16.2b/c: gloss of the road, later than the darkening: first damp, then a film of water. The test views show it dry too.
+            m_WetGloss = 0.0f;
+            if (m_WeatherStateOn && m_ConfigWetHook && m_ConfigWetReflectivity > 0.0f)
+            {
+                const float t = std::clamp( (m_WeatherState[2] - 0.15f) / 0.55f, 0.0f, 1.0f );
+                m_WetGloss = t * t * (3.0f - 2.0f * t) * (1.0f - std::clamp( m_WeatherState[4], 0.0f, 1.0f ) * m_ConfigWetRoofDry) *
+                    (1.0f - std::clamp( m_WeatherState[3], 0.0f, 1.0f ));
+                if (m_ConfigWetDebug >= 3)
+                    m_WetGloss = 1.0f;
+            }
+            m_WetReflectOn = m_WetFrameOn && m_WetGloss > 1e-3f && *reinterpret_cast<const std::int32_t *>(0x0065B928) == 0;
             const ULONGLONG now = ::GetTickCount64();
             if (m_WeatherStateOn && now >= m_WeatherStateNextReport)
             {

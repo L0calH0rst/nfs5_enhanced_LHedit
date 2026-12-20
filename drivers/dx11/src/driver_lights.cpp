@@ -1028,11 +1028,34 @@ namespace dx11z
         }
     }
 
-    void Driver::OnTrackChunk(
-        bool begin,
-        int surface
+    // Material of the track mesh drawn next: lamps and light shafts ('[Weather] StormGlowTextures') are not darkened by the
+    // storm, the lighthouse beam gets a soft edge ('[Weather] BeamSoftEdge'). Both in batches of their own.
+    void Driver::SetTrackGlow(
+        std::uint32_t self_lit
     )
     {
+        constexpr std::uint32_t BEAM = 0x7368746C; // 'lths', the only light shaft of the tracks (coastal)
+        const bool glow = self_lit != 0 && std::find( m_ConfigStormGlow.begin(), m_ConfigStormGlow.end(), self_lit ) != m_ConfigStormGlow.end();
+        constexpr std::uint32_t BEAM_LAMP = 0x6C68746C; // 'lthl', the lamp of the same lighthouse
+        const bool beam = self_lit == BEAM && m_ConfigBeamSoftEdge;
+        const bool lighthouse = glow && (self_lit == BEAM || self_lit == BEAM_LAMP);
+        if (glow != m_TrackGlow || beam != m_TrackBeam || lighthouse != m_TrackLighthouse)
+            Flush();
+        m_TrackGlow = glow;
+        m_TrackBeam = beam;
+        m_TrackLighthouse = lighthouse;
+        if ((glow || beam) && m_StormGlowLogged.insert( self_lit ).second)
+            Log( "Track light '%.4s': kept bright in the storm %d, soft beam %d", reinterpret_cast<const char *>(&self_lit), glow ? 1 : 0, beam ? 1 : 0 );
+    }
+
+    void Driver::OnTrackChunk(
+        bool begin,
+        int surface,
+        std::uint32_t self_lit
+    )
+    {
+        SetTrackGlow( begin ? self_lit : 0 );
+
         // Wet surfaces (16.2a): class of the chunk from its surface (REFLEXION-WETTER.md §6, 16.0b): road 1, 4, 7, 10, 11, 12;
         // rough 2, 3, 5, 9, 13, 15; other track 0, 6, 8, 14; not readable none.
         int next_class = 0;

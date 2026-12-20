@@ -79,6 +79,10 @@ namespace dx11z
         if (m_SkidDraw)
             vertex.m_Z = std::max( 0.0f, vertex.m_Z - m_ConfigSkidBias * (1.0f - vertex.m_Z) );
 
+        // Lamp reflections on the wet road (REFLEXION-WETTER.md 16.2d): one flat quad per lamp, a bump of the road hides it.
+        if (m_LampStreakDraw)
+            LiftLampStreakVertex( vertex );
+
         if (m_WhiteDiffuse)
         {
             vertex.m_Diffuse = 0xFFFFFFFF;
@@ -1028,7 +1032,7 @@ namespace dx11z
         // with fully transparent quads on purpose, the profile list is masked that way (B10).
         const bool edge_candidate = (m_ConfigAlphaEdgeFix || m_ConfigAlphaToCoverage) && m_BatchPrimitive == Primitive::TRIANGLES &&
             render[rs::ALPHABLENDENABLE] != 0 && render[rs::ALPHATESTENABLE] != 0 && render[rs::ZENABLE] != 0 &&
-            render[rs::ZWRITEENABLE] != 0 && BatchTranslucent();
+            render[rs::ZWRITEENABLE] != 0 && !m_TrackBeam && BatchTranslucent();
         // Alpha to coverage (AlphaEdgeFix = 3) is for the alpha tested world of a race only. Menus and the HUD (front end, depth
         // func ALWAYS, screen space vertices) are half transparent gradients and glyph edges: eight coverage steps make bands and
         // stairs there. Those draws keep the two pass fix, as they have with AlphaEdgeFix = 1.

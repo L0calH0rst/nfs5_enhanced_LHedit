@@ -20,7 +20,7 @@ namespace dx11z
 
     const char * FrameSectionName( int section )
     {
-        static const char * const names[kFrameSectionCount + 1] = { "world", "cars", "carrefl", "water", "ao", "clouds", "precip",
+        static const char * const names[kFrameSectionCount + 1] = { "world", "cars", "carrefl", "water", "wetroad", "ao", "clouds", "precip",
             "particles", "sky", "lights", "present", "unassigned" };
         return section >= 0 && section <= kFrameSectionCount ? names[section] : "?";
     }
