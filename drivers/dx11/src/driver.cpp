@@ -737,6 +737,13 @@ namespace dx11z
         {
             m_Device->CreatePixelShader( ps->GetBufferPointer(), ps->GetBufferSize(), nullptr, m_CarReflDownPs.Put() );
         }
+        // Reflection on the wet road (16.2b/c).
+        if (build( shaders::WET_ROAD, sizeof( shaders::WET_ROAD ) - 1, "SourcePS", "ps_4_0", ps ))
+            m_Device->CreatePixelShader( ps->GetBufferPointer(), ps->GetBufferSize(), nullptr, m_WetSourcePs.Put() );
+        if (build( shaders::WET_ROAD, sizeof( shaders::WET_ROAD ) - 1, "TracePS", "ps_4_0", ps ))
+            m_Device->CreatePixelShader( ps->GetBufferPointer(), ps->GetBufferSize(), nullptr, m_WetTracePs.Put() );
+        if (build( shaders::WET_ROAD, sizeof( shaders::WET_ROAD ) - 1, "MainPS", "ps_4_0", ps ))
+            m_Device->CreatePixelShader( ps->GetBufferPointer(), ps->GetBufferSize(), nullptr, m_WetRoadPs.Put() );
         // Shared blur chain (9.16a).
         if (build( shaders::BLUR, sizeof( shaders::BLUR ) - 1, "DownPS", "ps_4_0", ps ))
             m_Device->CreatePixelShader( ps->GetBufferPointer(), ps->GetBufferSize(), nullptr, m_BlurDownPs.Put() );
@@ -943,6 +950,15 @@ namespace dx11z
         m_AoConstants.Reset();
         m_AoMultiply.Reset();
         m_AoRaster.Reset();
+        m_WetSourcePs.Reset();
+        m_WetTracePs.Reset();
+        m_WetRoadPs.Reset();
+        m_WetConstants.Reset();
+        m_WetRaster[0].Reset();
+        m_WetRaster[1].Reset();
+        m_WetBlend.Reset();
+        m_WetStencil.Reset();
+        WetRelease();
         m_AoPs.Reset();
         m_AoFilterPs.Reset();
         m_AoApplyPs.Reset();

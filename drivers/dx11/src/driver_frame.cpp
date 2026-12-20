@@ -145,6 +145,7 @@ namespace dx11z
         {
             TestLampGlows();
             DrawReflections();
+            DrawWetRoad();
             if (m_ConfigAo && m_ReflViewIsMain)
                 DrawAmbientOcclusion();
             m_QueueList = 0;

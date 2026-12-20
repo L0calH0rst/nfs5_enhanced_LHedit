@@ -234,9 +234,10 @@ PrecipOut PrecipVS( uint vid : SV_VertexID, uint iid : SV_InstanceID )
     if ( !snow )
     {
         // 16.4f: the light of the cars at this end of the streak (head or tail), between them interpolated. At night a least
-        // brightness, full up to 3 m, 0.3 of it from 15 m: near rain stays faintly visible without light.
+        // brightness, 0.6 of it from 15 m: the rain stays faintly visible without light. It is a colour under the opacity of
+        // the streak (about 0.04 far, 0.3 near), so thin far streaks take more of it and strong near ones less.
         o.m_Light.rgb = PrecipCarLight( lerp( head, tail, q.x ) );
-        o.m_Light.a = g_LShape.w * lerp( 1.0, 0.3, saturate( ( w - 3.0 ) / 12.0 ) );
+        o.m_Light.a = g_LShape.w * lerp( 1.0, 0.6, saturate( ( w - 3.0 ) / 12.0 ) ) * clamp( 0.12 / max( o.m_Seg.z, 1e-3 ), 0.4, 2.0 );
     }
     return o;
 }
@@ -373,8 +374,8 @@ float4 CloudPS( CloudOut input ) : SV_Target
         float dist = min( g_Layer[0].x / safe_up, g_Fade.w );
         float2 uv = g_Offset[0].xy + dir.xz * ( dist * g_Layer[0].z );
         float fine = g_Noise.Sample( g_NoiseSampler, uv * 3.0 + float2( 0.5, 0.25 ) ).g;
-        float n = g_Noise.Sample( g_NoiseSampler, uv ).a * 0.6 + fine * 0.4;
-        float d = saturate( ( n - ( 0.78 - 0.12 * g_Layer[0].y ) ) / ( 0.06 * ( 1.0 + 2.0 * soft ) ) );
+        float n = g_Noise.Sample( g_NoiseSampler, uv ).a * 0.75 + fine * 0.25;
+        float d = saturate( ( n - ( 0.78 - 0.12 * g_Layer[0].y ) ) / ( 0.06 + 0.27 * soft ) );
         d = d * d * ( 3.0 - 2.0 * d ) * g_Layer[0].w;
         float3 c = lerp( g_Shade.rgb, g_Lit.rgb, g_Volume.z ) + flash_colour * glow * 0.5;
         c = lerp( c, g_Horizon.rgb, g_Horizon.w * horizon * horizon );

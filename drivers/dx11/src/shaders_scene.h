@@ -23,7 +23,7 @@ cbuffer DrawConstants : register( b0 )
     row_major float4x4 g_ViewToLight;
     int4 g_Extra; // x: number of other racers' headlights (PLAN.md 9.11)
     float4 g_HeadHigh; // high beam of the player's light: factors on the z, x and y scales (PLAN.md 9.10)
-    int4 g_Rear; // x: number of tail light glows (PLAN.md 11.5)
+    int4 g_Rear; // x: number of tail light glows (PLAN.md 11.5), y: 1 = lighthouse beam with a soft edge ('[Weather] BeamSoftEdge')
     float4 g_RearShape; // rear offset, reach, lamp x, lamp spread
     float4 g_Test; // test switches (BUGS.md B21): x '[Dx11] TestVertexAlpha', y '[Weather] NightEdgeLight'
     float4 g_Clip; // clip rectangle of the game in game pixels: left, top, right, bottom
@@ -305,6 +305,20 @@ float4 MainPS( PixelIn input ) : SV_Target
     float4 tex0 = ( g_Flags.w & 1 ) ? g_Texture0.Sample( g_Sampler0, input.m_Uv.xy ) : float4( 1, 1, 1, 1 );
     float4 tex1 = ( g_Flags.w & 2 ) ? g_Texture1.Sample( g_Sampler1, input.m_Uv.zw ) : float4( 1, 1, 1, 1 );
 
+    // Lighthouse beam: four faces, texture u 0.02 at the lamp to 0.98 at the far end, v 0.98 on the middle line of the beam to
+    // 0.02 at the outer edges. The game's texture is nowhere clear (alpha 12 of 255 outside the light, 26 at the far end), so
+    // the faces showed as a box. Here a cone of light instead: brightest on the middle line, wider and weaker with the
+    // distance, zero at every edge of the faces but the one at the lamp. Widths and brightness fitted to the texture.
+    if ( g_Rear.y > 0 )
+    {
+        float along = saturate( ( input.m_Uv.x - 0.02 ) / 0.96 );
+        float side = saturate( ( 0.98 - input.m_Uv.y ) / 0.96 );
+        float width = 0.12 + 0.46 * along;
+        float across = exp( -0.693 * side * side / ( width * width ) ) * ( 1.0 - smoothstep( 0.55, 1.0, side ) );
+        float reach = pow( saturate( 1.0 - along * along ), 1.5 ) * smoothstep( -0.02, 0.05, along );
+        tex0 = float4( 1.0, 1.0, 1.0, 0.46 * across * reach );
+    }
+
     // Snow white (LFSP SnowWhite, g_Weather.x > 0, track draws only): the vertices carry no normals, the face normal comes
     // from the screen derivatives of the position in track space. Facing the camera, y = up. Before any discard: the
     // derivatives need all pixels of the quad.
@@ -362,7 +376,13 @@ float4 MainPS( PixelIn input ) : SV_Target
     if ( g_AlphaRef.w > g_AlphaRef.z && g_AlphaRef.w > 0.0 )
         alpha *= saturate( ( g_AlphaRef.w - input.m_Position.w ) / ( g_AlphaRef.w - g_AlphaRef.z ) );
 
-    if ( g_Debug.y == 3 )
+    if ( g_Rear.y > 0 )
+    {
+        // Light beam: no alpha test, its limit would be seen as an edge again.
+        if ( alpha < 0.002 )
+            discard;
+    }
+    else if ( g_Debug.y == 3 )
     {
         // Alpha to coverage (AlphaEdgeFix = 3): the alpha is the coverage of the samples, only what is almost clear goes.
         if ( alpha < 0.02 )

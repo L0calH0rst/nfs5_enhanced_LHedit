@@ -86,6 +86,112 @@ namespace dx11z
             ++probe.m_Other;
     }
 
+    namespace
+    {
+        // Height of the road under a lamp. The game gives the mean height under the wheels (car + 0x41C) for all lamps of a car:
+        // on a slope or a banked road one reflection floats, the other lies in the ground. Here the plane under the car: its
+        // normal at car + 0x39C in the axes of the car (right +0x364, up +0x370, ahead +0x37C), doc/re/05-SIMULATION.md 3.4.
+        float RoadUnderLamp(
+            const float * place,
+            float ground
+        )
+        {
+            for (std::uint32_t i = 0;; ++i)
+            {
+                const std::uintptr_t car = RacerCar( i );
+                if (car == 0)
+                    return ground;
+                float height = 0.0f;
+                float position[3] = {};
+                float normal[3] = {};
+                float axes[9] = {};
+                if (!SafeCopy( reinterpret_cast<const void *>(car + 0x41C), &height, 4 ) || height != ground ||
+                    !SafeCopy( reinterpret_cast<const void *>(car + 0x330), position, sizeof( position ) ))
+                    continue;
+                const float dx = place[0] - position[0];
+                const float dz = place[2] - position[2];
+                if (dx * dx + dz * dz > 25.0f)
+                    continue; // another car at the same height
+                if (!SafeCopy( reinterpret_cast<const void *>(car + 0x39C), normal, sizeof( normal ) ) ||
+                    !SafeCopy( reinterpret_cast<const void *>(car + 0x364), axes, sizeof( axes ) ))
+                    return ground;
+                float n[3] = {};
+                for (int c = 0; c < 3; ++c)
+                    n[c] = normal[0] * axes[c] + normal[1] * axes[3 + c] + normal[2] * axes[6 + c];
+                if (!(n[1] > 0.7f))
+                    return ground; // not filled yet, or the car lies on its side
+                return ground - std::clamp( (n[0] * dx + n[2] * dz) / n[1], -1.5f, 1.5f );
+            }
+        }
+    }
+
+    float Driver::BeginLampStreak(
+        const float * lamp,
+        float ground
+    )
+    {
+        // In a batch of its own, the batch before is not lifted.
+        Flush();
+        m_LampStreakDraw = true;
+        m_LampStreakVertices = 0;
+        m_LampStreakDepth = 0.0f;
+        // Camera of the view drawn: view axis at +0x100, place at +0x10C (as the game reads them in Car_DrawLampGlow).
+        std::uint32_t context = 0;
+        std::uint32_t view = 0;
+        float camera[6] = {};
+        float place[3] = {};
+        if (!SafeCopy( lamp, place, sizeof( place ) ))
+            return ground;
+        const float road = m_ConfigLampStreakLift > 0.0f ? RoadUnderLamp( place, ground ) : ground;
+        m_LampStreakShift = road - ground;
+        ground = road;
+        if (!SafeCopy( reinterpret_cast<const void *>(0x00628130), &context, 4 ) || context == 0 ||
+            !SafeCopy( reinterpret_cast<const void *>(context + 0x10), &view, 4 ) || view == 0 ||
+            !SafeCopy( reinterpret_cast<const void *>(view + 0x100), camera, sizeof( camera ) ))
+            return ground;
+        m_LampStreakDepth = std::fabs( (place[0] - camera[3]) * camera[0] + (place[1] - camera[4]) * camera[1] + (place[2] - camera[5]) * camera[2] );
+        m_LampStreakHeight = std::max( 0.5f, camera[4] - ground );
+        return ground;
+    }
+
+    void Driver::EndLampStreak()
+    {
+        Flush();
+        m_LampStreakDraw = false;
+        if (std::fabs( m_LampStreakShift ) > std::fabs( m_LampStreakShiftMax ) + 0.05f)
+        {
+            m_LampStreakShiftMax = m_LampStreakShift;
+            Log( "Lamp reflections on the road: road under the lamp %+.2f m from the height at the car (largest so far)", m_LampStreakShift );
+        }
+        if (!m_LampStreakLogged && m_LampStreakVertices > 0)
+        {
+            m_LampStreakLogged = true;
+            Log( "Lamp reflections on the road: first one with %u vertices, lamp at %.1f m, camera %.2f m above the road (lift %.2f m%s)",
+                m_LampStreakVertices, m_LampStreakDepth, m_LampStreakHeight, m_ConfigLampStreakLift, m_ConfigLampStreakTest ? ", test: no depth test" : "" );
+        }
+    }
+
+    // Pulls the reflection towards the camera as if it lay 'LampStreakLift' metres higher: seen from 'height' above the road a
+    // share lift / height of the distance. Nothing at the lamp (the car stands on the road there, the streak must not cover the
+    // bumper), all of it from 2 m in front of the lamp on.
+    void Driver::LiftLampStreakVertex(
+        TlVertex & vertex
+    )
+    {
+        ++m_LampStreakVertices;
+        if (m_ConfigLampStreakTest)
+        {
+            vertex.m_Z = 0.0f;
+            return;
+        }
+        if (m_ConfigLampStreakLift <= 0.0f || m_LampStreakDepth <= 0.0f || !(vertex.m_Rhw > 0.0f && vertex.m_Rhw < 1e30f))
+            return;
+        const float before = m_LampStreakDepth - 1.0f / vertex.m_Rhw; // metres in front of the lamp
+        const float share = std::min( m_ConfigLampStreakLift / m_LampStreakHeight, 0.3f ) * std::clamp( before / 2.0f, 0.0f, 1.0f );
+        // z = 1 - n / w with w made smaller by the share; only the depth changes, not the place in the picture.
+        vertex.m_Z = std::max( 0.0f, 1.0f - (1.0f - vertex.m_Z) / (1.0f - share) );
+    }
+
     void Driver::TestLampGlows()
     {
         FrameLog::Scope frame_section( m_FrameLog, kFrameLights );

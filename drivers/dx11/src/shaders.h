@@ -6,4 +6,5 @@
 #include "shaders_reflect.h"
 #include "shaders_carrefl.h"
 #include "shaders_weather.h"
+#include "shaders_wet.h"
 #include "shaders_ao.h"

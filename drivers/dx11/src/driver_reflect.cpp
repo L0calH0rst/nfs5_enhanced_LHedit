@@ -23,7 +23,7 @@ namespace dx11z
         // The queue end also serves the ambient occlusion ('[AmbientOcclusion]'), with or without water reflections, and the lamp
         // glow measurement (B41a).
         // And the cloud layers (16.8), drawn at the start of a view's first queue run.
-        const bool queue_users = m_ConfigReflections || m_ConfigAo || m_ConfigLampGlowMeasure;
+        const bool queue_users = m_ConfigReflections || m_ConfigAo || m_ConfigLampGlowMeasure || m_ConfigWetReflectivity > 0.0f;
         if (!(queue_users || m_ConfigClouds > 0) || !m_MirrorVs || !m_ReflCompositePs)
             return;
 
@@ -86,6 +86,7 @@ namespace dx11z
             TestLampGlows();
             if (m_ConfigReflections)
                 DrawReflections();
+            DrawWetRoad();
             // Ambient occlusion after the world, the cars and the water, before the HUD; main view only.
             if (m_ConfigAo && m_ReflViewIsMain)
                 DrawAmbientOcclusion();

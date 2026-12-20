@@ -133,6 +133,21 @@ namespace dx11z
             const bool night_normal = night_source == 12 || (night_source == 5 && night_destination == 6);
             const bool night_additive = render[rs::ALPHABLENDENABLE] != 0 && !night_normal && night_destination == 2;
             float grade[9] = {}; // world rgb, sky rgb, light boost rgb
+            // Lamps and light shafts of the track (lighthouse): the storm darkens the world around them, not their light.
+            const bool storm_glow = m_TrackGlow && m_CarLodMask == 0 && !flat_draw;
+            float glow_grade[3] = { 1.0f, 1.0f, 1.0f };
+            if (m_TrackBeam && m_CarLodMask == 0 && !flat_draw)
+            {
+                constants.m_Rear[1] = 1;
+                if (!m_TrackBeamLogged)
+                {
+                    m_TrackBeamLogged = true;
+                    Log( "Lighthouse beam: blend %u src %u dst %u, depth write %u, alpha test %u func %u ref %u, %u vertices", static_cast<unsigned>(render[rs::ALPHABLENDENABLE]),
+                        static_cast<unsigned>(render[rs::SRCBLEND]), static_cast<unsigned>(render[rs::DESTBLEND]), static_cast<unsigned>(render[rs::ZWRITEENABLE]),
+                        static_cast<unsigned>(render[rs::ALPHATESTENABLE]), static_cast<unsigned>(render[rs::ALPHAFUNC]), static_cast<unsigned>(render[rs::ALPHAREF]),
+                        static_cast<unsigned>(m_BatchVertices.size()) );
+                }
+            }
             static std::uint64_t night_counts[6] = {};
             int mode = 0;
             m_NightGradeSeen = night_fn != nullptr && night_fn( grade ) != 0;
@@ -144,12 +159,13 @@ namespace dx11z
             {
                 if (!m_NightGradeSeen)
                     std::fill( std::begin( grade ), std::end( grade ), 1.0f );
+                std::copy( grade, grade + 3, glow_grade );
                 for (int c = 0; c < 3; ++c)
                 {
                     grade[c] *= m_WeatherFx[c];
                     grade[3 + c] *= m_WeatherFx[3 + c];
                 }
-                if (m_WeatherFx[6] > 1.0f && !flat_draw)
+                if (m_WeatherFx[6] > 1.0f && !flat_draw && !storm_glow)
                     constants.m_Weather2[0] = m_WeatherFx[6];
             }
             // B47: the factors of world and sky for the car reflections (their sky panorama and fog colour are not drawn).
@@ -245,11 +261,17 @@ namespace dx11z
             if (mode > 0 && (m_NightGradeSeen || (weather_grade && mode != 3)))
             {
                 const float * rgb = &grade[(mode - 1) * 3];
+                // The lighthouse keeps its full light also in the dark: the night grade is for the daylight on the world.
+                static constexpr float full_light[3] = { 1.0f, 1.0f, 1.0f };
+                const bool lighthouse = storm_glow && mode == 1 && m_TrackLighthouse;
+                const bool bright = lighthouse || (storm_glow && mode == 1 && weather_grade);
+                if (bright)
+                    rgb = lighthouse ? full_light : glow_grade;
                 constants.m_Night[0] = rgb[0];
                 constants.m_Night[1] = rgb[1];
                 constants.m_Night[2] = rgb[2];
                 constants.m_Night[3] = static_cast<float>(mode);
-                if (mode == 1)
+                if (mode == 1 && !bright)
                     m_CarWeatherLightNext = (rgb[0] + rgb[1] + rgb[2]) / 3.0f; // light of the snow on the cars, next frame
             }
             // Snow white: track draws (track chunk draw, not a car part), not the water.
@@ -274,12 +296,14 @@ namespace dx11z
                 render[rs::ZENABLE] != 0 && render[rs::ZFUNC] != 8 && (render[rs::ALPHABLENDENABLE] == 0 || night_normal) &&
                 !IsWaterTexture())
             {
-                const float darken = m_TrackClass == 1 ? m_ConfigWetDarken : m_TrackClass == 2 ? m_ConfigWetDarkenRough : 1.0f;
+                // In the dark nearly all light on the road is that of the head lights: they keep more of it ('WetDarkenNight').
+                const float by_day = m_TrackClass == 1 ? m_ConfigWetDarken : m_TrackClass == 2 ? m_ConfigWetDarkenRough : 1.0f;
+                const float darken = by_day + (std::max( by_day, m_ConfigWetDarkenNight ) - by_day) * m_WetDark;
                 constants.m_Wet[0] = m_WetAmount * (1.0f - darken);
                 constants.m_Wet[1] = static_cast<float>(m_TrackClass);
-                constants.m_Wet[2] = static_cast<float>(m_ConfigWetDebug);
+                constants.m_Wet[2] = m_ConfigWetDebug <= 2 ? static_cast<float>(m_ConfigWetDebug) : 0.0f;
                 constants.m_Wet[3] = m_TrackClass < 3 ? m_WetAmount : 0.0f;
-                if (m_TrackClass == 3 && m_ConfigWetDebug < 2)
+                if (m_TrackClass == 3 && m_ConfigWetDebug != 2)
                     constants.m_Wet[1] = 0.0f;
                 ++m_WetDraws[m_TrackClass - 1];
             }
@@ -542,7 +566,7 @@ namespace dx11z
 
         // Depth and stencil.
         bool depth_enable = render[rs::ZENABLE] != 0;
-        bool depth_write = render[rs::ZWRITEENABLE] != 0 && m_EdgePass != 2;
+        bool depth_write = render[rs::ZWRITEENABLE] != 0 && m_EdgePass != 2 && !m_TrackBeam;
         std::uint32_t depth_func = render[rs::ZFUNC];
 
         // '[Dx11] TestDraw' (BUGS.md B21): opaque triangles drawn without full depth test and write.
@@ -567,8 +591,11 @@ namespace dx11z
 
         // Water reflections (B15): inside the render queue the water writes stencil bit 1, every solid draw in front
         // of it clears it again, so the reflection only lands on visible water.
+        // Wet road (16.2b/c): road draws also set the value 8; opaque draws, car parts and water clear it. Blended things of the
+        // track (markings, head light overlays) keep it, the pass itself leaves out what does not lie flat.
+        // 1 solid, 2 water, 3 wet road, 4 solid that keeps the road mark.
         int water_stencil = 0;
-        if (m_ConfigReflections && m_QueueList > 0 && m_MirrorVs && m_ReflCompositePs && render[rs::STENCILENABLE] == 0 && depth_enable &&
+        if ((m_ConfigReflections || m_WetReflectOn) && m_QueueList > 0 && m_MirrorVs && m_ReflCompositePs && render[rs::STENCILENABLE] == 0 && depth_enable &&
             m_BatchPrimitive == Primitive::TRIANGLES)
         {
             if (IsWaterTexture() || m_ShorePass)
@@ -577,6 +604,17 @@ namespace dx11z
             // Overlays without depth writing (shore fade, shadows) keep the mask, they lie on the water.
             else if (render[rs::ALPHABLENDENABLE] == 0 || render[rs::ZWRITEENABLE] != 0)
                 water_stencil = 1;
+
+            if (water_stencil == 1 && m_WetReflectOn)
+            {
+                if (constants.m_Wet[1] > 0.5f && constants.m_Wet[1] < 1.5f)
+                {
+                    water_stencil = 3;
+                    ++m_WetRoadDraws;
+                }
+                else if (render[rs::ALPHABLENDENABLE] != 0 && m_CarLodMask == 0)
+                    water_stencil = 4;
+            }
         }
 
         const std::uint64_t depth_key = (static_cast<std::uint64_t>(water_stencil) << 40) |
@@ -611,7 +649,7 @@ namespace dx11z
                 // Solid draws without depth writing (B21) also set bit 3: the depth there is of what lies behind.
                 desc.StencilEnable = TRUE;
                 desc.StencilReadMask = 1;
-                desc.StencilWriteMask = water_stencil == 1 ? 7 : 1;
+                desc.StencilWriteMask = water_stencil == 2 ? 9 : water_stencil == 4 ? 7 : 15;
                 desc.FrontFace.StencilFunc = D3D11_COMPARISON_ALWAYS;
                 desc.FrontFace.StencilFailOp = D3D11_STENCIL_OP_KEEP;
                 desc.FrontFace.StencilDepthFailOp = D3D11_STENCIL_OP_KEEP;
@@ -621,7 +659,7 @@ namespace dx11z
             m_Device->CreateDepthStencilState( &desc, depth.Put() );
         }
 
-        m_Context->OMSetDepthStencilState( depth.Get(), water_stencil != 0 ? (water_stencil == 2 ? 1u : (depth_write ? 2u : 6u)) : render[rs::STENCILREF] & 0xFF );
+        m_Context->OMSetDepthStencilState( depth.Get(), water_stencil != 0 ? (water_stencil == 2 ? 1u : (depth_write ? 2u : 6u) | (water_stencil == 3 ? 8u : 0u)) : render[rs::STENCILREF] & 0xFF );
 
         // Rasterizer, D3D7 culls by screen winding like D3D11 with clockwise front faces.
         // Projected headlight overlays share depth with the underlying road geometry (upstream caaa305).

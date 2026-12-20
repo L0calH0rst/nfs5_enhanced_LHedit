@@ -22,6 +22,7 @@ namespace dx11z
         kFrameCars,     // car part draws (R3DCarLOD::Draw), glass replay
         kFrameCarRefl,  // car reflections: frame copy, blur chain, sky panorama, second paint draw
         kFrameWater,    // water reflection (DrawReflections, mirror batch capture)
+        kFrameWet,      // reflection on the wet road
         kFrameAo,       // ambient occlusion
         kFrameClouds,   // cloud layer
         kFramePrecip,   // rain and snow

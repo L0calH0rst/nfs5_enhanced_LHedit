@@ -24,6 +24,7 @@ add_library( dx11z SHARED
     src/driver_state.cpp
     src/driver_texture.cpp
     src/driver_weather.cpp
+    src/driver_wet.cpp
     src/driver_window.cpp
     src/formats.cpp
     src/frame_log.cpp
