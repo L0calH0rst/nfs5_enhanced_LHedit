@@ -276,6 +276,9 @@ namespace dx11z
         const UINT flags = !m_ConfigVsync && m_AllowTearing && !fullscreen ? static_cast<UINT>(DXGI_PRESENT_ALLOW_TEARING) : 0u;
         m_FrameLog.BeforePresent();
         m_SwapChain->Present( m_ConfigVsync ? 1 : 0, flags );
+        m_Context.Forget(); // a flip swap chain unbinds its back buffer, overlays may have drawn
+        m_Context.TakeCounts( m_FrameLog.Counts().m_Sets, m_FrameLog.Counts().m_SetsSame );
+        LogLines( m_Context.TakeErrors() );
         m_FrameLog.AfterPresent( *reinterpret_cast<const std::int32_t *>(0x0065B928) == 0 );
 
         if (m_FrameLogToggle)

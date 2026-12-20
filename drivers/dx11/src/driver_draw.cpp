@@ -30,12 +30,65 @@ namespace dx11z
         m_BatchPrimitive = primitive;
     }
 
+    template<typename Index>
+    void Driver::PushVertices(
+        const std::uint8_t * vertices,
+        std::size_t count,
+        Index index
+    )
+    {
+        const std::size_t first = m_BatchVertices.size();
+        m_BatchVertices.resize( first + count ); // the new ones are 0: m_U1 and m_V1 with one pair of coordinates
+        TlVertex * out = m_BatchVertices.data() + first;
+
+        // The size as a constant: the copy is a few moves then, no call of memcpy.
+        if (m_TwoUvSets)
+        {
+            static_assert( sizeof( TlVertex ) == 40 );
+            for (std::size_t i = 0; i < count; ++i)
+                std::memcpy( &out[i], vertices + static_cast<std::ptrdiff_t>( index( i ) ) * 40, 40 );
+        }
+        else
+        {
+            for (std::size_t i = 0; i < count; ++i)
+                std::memcpy( &out[i], vertices + static_cast<std::ptrdiff_t>( index( i ) ) * 32, 32 );
+        }
+        FinishVertices( out, count );
+    }
+
     void Driver::PushVertex(
         const std::uint8_t * source
     )
     {
-        TlVertex vertex = {};
-        std::memcpy( &vertex, source, VertexStride() );
+        PushVertices( source, 1, []( std::size_t ) { return 0; } );
+    }
+
+    void Driver::FinishVertices(
+        TlVertex * vertices,
+        std::size_t count
+    )
+    {
+        if (m_DepthBias != 0.0f || m_SkidDraw || (m_LampGlowDraw && m_GlowCurrent >= 0))
+            for (std::size_t i = 0; i < count; ++i)
+                BiasVertex( vertices[i] );
+
+        if (m_WhiteDiffuse)
+            for (std::size_t i = 0; i < count; ++i)
+                vertices[i].m_Diffuse = 0xFFFFFFFF;
+
+        if (m_FogTableActive)
+            for (std::size_t i = 0; i < count; ++i)
+            {
+                // Rounded as std::lround does (away from 0), without its call. Exact in double, outside of int it gives 0.
+                const int index = std::clamp( static_cast<int>(static_cast<double>(vertices[i].m_Z * 255.0f) + 0.5), 0, 255 );
+                vertices[i].m_Specular = static_cast<std::uint32_t>(m_FogTable[static_cast<std::size_t>(index)]) << 24;
+            }
+    }
+
+    void Driver::BiasVertex(
+        TlVertex & vertex
+    )
+    {
         float bias = m_DepthBias;
         if (m_LampGlowDraw && m_GlowCurrent >= 0)
             NoteLampGlowVertex( vertex );
@@ -78,18 +131,6 @@ namespace dx11z
         // road cuts through them (BUGS.md 19.1). Moving them by a share of the distance keeps the bias small up close.
         if (m_SkidDraw)
             vertex.m_Z = std::max( 0.0f, vertex.m_Z - m_ConfigSkidBias * (1.0f - vertex.m_Z) );
-
-        if (m_WhiteDiffuse)
-        {
-            vertex.m_Diffuse = 0xFFFFFFFF;
-        }
-        if (m_FogTableActive)
-        {
-            const int index = std::clamp( static_cast<int>(std::lround( vertex.m_Z * 255.0f )), 0, 255 );
-            vertex.m_Specular = static_cast<std::uint32_t>(m_FogTable[static_cast<std::size_t>(index)]) << 24;
-        }
-
-        m_BatchVertices.push_back( vertex );
     }
 
     void Driver::DrawTriangles(
@@ -102,19 +143,32 @@ namespace dx11z
         if (vertices == nullptr || count <= 0)
             return;
 
-        const std::uint32_t stride = VertexStride();
-
-        for (int i = 0; i < count; ++i)
+        // As many triangles at once as the batch has room for. BeginBatch makes room for one, and what it looks after (lock,
+        // head light mesh, queue list) does not change while the game waits in here.
+        for (int done = 0; done < count;)
         {
             BeginBatch( Primitive::TRIANGLES, 3, 3 );
-            const auto base = static_cast<std::uint16_t>( m_BatchVertices.size() );
+            const std::size_t base = m_BatchVertices.size();
+            const std::size_t room = std::min( BATCH_VERTICES - base, BATCH_INDICES - m_BatchIndices.size() ) / 3;
+            const int triangles = static_cast<int>(std::min<std::size_t>( room, static_cast<std::size_t>(count - done) ));
+            const std::size_t corners = static_cast<std::size_t>(triangles) * 3;
 
-            for (int corner = 0; corner < 3; ++corner)
-            {
-                const int index = indices != nullptr ? indices[i * stride_indices + corner] : i * 3 + corner;
-                PushVertex( vertices + static_cast<std::size_t>( index ) * stride );
-                m_BatchIndices.push_back( static_cast<std::uint16_t>( base + corner ) );
-            }
+            if (indices == nullptr)
+                PushVertices( vertices, corners, [done]( std::size_t i ) { return done * 3 + static_cast<int>(i); } );
+            else if (stride_indices == 3)
+                PushVertices( vertices, corners, [from = indices + done * 3]( std::size_t i ) { return from[i]; } );
+            else
+                PushVertices( vertices, corners, [from = indices + done * stride_indices, stride_indices]( std::size_t i )
+                {
+                    return from[static_cast<int>(i / 3) * stride_indices + static_cast<int>(i % 3)];
+                } );
+
+            const std::size_t first = m_BatchIndices.size();
+            m_BatchIndices.resize( first + corners );
+            std::uint16_t * out = m_BatchIndices.data() + first;
+            for (std::size_t i = 0; i < corners; ++i)
+                out[i] = static_cast<std::uint16_t>(base + i);
+            done += triangles;
         }
     }
 
@@ -158,18 +212,16 @@ namespace dx11z
         if (vertices == nullptr || count <= 0)
             return;
 
-        const std::uint32_t stride = VertexStride();
-
         for (int i = 0; i < count; ++i)
         {
             BeginBatch( Primitive::TRIANGLES, 4, 6 );
             const auto base = static_cast<std::uint16_t>( m_BatchVertices.size() );
 
-            for (int corner = 0; corner < 4; ++corner)
+            PushVertices( vertices, 4, [indices, first = i * 4]( std::size_t corner )
             {
-                const int index = indices != nullptr ? indices[i * 4 + corner] : i * 4 + corner;
-                PushVertex( vertices + static_cast<std::size_t>( index ) * stride );
-            }
+                const int at = first + static_cast<int>(corner);
+                return indices != nullptr ? indices[at] : at;
+            } );
             for (const int corner : { 0, 1, 2, 0, 2, 3 })
             {
                 m_BatchIndices.push_back( static_cast<std::uint16_t>( base + corner ) );
@@ -188,7 +240,6 @@ namespace dx11z
         {
             return;
         }
-        const std::uint32_t stride = VertexStride();
         const int count = triangles + 2;
 
         if (static_cast<std::size_t>(count) > BATCH_VERTICES)
@@ -206,11 +257,10 @@ namespace dx11z
         BeginBatch( Primitive::TRIANGLES, static_cast<std::size_t>(count), static_cast<std::size_t>(triangles) * 3 );
         const auto base = static_cast<std::uint16_t>(m_BatchVertices.size());
 
-        for (int i = 0; i < count; ++i)
+        PushVertices( vertices, static_cast<std::size_t>(count), [indices]( std::size_t i )
         {
-            const int index = indices != nullptr ? indices[i] : i;
-            PushVertex( vertices + static_cast<std::size_t>( index ) * stride );
-        }
+            return indices != nullptr ? indices[i] : static_cast<int>(i);
+        } );
 
         for (int i = 0; i < triangles; ++i)
         {
@@ -642,11 +692,8 @@ namespace dx11z
         for (const Texture * texture : { m_Bound[0], m_Bound[1] })
             if (texture != nullptr)
                 least *= static_cast<float>(texture->m_AlphaMin) / 255.0f;
-        if (m_BatchVertices.empty())
+        if (m_BatchVertices.empty() || !m_Bounds.m_Opaque)
             return false;
-        for (const TlVertex & vertex : m_BatchVertices)
-            if ((vertex.m_Diffuse >> 24) != 0xFF)
-                return false;
         const float reference = static_cast<float>(render[rs::ALPHAREF] & 0xFF);
         return least * 255.0f >= reference + 1.0f;
     }
@@ -656,26 +703,22 @@ namespace dx11z
     bool Driver::BatchViewSphere(
         float * centre,
         float & radius
-    ) const
+    )
     {
+        if (m_BatchSphere >= 0)
+        {
+            std::copy( m_BatchSphereAt, m_BatchSphereAt + 3, centre );
+            radius = m_BatchSphereAt[3];
+            return m_BatchSphere != 0;
+        }
+        m_BatchSphere = 0;
         if (m_BatchVertices.empty() || m_HeadProjection[0] == 0.0f || m_HeadProjection[1] == 0.0f)
             return false;
 
-        float low[3] = { 1e30f, 1e30f, 1e30f };
-        float high[3] = { -1e30f, -1e30f, -1e30f };
-        for (const TlVertex & vertex : m_BatchVertices)
-        {
-            if (!(vertex.m_Rhw > 0.0f && vertex.m_Rhw < 1e30f))
-                return false;
-            const float w = 1.0f / vertex.m_Rhw;
-            const float view[3] = { (vertex.m_X - m_HeadProjection[2]) * w / m_HeadProjection[0],
-                (vertex.m_Y - m_HeadProjection[3]) * w / m_HeadProjection[1], w };
-            for (int axis = 0; axis < 3; ++axis)
-            {
-                low[axis] = std::min( low[axis], view[axis] );
-                high[axis] = std::max( high[axis], view[axis] );
-            }
-        }
+        float low[3] = {};
+        float high[3] = {};
+        if (!MeasureViewBox( m_BatchVertices.data(), m_BatchVertices.size(), m_HeadProjection.data(), low, high ))
+            return false;
         float half = 0.0f;
         for (int axis = 0; axis < 3; ++axis)
         {
@@ -685,6 +728,9 @@ namespace dx11z
         }
         // A margin for a light matrix with a little scale and for float noise.
         radius = std::sqrt( half ) * 1.1f + 0.5f;
+        std::copy( centre, centre + 3, m_BatchSphereAt );
+        m_BatchSphereAt[3] = radius;
+        m_BatchSphere = 1;
         return true;
     }
 
@@ -985,6 +1031,10 @@ namespace dx11z
                 v.m_Diffuse = (v.m_Diffuse & 0xFF000000u) | rgb;
         }
 
+        // From here on the vertices stay as they are until the batch is drawn.
+        m_Bounds = MeasureBatch( m_BatchVertices.data(), m_BatchVertices.size() );
+        m_BatchSphere = -1;
+
         // The plane is fitted to the water itself; the far sea of some tracks is not flat (B15, jumps).
         if (water && !IsFarWaterTexture())
         {
@@ -1036,9 +1086,7 @@ namespace dx11z
         bool coverage_world = false;
         if (edge_candidate && m_ConfigAlphaToCoverage)
         {
-            float rhw_min = 1e30f;
-            for (const TlVertex & vertex : m_BatchVertices)
-                rhw_min = std::min( rhw_min, vertex.m_Rhw );
+            const float rhw_min = m_Bounds.m_Rhw[0];
             coverage_world = *reinterpret_cast<const std::int32_t *>(0x0065B928) == 0 && render[rs::ZFUNC] != 8 && rhw_min < 0.999f;
             // Only real cut outs: the alpha of water edges, shadows, smoke and glass is a gradient and the coverage of eight samples
             // would turn it into bands. A fade through the vertex colour is a gradient as well.
@@ -1046,10 +1094,7 @@ namespace dx11z
             for (const Texture * texture : { m_Bound[0], m_Bound[1] })
                 if (texture != nullptr && texture->m_Translucent)
                     mid = std::max( mid, texture->m_AlphaMid );
-            const bool vertex_fade = std::any_of( m_BatchVertices.begin(), m_BatchVertices.end(), [] ( const TlVertex & vertex )
-            {
-                return (vertex.m_Diffuse >> 24) != 0xFF;
-            } );
+            const bool vertex_fade = !m_Bounds.m_Opaque;
             const bool gradient = mid > m_ConfigCoverageMid || vertex_fade || IsWaterTexture() ||
                 (m_Bound[0] != nullptr && std::find( m_ConfigShoreTextures.begin(), m_ConfigShoreTextures.end(), m_Bound[0]->m_Hash ) != m_ConfigShoreTextures.end());
             const bool menu = !coverage_world;
@@ -1190,9 +1235,6 @@ namespace dx11z
             return true;
 
         // Faded geometry carries its alpha in the vertex colour.
-        return std::any_of( m_BatchVertices.begin(), m_BatchVertices.end(), [] ( const TlVertex & vertex )
-        {
-            return (vertex.m_Diffuse >> 24) != 0xFF;
-        } );
+        return !m_Bounds.m_Opaque;
     }
 }

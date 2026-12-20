@@ -456,6 +456,7 @@ inline constexpr LfspDefault kLfspDefaults[] = {
     { "Debug", "FrameLogKey", "", "", "", 0, "" },
     { "Debug", "FrameLogSeconds", "0", "0", "3600", 0, "" },
     { "Debug", "FrameLogProfile", "0", "", "", 0, "" },
+    { "Debug", "StateCache", "1", "0", "2", 0, "" },
     { "Debug", "ClipDiag", "0", "", "", 0, "" },
     { "Debug", "ForceCops", "0", "", "", 0, "" },
 

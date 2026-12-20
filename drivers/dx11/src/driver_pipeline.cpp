@@ -103,18 +103,9 @@ namespace dx11z
         constants.m_Clip[2] = static_cast<float>(m_Clip.right);
         constants.m_Clip[3] = static_cast<float>(m_Clip.bottom);
 
-        float flat_z[2] = { 1e30f, -1e30f }, flat_rhw[2] = { 1e30f, -1e30f }, flat_n[2] = { 1e30f, -1e30f };
-        for (const TlVertex & v : m_BatchVertices)
-        {
-            // World vertices follow z = 1 - n / w = 1 - n * rhw with n the near plane (0.15 bonnet, 0.5 chase view).
-            const float n = v.m_Rhw > 1e-9f ? (1.0f - v.m_Z) / v.m_Rhw : 1e9f;
-            flat_n[0] = std::min( flat_n[0], n );
-            flat_n[1] = std::max( flat_n[1], n );
-            flat_z[0] = std::min( flat_z[0], v.m_Z );
-            flat_z[1] = std::max( flat_z[1], v.m_Z );
-            flat_rhw[0] = std::min( flat_rhw[0], v.m_Rhw );
-            flat_rhw[1] = std::max( flat_rhw[1], v.m_Rhw );
-        }
+        // World vertices follow z = 1 - n / w = 1 - n * rhw with n the near plane (0.15 bonnet, 0.5 chase view).
+        const float ( & flat_z )[2] = m_Bounds.m_Z;
+        const float ( & flat_rhw )[2] = m_Bounds.m_Rhw;
         // The HUD phase (Hud_Draw) runs R_SetZFunc 7 = depth func ALWAYS, the world uses LESSEQUAL; rhw 1 and up is screen space. A batch of
         // one camera facing quad (billboard foliage) also has one depth for all its vertices: that alone is no HUD.
         // B2c (2026-12-17): not for car parts. In the driver's view whole batches of the cockpit (pillar, headliner, dashboard,
@@ -630,8 +621,7 @@ namespace dx11z
             m_Device->CreateDepthStencilState( &desc, depth.Put() );
         }
 
-        const std::uint32_t frame_stencil = water_stencil != 0 ? (water_stencil == 2 ? 1u : (depth_write ? 2u : 6u)) : render[rs::STENCILREF] & 0xFF;
-        m_Context->OMSetDepthStencilState( depth.Get(), frame_stencil );
+        m_Context->OMSetDepthStencilState( depth.Get(), water_stencil != 0 ? (water_stencil == 2 ? 1u : (depth_write ? 2u : 6u)) : render[rs::STENCILREF] & 0xFF );
 
         // Rasterizer, D3D7 culls by screen winding like D3D11 with clockwise front faces.
         // Projected headlight overlays share depth with the underlying road geometry (upstream caaa305).
@@ -730,19 +720,6 @@ namespace dx11z
 
         bind_timer.Stop();
         frame_timer.Stop();
-        if (m_FrameLog.Recording())
-        {
-            BoundState bound;
-            const void * frame_blend = !m_ShorePass ? blend.Get() : (m_ConfigReflectionDebug == 2 ? m_ReflShoreDebug.Get() : m_ReflNoColour.Get());
-            const void * objects[15] = { frame_blend, depth.Get(), raster.Get(), target, m_DepthView.Get(), vertex_buffer, m_IndexBuffer.Get(),
-                early_depth ? m_ScenePsEarly.Get() : m_ScenePs.Get(), constant_buffer, views[0], views[1], samplers[0], samplers[1], head_view, soft_view };
-            std::copy( std::begin( objects ), std::end( objects ), std::begin( bound.m_Objects ) );
-            bound.m_StencilRef = frame_stencil;
-            bound.m_Scissor = scissor;
-            bound.m_Viewport[0] = viewport.Width;
-            bound.m_Viewport[1] = viewport.Height;
-            CountStateCalls( bound );
-        }
     }
 
     // Depth for the soft particles: sample 0 of the depth buffer as z (R32F), packed by PackStencil once per frame and

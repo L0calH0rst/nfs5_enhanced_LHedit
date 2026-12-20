@@ -24,8 +24,10 @@
 #include <vector>
 
 #include "d3d7_state.h"
+#include "batch_bounds.h"
 #include "cpu_profile.h"
 #include "frame_log.h"
+#include "state_cache.h"
 
 namespace dx11z
 {
@@ -276,7 +278,8 @@ namespace dx11z
         HMODULE m_Compiler = nullptr;
 
         ComPtr<ID3D11Device> m_Device;
-        ComPtr<ID3D11DeviceContext> m_Context;
+        // State calls that change nothing stay out, '[Debug] StateCache' (state_cache.h).
+        StateCache m_Context;
         ComPtr<IDXGISwapChain1> m_SwapChain;
         ComPtr<ID3D11RenderTargetView> m_BackBufferView;
         std::int32_t m_BackBufferWidth = 0;
@@ -408,7 +411,10 @@ namespace dx11z
         int m_ConfigCarReflInterval = 1; // [CarReflections] UpdateInterval: the frame copy is renewed every N frames
         float m_ConfigCarReflMinSize = 0.0f; // [CarReflections] MinSize: parts smaller than this many pixels (of 1440 lines) get no reflection
         std::set<std::uint64_t> m_CarReflCellsDone; // parts whose triangles have marked their texture cells already
-        bool BatchViewSphere( float * centre, float & radius ) const;
+        bool BatchViewSphere( float * centre, float & radius );
+        BatchBounds m_Bounds;       // of the batch in Flush, from before its first ApplyPipeline on
+        int m_BatchSphere = -1;     // BatchViewSphere of this batch: -1 not asked yet, 0 none, 1 in m_BatchSphereAt
+        float m_BatchSphereAt[4] = {}; // centre, radius
         bool CannotDiscard( const DrawConstants & constants ) const;
         std::int64_t m_CarLightsTicks = 0;
         std::uint64_t m_CarLightsActive = 0;
@@ -1372,17 +1378,6 @@ namespace dx11z
         CpuProfile m_CpuProfile;
         void StartFrameLog();
         void StopFrameLog();
-        // While the frame log records: how many state calls of ApplyPipeline set what the last one had set.
-        struct BoundState
-        {
-            const void * m_Objects[15] = {};
-            std::uint32_t m_StencilRef = 0;
-            D3D11_RECT m_Scissor = {};
-            float m_Viewport[2] = {};
-        };
-        BoundState m_LastBound;
-        std::uint32_t m_LastForeign = 0xFFFFFFFFu; // GPU commands outside Flush at the last ApplyPipeline
-        void CountStateCalls( const BoundState & bound );
         void PollFrameLog();
         // The context for GPU commands (draws, copies, clears, resolves): sets the frame log's timestamp first.
         ID3D11DeviceContext * GpuContext()
@@ -1873,6 +1868,23 @@ namespace dx11z
 
         void PushVertex(
             const std::uint8_t * source
+        );
+
+        // Copies 'count' vertices of the game into the batch, 'index( i )' is the one that comes i-th.
+        template<typename Index>
+        void PushVertices(
+            const std::uint8_t * vertices,
+            std::size_t count,
+            Index index
+        );
+
+        // What the driver changes in fresh vertices: depth bias, white diffuse, table fog.
+        void FinishVertices(
+            TlVertex * vertices,
+            std::size_t count
+        );
+        void BiasVertex(
+            TlVertex & vertex
         );
 
         void SetTextureStageMode(

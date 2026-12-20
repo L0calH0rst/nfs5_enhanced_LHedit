@@ -6,6 +6,7 @@ else()
 endif()
 
 add_library( dx11z SHARED
+    src/batch_bounds.cpp
     src/cpu_profile.cpp
     src/driver.cpp
     src/driver_ao.cpp
@@ -27,6 +28,7 @@ add_library( dx11z SHARED
     src/formats.cpp
     src/frame_log.cpp
     src/paint_mask.cpp
+    src/state_cache_check.cpp
     src/thrash_exports.cpp
     ${DX11Z_EXPORTS}
 )

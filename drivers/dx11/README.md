@@ -43,6 +43,8 @@ next to itself.
 | `driver_reflect.cpp`, `driver_ao.cpp` | Water and mirror reflections, sky edge; ambient occlusion |
 | `driver_weather.cpp` | Rain, snow, clouds, wet surfaces |
 | `driver_debug.cpp` | Debug and measuring code (trace, pixel probe, smoke panel, measure logs) |
+| `state_cache.h`, `state_cache_check.cpp` | The context with a memory: leaves out state calls that change nothing; its test mode |
+| `batch_bounds.cpp` | Smallest and largest values of a batch (SSE2) |
 | `frame_log.cpp`, `cpu_profile.cpp` | Frame log and CPU profile (`[Debug]` in `lfsp.ini`) |
 | `paint_mask.cpp`, `formats.cpp` | Paint mask of the cars, pixel formats |
 | `thrash_exports.cpp` | The exported THRASH entry points |

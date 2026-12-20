@@ -41,8 +41,8 @@ namespace dx11z
         std::uint32_t m_SceneDraws = 0; // draws of these batches, with the edge, shore and back face passes
         std::uint32_t m_GpuCommands = 0;// all draws, copies, clears and resolves (Driver::GpuContext)
         std::uint32_t m_Pipelines = 0;  // calls of Driver::ApplyPipeline
-        std::uint32_t m_Sets = 0;       // state calls in there
-        std::uint32_t m_SetsSame = 0;   // of these the ones that set what was set already: what a state cache would save
+        std::uint32_t m_Sets = 0;       // state calls of the driver (state_cache.h)
+        std::uint32_t m_SetsSame = 0;   // of these the ones that set what was set already: StateCache 1 leaves them out
         std::uint64_t m_Time[3] = {};   // time stamp counter, by FrameTimer
     };
 

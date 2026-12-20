@@ -696,6 +696,9 @@ namespace dx11z
             m_ConfigFrameLogProfile = ini_int( "Debug", "FrameLogProfile", 0, lights_ini.c_str() ) != 0;
             Log( "Config FrameLogKey '%s' (0x%02X), FrameLogSeconds %d, FrameLogProfile %d", key, m_FrameLogKey, m_ConfigFrameLogSeconds,
                 m_ConfigFrameLogProfile ? 1 : 0 );
+            const int state_cache = std::clamp( static_cast<int>(ini_int( "Debug", "StateCache", 1, lights_ini.c_str() )), 0, 2 );
+            m_Context.SetMode( static_cast<StateCache::Mode>(state_cache) );
+            Log( "Config StateCache %d", state_cache );
         }
 
         Log( "Config Headlights %d HeadlightsDay %d, day strength %.2f colour %06X range %.2f, map '%s'", m_ConfigHeadlights,
