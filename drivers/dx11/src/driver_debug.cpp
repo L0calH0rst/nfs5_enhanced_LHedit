@@ -441,6 +441,69 @@ namespace dx11z
             m_FrameLogToggle = true;
     }
 
+    void Driver::StartFrameLog()
+    {
+        const std::size_t slash = m_LogPath.find_last_of( "\\/" );
+        const std::string folder = slash != std::string::npos ? m_LogPath.substr( 0, slash + 1 ) : std::string();
+        if (!m_FrameLog.Start( m_Device.Get(), m_Context.Get(), folder ))
+        {
+            Log( "Frame log: could not start (%s)", m_FrameLog.Path().c_str() );
+            return;
+        }
+        Log( "Frame log: recording to %s%s", m_FrameLog.Path().c_str(), m_ConfigFrameLogSeconds > 0 ? " (stops by itself)" : "" );
+        m_LastForeign = 0xFFFFFFFFu;
+        if (m_ConfigFrameLogProfile)
+        {
+            const std::string & csv = m_FrameLog.Path();
+            const std::string path = csv.substr( 0, csv.find_last_of( '.' ) ) + ".profile.txt";
+            if (!m_CpuProfile.Start( path, m_FrameLog.SectionAddress(), reinterpret_cast<const int *>(0x0065B928) ))
+                Log( "CPU profile: could not start, error %lu", ::GetLastError() );
+        }
+    }
+
+    void Driver::StopFrameLog()
+    {
+        LogLines( m_CpuProfile.Stop() );
+        LogLines( m_FrameLog.Stop() );
+    }
+
+    // While the frame log records, at the end of ApplyPipeline. Draws of other passes since the last call have bound
+    // their own state: then nothing counts as set already.
+    void Driver::CountStateCalls(
+        const BoundState & bound
+    )
+    {
+        FrameCounts & counts = m_FrameLog.Counts();
+        const std::uint32_t foreign = counts.m_GpuCommands - counts.m_SceneDraws;
+        const bool known = foreign == m_LastForeign;
+        std::uint32_t same = 0;
+        if (known)
+        {
+            const BoundState & last = m_LastBound;
+            const auto equal = [&]( std::initializer_list<int> objects )
+            {
+                return std::all_of( objects.begin(), objects.end(), [&]( int i ) { return bound.m_Objects[i] == last.m_Objects[i]; } );
+            };
+            same += equal( { 0 } );                                                  // blend
+            same += equal( { 1 } ) && bound.m_StencilRef == last.m_StencilRef;       // depth
+            same += equal( { 2 } );                                                  // rasterizer
+            same += std::memcmp( bound.m_Viewport, last.m_Viewport, sizeof( bound.m_Viewport ) ) == 0;
+            same += std::memcmp( &bound.m_Scissor, &last.m_Scissor, sizeof( bound.m_Scissor ) ) == 0;
+            same += equal( { 3, 4 } );                                               // render target, depth view
+            same += 1;                                                               // input layout, never changes
+            same += equal( { 5 } ) + equal( { 6 } );                                 // vertex and index buffer
+            same += 1;                                                               // vertex shader, never changes
+            same += equal( { 7 } );                                                  // pixel shader
+            same += 2 * equal( { 8 } );                                              // constant buffer of both shaders
+            same += equal( { 9, 10 } ) + equal( { 11, 12 } );                        // textures, samplers
+            same += equal( { 13 } ) + 1 + equal( { 14 } );                           // head light map, its sampler, soft depth
+        }
+        counts.m_Sets += 18;
+        counts.m_SetsSame += same;
+        m_LastBound = bound;
+        m_LastForeign = foreign;
+    }
+
     // B40 measurement: seams of tiled menu pictures. Each textured 2D quad of the menus once per texture and rectangle.
     void Driver::MenuSpriteMeasure()
     {

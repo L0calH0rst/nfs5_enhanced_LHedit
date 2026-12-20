@@ -174,7 +174,7 @@ namespace dx11z
         std::fprintf( m_File, ",gpu_total" );
         for (int s = 0; s <= kFrameSectionCount; ++s)
             std::fprintf( m_File, ",gpu_%s", FrameSectionName( s ) );
-        std::fprintf( m_File, ",marks,lost_marks\n" );
+        std::fprintf( m_File, ",marks,lost_marks,batches,vertices,scene_draws,gpu_commands,pipelines,state_sets,state_same,flush_ms,pipeline_ms,bind_ms\n" );
 
         LARGE_INTEGER frequency = {};
         ::QueryPerformanceFrequency( &frequency );
@@ -198,6 +198,9 @@ namespace dx11z
         m_Current = 0;
         m_Oldest = 0;
         m_StartTick = Now();
+        m_StartTsc = __rdtsc();
+        std::fill( std::begin( m_CountSum ), std::end( m_CountSum ), 0.0 );
+        std::fill( std::begin( m_TimerOn ), std::end( m_TimerOn ), false );
         m_FrameTick = m_StartTick;
         m_Recording = true;
         OpenFrame();
@@ -217,6 +220,7 @@ namespace dx11z
         slot.m_Lost = 0;
         slot.m_Overflow = false;
         std::fill( std::begin( slot.m_Cpu ), std::end( slot.m_Cpu ), 0.0 );
+        m_Counts = FrameCounts();
         m_Context->Begin( slot.m_Disjoint );
         slot.m_FrameOpen = true;
         m_LastTick = Now();
@@ -255,6 +259,15 @@ namespace dx11z
             m_CpuSum[s] += slot.m_Cpu[s];
         m_LostMarks += static_cast<std::uint64_t>(slot.m_Lost);
         m_MarkSum += slot.m_Marks;
+        slot.m_Counts = m_Counts;
+        m_TscMs = static_cast<double>(now - m_StartTick) * m_TickMs / static_cast<double>(std::max<std::uint64_t>( 1, __rdtsc() - m_StartTsc ));
+        const double counts[7] = { static_cast<double>(m_Counts.m_Batches), static_cast<double>(m_Counts.m_Vertices),
+            static_cast<double>(m_Counts.m_SceneDraws), static_cast<double>(m_Counts.m_GpuCommands), static_cast<double>(m_Counts.m_Pipelines),
+            static_cast<double>(m_Counts.m_Sets), static_cast<double>(m_Counts.m_SetsSame) };
+        for (int c = 0; c < 7; ++c)
+            m_CountSum[c] += counts[c];
+        for (int t = 0; t < kTimerCount; ++t)
+            m_CountSum[7 + t] += static_cast<double>(m_Counts.m_Time[t]);
         m_FrameTick = now;
 
         // Rows in frame order: read from the oldest frame on until one is not done yet.
@@ -349,7 +362,10 @@ namespace dx11z
             for (int s = 0; s <= kFrameSectionCount + 1; ++s)
                 std::fprintf( m_File, "," );
         }
-        std::fprintf( m_File, ",%d,%d\n", slot.m_Marks, slot.m_Lost );
+        const FrameCounts & c = slot.m_Counts;
+        std::fprintf( m_File, ",%d,%d,%u,%u,%u,%u,%u,%u,%u,%.3f,%.3f,%.3f\n", slot.m_Marks, slot.m_Lost, c.m_Batches, c.m_Vertices,
+            c.m_SceneDraws, c.m_GpuCommands, c.m_Pipelines, c.m_Sets, c.m_SetsSame, static_cast<double>(c.m_Time[kTimerFlush]) * m_TscMs,
+            static_cast<double>(c.m_Time[kTimerPipeline]) * m_TscMs, static_cast<double>(c.m_Time[kTimerBind]) * m_TscMs );
     }
 
     std::string FrameLog::Stop()
@@ -440,6 +456,12 @@ namespace dx11z
         }
         else
             text += "\nFrame log: no GPU times (timestamp queries never done or disjoint)";
+        const double f = static_cast<double>(n);
+        std::snprintf( line, sizeof( line ), "\nFrame log: work per frame: %.0f batches, %.0f vertices, %.0f scene draws, %.0f GPU commands, "
+            "%.0f pipelines, %.0f state calls (%.0f set the same again); Flush %.3f ms, in it ApplyPipeline %.3f ms, in it the state block %.3f ms",
+            m_CountSum[0] / f, m_CountSum[1] / f, m_CountSum[2] / f, m_CountSum[3] / f, m_CountSum[4] / f, m_CountSum[5] / f, m_CountSum[6] / f,
+            m_CountSum[7] * m_TscMs / f, m_CountSum[8] * m_TscMs / f, m_CountSum[9] * m_TscMs / f );
+        text += line;
         std::snprintf( line, sizeof( line ), "\nFrame log: %.0f GPU stamps per frame, %llu section changes without one; file %s",
             m_MarkSum / static_cast<double>(n), static_cast<unsigned long long>(m_LostMarks), m_Path.c_str() );
         text += line;

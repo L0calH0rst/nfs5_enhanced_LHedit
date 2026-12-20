@@ -283,17 +283,11 @@ namespace dx11z
             m_FrameLogToggle = false;
             if (m_FrameLog.Recording())
             {
-                LogLines( m_FrameLog.Stop() );
+                StopFrameLog();
             }
             else
             {
-                const std::size_t slash = m_LogPath.find_last_of( "\\/" );
-                const std::string folder = slash != std::string::npos ? m_LogPath.substr( 0, slash + 1 ) : std::string();
-                if (m_FrameLog.Start( m_Device.Get(), m_Context.Get(), folder ))
-                    Log( "Frame log: recording to %s%s", m_FrameLog.Path().c_str(),
-                        m_ConfigFrameLogSeconds > 0 ? " (stops by itself)" : "" );
-                else
-                    Log( "Frame log: could not start (%s)", m_FrameLog.Path().c_str() );
+                StartFrameLog();
             }
         }
     }

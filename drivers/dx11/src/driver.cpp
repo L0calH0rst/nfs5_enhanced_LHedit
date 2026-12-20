@@ -831,6 +831,7 @@ namespace dx11z
     {
         if (m_FrameLog.Recording())
             Log( "Frame log: stopped, the device is released" );
+        LogLines( m_CpuProfile.Stop() );
         LogLines( m_FrameLog.Release() );
         if (m_Context)
         {

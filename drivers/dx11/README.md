@@ -43,7 +43,8 @@ next to itself.
 | `driver_reflect.cpp`, `driver_ao.cpp` | Water and mirror reflections, sky edge; ambient occlusion |
 | `driver_weather.cpp` | Rain, snow, clouds, wet surfaces |
 | `driver_debug.cpp` | Debug and measuring code (trace, pixel probe, smoke panel, measure logs) |
-| `frame_log.cpp`, `paint_mask.cpp`, `formats.cpp` | Frame log, paint mask of the cars, pixel formats |
+| `frame_log.cpp`, `cpu_profile.cpp` | Frame log and CPU profile (`[Debug]` in `lfsp.ini`) |
+| `paint_mask.cpp`, `formats.cpp` | Paint mask of the cars, pixel formats |
 | `thrash_exports.cpp` | The exported THRASH entry points |
 | `driver_internal.h` | Helpers that more than one of the files above use |
 | `shaders.h` | HLSL sources, one header per feature (`shaders_scene.h`, `shaders_reflect.h`, ...) |

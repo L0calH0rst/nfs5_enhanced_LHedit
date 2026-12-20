@@ -7,6 +7,8 @@ namespace dx11z
 {
     void Driver::ApplyPipeline()
     {
+        FrameLog::Timer frame_timer( m_FrameLog, kTimerPipeline );
+        ++m_FrameLog.Counts().m_Pipelines;
         const auto & render = m_D3D.m_Render;
 
         // '[Dx11] SkyEdgeFill' (B32): the sky comes right after the full clear; the first other draw ends it.
@@ -628,7 +630,8 @@ namespace dx11z
             m_Device->CreateDepthStencilState( &desc, depth.Put() );
         }
 
-        m_Context->OMSetDepthStencilState( depth.Get(), water_stencil != 0 ? (water_stencil == 2 ? 1u : (depth_write ? 2u : 6u)) : render[rs::STENCILREF] & 0xFF );
+        const std::uint32_t frame_stencil = water_stencil != 0 ? (water_stencil == 2 ? 1u : (depth_write ? 2u : 6u)) : render[rs::STENCILREF] & 0xFF;
+        m_Context->OMSetDepthStencilState( depth.Get(), frame_stencil );
 
         // Rasterizer, D3D7 culls by screen winding like D3D11 with clockwise front faces.
         // Projected headlight overlays share depth with the underlying road geometry (upstream caaa305).
@@ -674,6 +677,7 @@ namespace dx11z
             m_Device->CreateRasterizerState( &desc, raster.Put() );
         }
 
+        FrameLog::Timer bind_timer( m_FrameLog, kTimerBind );
         m_Context->RSSetState( raster.Get() );
 
         D3D11_VIEWPORT viewport = { 0, 0, static_cast<float>(m_RenderWidth), static_cast<float>(m_RenderHeight), 0, 1 };
@@ -723,6 +727,22 @@ namespace dx11z
         // Soft particles: the packed depth at t3, only while a particle draw reads it (PackStencil writes the target).
         ID3D11ShaderResourceView * soft_view = m_SoftThisDraw ? m_ReflMaskDepthSrv.Get() : nullptr;
         m_Context->PSSetShaderResources( 3, 1, &soft_view );
+
+        bind_timer.Stop();
+        frame_timer.Stop();
+        if (m_FrameLog.Recording())
+        {
+            BoundState bound;
+            const void * frame_blend = !m_ShorePass ? blend.Get() : (m_ConfigReflectionDebug == 2 ? m_ReflShoreDebug.Get() : m_ReflNoColour.Get());
+            const void * objects[15] = { frame_blend, depth.Get(), raster.Get(), target, m_DepthView.Get(), vertex_buffer, m_IndexBuffer.Get(),
+                early_depth ? m_ScenePsEarly.Get() : m_ScenePs.Get(), constant_buffer, views[0], views[1], samplers[0], samplers[1], head_view, soft_view };
+            std::copy( std::begin( objects ), std::end( objects ), std::begin( bound.m_Objects ) );
+            bound.m_StencilRef = frame_stencil;
+            bound.m_Scissor = scissor;
+            bound.m_Viewport[0] = viewport.Width;
+            bound.m_Viewport[1] = viewport.Height;
+            CountStateCalls( bound );
+        }
     }
 
     // Depth for the soft particles: sample 0 of the depth buffer as z (R32F), packed by PackStencil once per frame and

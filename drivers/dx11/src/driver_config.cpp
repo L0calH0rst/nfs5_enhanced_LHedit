@@ -693,7 +693,9 @@ namespace dx11z
             ini_string( "Debug", "FrameLogKey", "", key, sizeof( key ), lights_ini.c_str() );
             m_FrameLogKey = LfspParseKey( key );
             m_ConfigFrameLogSeconds = std::clamp( static_cast<int>(ini_int( "Debug", "FrameLogSeconds", 0, lights_ini.c_str() )), 0, 3600 );
-            Log( "Config FrameLogKey '%s' (0x%02X), FrameLogSeconds %d", key, m_FrameLogKey, m_ConfigFrameLogSeconds );
+            m_ConfigFrameLogProfile = ini_int( "Debug", "FrameLogProfile", 0, lights_ini.c_str() ) != 0;
+            Log( "Config FrameLogKey '%s' (0x%02X), FrameLogSeconds %d, FrameLogProfile %d", key, m_FrameLogKey, m_ConfigFrameLogSeconds,
+                m_ConfigFrameLogProfile ? 1 : 0 );
         }
 
         Log( "Config Headlights %d HeadlightsDay %d, day strength %.2f colour %06X range %.2f, map '%s'", m_ConfigHeadlights,

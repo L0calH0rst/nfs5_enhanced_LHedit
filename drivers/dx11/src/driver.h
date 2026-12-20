@@ -24,6 +24,7 @@
 #include <vector>
 
 #include "d3d7_state.h"
+#include "cpu_profile.h"
 #include "frame_log.h"
 
 namespace dx11z
@@ -1366,6 +1367,22 @@ namespace dx11z
         bool m_FrameLogKeyDown = false;
         bool m_FrameLogToggle = false;
         int m_ConfigFrameLogSeconds = 0;
+        // '[Debug] FrameLogProfile': a CPU profile (cpu_profile.h) next to each frame log.
+        bool m_ConfigFrameLogProfile = false;
+        CpuProfile m_CpuProfile;
+        void StartFrameLog();
+        void StopFrameLog();
+        // While the frame log records: how many state calls of ApplyPipeline set what the last one had set.
+        struct BoundState
+        {
+            const void * m_Objects[15] = {};
+            std::uint32_t m_StencilRef = 0;
+            D3D11_RECT m_Scissor = {};
+            float m_Viewport[2] = {};
+        };
+        BoundState m_LastBound;
+        std::uint32_t m_LastForeign = 0xFFFFFFFFu; // GPU commands outside Flush at the last ApplyPipeline
+        void CountStateCalls( const BoundState & bound );
         void PollFrameLog();
         // The context for GPU commands (draws, copies, clears, resolves): sets the frame log's timestamp first.
         ID3D11DeviceContext * GpuContext()

@@ -3,10 +3,11 @@
 // Frame log, '[Debug] FrameLogKey' in lfsp.ini: one CSV row per presented frame with the frame time, the time spent
 // in Present, and the CPU and GPU time of each section of the frame. A section's time leaves out the sections nested in
 // it, so the sections of a frame add up to its total. GPU times come from timestamp queries read a few frames later,
-// without waiting for the GPU.
+// without waiting for the GPU. Behind them the work of the scene draws: counts and CPU times (FrameCounts).
 
 #include <windows.h>
 #include <d3d11.h>
+#include <intrin.h>
 
 #include <cstdint>
 #include <cstdio>
@@ -32,6 +33,27 @@ namespace dx11z
         kFrameUnassigned = kFrameSectionCount // GPU only: the rest of a frame after its last free timestamp
     };
 
+    // Work of one frame on the way from the game's batches to Direct3D.
+    struct FrameCounts
+    {
+        std::uint32_t m_Batches = 0;    // batches of the game (Driver::Flush)
+        std::uint32_t m_Vertices = 0;   // their vertices
+        std::uint32_t m_SceneDraws = 0; // draws of these batches, with the edge, shore and back face passes
+        std::uint32_t m_GpuCommands = 0;// all draws, copies, clears and resolves (Driver::GpuContext)
+        std::uint32_t m_Pipelines = 0;  // calls of Driver::ApplyPipeline
+        std::uint32_t m_Sets = 0;       // state calls in there
+        std::uint32_t m_SetsSame = 0;   // of these the ones that set what was set already: what a state cache would save
+        std::uint64_t m_Time[3] = {};   // time stamp counter, by FrameTimer
+    };
+
+    enum FrameTimer : int
+    {
+        kTimerFlush,    // Driver::Flush as a whole, with the reflection work inside
+        kTimerPipeline, // Driver::ApplyPipeline, inside Flush
+        kTimerBind,     // the block of state calls at the end of ApplyPipeline
+        kTimerCount
+    };
+
     class FrameLog
     {
     public:
@@ -48,10 +70,15 @@ namespace dx11z
         // section without GPU work so costs no timestamp.
         void Touch()
         {
+            ++m_Counts.m_GpuCommands;
             if (m_GpuSection != m_Stamped)
                 StampSection();
         }
         double Seconds() const;
+        // Counted all the time, read only while recording.
+        FrameCounts & Counts() { return m_Counts; }
+        // The section the CPU is in, for the CPU profile (read by its thread).
+        const int * SectionAddress() const { return &m_Section; }
         const std::string & Path() const { return m_Path; }
 
         // Opens <folder>dx11z_frames_<date>_<time>.csv and starts with the next frame.
@@ -83,6 +110,38 @@ namespace dx11z
             bool m_On;
         };
 
+        // CPU time of a block into FrameCounts::m_Time. Costs nothing but a test when not recording.
+        class Timer
+        {
+        public:
+            Timer( FrameLog & log, FrameTimer timer ) : m_Log( log ), m_Timer( timer ), m_On( log.m_Recording && !log.m_TimerOn[timer] )
+            {
+                if (m_On)
+                {
+                    log.m_TimerOn[timer] = true;
+                    m_Start = __rdtsc();
+                }
+            }
+            ~Timer() { Stop(); }
+            void Stop()
+            {
+                if (m_On)
+                {
+                    m_Log.m_Counts.m_Time[m_Timer] += __rdtsc() - m_Start;
+                    m_Log.m_TimerOn[m_Timer] = false;
+                    m_On = false;
+                }
+            }
+            Timer( const Timer & ) = delete;
+            Timer & operator=( const Timer & ) = delete;
+
+        private:
+            FrameLog & m_Log;
+            FrameTimer m_Timer;
+            bool m_On;
+            std::uint64_t m_Start = 0;
+        };
+
     private:
 
         static constexpr int kSlots = 8;       // frames in flight for the GPU queries
@@ -105,6 +164,7 @@ namespace dx11z
             int m_Lost = 0;
             bool m_Overflow = false;
             bool m_Race = false;
+            FrameCounts m_Counts;
         };
 
         void Switch();
@@ -141,7 +201,13 @@ namespace dx11z
         std::int64_t m_PresentTick = 0; // before Present
         std::uint64_t m_Frames = 0;
 
+        FrameCounts m_Counts;      // frame in progress
+        bool m_TimerOn[kTimerCount] = {};
+        std::uint64_t m_StartTsc = 0;
+        double m_TscMs = 0.0;      // ms per tick of the time stamp counter, measured since the start
+
         // For the summary.
+        double m_CountSum[7 + kTimerCount] = {};
         std::vector<float> m_FrameTimes;
         double m_CpuSum[kFrameSectionCount] = {};
         double m_GpuSum[kFrameSectionCount + 1] = {};

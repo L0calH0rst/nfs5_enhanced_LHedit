@@ -6,6 +6,7 @@ else()
 endif()
 
 add_library( dx11z SHARED
+    src/cpu_profile.cpp
     src/driver.cpp
     src/driver_ao.cpp
     src/driver_car.cpp
@@ -42,7 +43,8 @@ if ( MSVC )
     set_property( TARGET dx11z PROPERTY MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>" )
     target_compile_definitions( dx11z PRIVATE _CRT_SECURE_NO_WARNINGS )
     target_compile_options( dx11z PRIVATE /W4 /permissive- /Zc:__cplusplus /utf-8 /WX )
-    target_link_options( dx11z PRIVATE /SAFESEH:NO )
+    # dx11z.map next to the DLL: function names for the CPU profile ([Debug] FrameLogProfile).
+    target_link_options( dx11z PRIVATE /SAFESEH:NO /MAP )
 else()
     target_compile_options( dx11z PRIVATE -mstackrealign -msse2 -mfpmath=sse )
     target_compile_options( dx11z PRIVATE -Wall -Wextra -Wno-cast-function-type -Wno-missing-field-initializers )

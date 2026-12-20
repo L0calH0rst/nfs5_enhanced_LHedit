@@ -907,6 +907,7 @@ namespace dx11z
             return;
         }
 
+        FrameLog::Timer frame_timer( m_FrameLog, kTimerFlush );
         // B42: glass of a car waits for the end of the car.
         if (CarGlassKeep())
             return;
@@ -1101,13 +1102,17 @@ namespace dx11z
             topology = D3D11_PRIMITIVE_TOPOLOGY_POINTLIST;
         }
 
+        ++m_FrameLog.Counts().m_Batches;
+        m_FrameLog.Counts().m_Vertices += static_cast<std::uint32_t>(m_BatchVertices.size());
         m_Context->IASetPrimitiveTopology( topology );
+        ++m_FrameLog.Counts().m_SceneDraws;
         GpuContext()->DrawIndexed( index_count, first_index, static_cast<INT>(base_vertex) );
 
         if (edge_split)
         {
             m_EdgePass = 2;
             ApplyPipeline();
+            ++m_FrameLog.Counts().m_SceneDraws;
             GpuContext()->DrawIndexed( index_count, first_index, static_cast<INT>(base_vertex) );
         }
 
@@ -1123,6 +1128,7 @@ namespace dx11z
             m_EdgePass = m_ReflWeightRtv ? 0 : 2;
             ++m_ReflShoreDraws;
             ApplyPipeline();
+            ++m_FrameLog.Counts().m_SceneDraws;
             GpuContext()->DrawIndexed( index_count, first_index, static_cast<INT>(base_vertex) );
             m_ShorePass = false;
 
@@ -1150,6 +1156,7 @@ namespace dx11z
             m_BackPass = true;
             m_EdgePass = 0;
             ApplyPipeline();
+            ++m_FrameLog.Counts().m_SceneDraws;
             GpuContext()->DrawIndexed( index_count, first_index, static_cast<INT>(base_vertex) );
             m_BackPass = false;
         }
