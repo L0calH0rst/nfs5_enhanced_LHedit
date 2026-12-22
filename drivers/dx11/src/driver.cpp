@@ -427,10 +427,7 @@ namespace dx11z
             const std::string previous = m_LogPath.substr( 0, m_LogPath.size() - 4 ) + ".prev.log";
             ::MoveFileExA( m_LogPath.c_str(), previous.c_str(), MOVEFILE_REPLACE_EXISTING );
 
-            if (FILE * file = std::fopen( m_LogPath.c_str(), "w" ))
-            {
-                std::fclose( file );
-            }
+            m_LogWriter.Open( m_LogPath );
         }
 
         char buffer[1024];
@@ -439,11 +436,9 @@ namespace dx11z
         std::vsnprintf( buffer, sizeof( buffer ), format, args );
         va_end( args );
 
-        if (FILE * file = std::fopen( m_LogPath.c_str(), "a" ))
-        {
-            std::fprintf( file, "%s\n", buffer );
-            std::fclose( file );
-        }
+        ++m_FrameLog.Counts().m_LogLines;
+        FrameLog::Timer log_timer( m_FrameLog, kTimerLog );
+        m_LogWriter.Write( buffer );
     }
 
     // Text of several lines, one log line each (Log takes up to 1023 characters).
@@ -479,6 +474,14 @@ namespace dx11z
             return false;
         }
 
+        m_LogWriter.Start();
+        if (!m_TextureContentsLoaded)
+        {
+            // Only once: the entries stay when the game makes a new device.
+            m_TextureContentsLoaded = true;
+            const bool loaded = m_TextureContents.Load( TextureCachePath() );
+            Log( "Texture cache: %zu entries%s", m_TextureContents.Size(), loaded ? "" : " (no usable file yet)" );
+        }
         Log( "D3D11 device created, feature level %04X", static_cast<unsigned>(obtained) );
 
         if (!CreateShaders())
@@ -1014,7 +1017,11 @@ namespace dx11z
         m_Context.Reset();
         m_Device.Reset();
 
+        if (!m_TextureContents.Save( TextureCachePath() ))
+            Log( "Texture cache: could not write %s", TextureCachePath().c_str() );
+        Log( "Texture cache: %zu entries at the end", m_TextureContents.Size() );
         Log( "Device released" );
+        m_LogWriter.Stop();
     }
 
     // 4 x 4 row vector matrices: c = a x b.

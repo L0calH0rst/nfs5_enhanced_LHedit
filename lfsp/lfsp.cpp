@@ -6,6 +6,8 @@
 
 #include "lfsp_internal.h"
 
+#include "../drivers/dx11/src/log_writer.h"
+
 namespace lfsp
 {
     // Old game address -> current address (moved or unchanged). For all fixed addresses in LFSP that lie in a
@@ -32,14 +34,15 @@ namespace lfsp
         return reinterpret_cast<unsigned char **>(CarAddr(kCarList))[i];
     }
 
-    FILE * g_log = nullptr;
-    SRWLOCK g_logLock = SRWLOCK_INIT; // the log also comes from SimTrace, StateLog and Coverage (own threads)
+    // The log also comes from SimTrace, StateLog and Coverage (own threads). A thread of the writer waits for the disk, not the
+    // game: one line in the race once took 15 ms.
+    dx11z::LogWriter g_logWriter;
+    bool g_logOpen = false;
 
-    // A line is put together completely first and then written with one call under the lock, so that lines of
-    // different threads do not mix.
+    // A line is put together completely first, so that lines of different threads do not mix.
     void Log(const char * fmt, ...)
     {
-        if (!g_log)
+        if (!g_logOpen)
         {
             return;
         }
@@ -54,26 +57,15 @@ namespace lfsp
         va_end(args);
         std::vector< char > big;
         const char * text = stack;
-        std::size_t length = static_cast<std::size_t>(head);
         if (body > 0 && static_cast<std::size_t>(head + body) + 2 > sizeof(stack))
         {
             big.resize(static_cast<std::size_t>(head + body) + 2);
             std::memcpy(big.data(), stack, static_cast<std::size_t>(head));
             std::vsnprintf(big.data() + head, big.size() - static_cast<std::size_t>(head), fmt, copy);
             text = big.data();
-            length += static_cast<std::size_t>(body);
-            big[length] = '\n';
-        }
-        else
-        {
-            length += body > 0 ? static_cast<std::size_t>(body) : 0;
-            stack[length] = '\n';
         }
         va_end(copy);
-        AcquireSRWLockExclusive(&g_logLock);
-        std::fwrite(text, 1, length + 1, g_log);
-        std::fflush(g_log);
-        ReleaseSRWLockExclusive(&g_logLock);
+        g_logWriter.Write(text);
     }
 
     bool InFrontend()
@@ -145,7 +137,7 @@ namespace lfsp
         GetModuleFileNameA(self, path, MAX_PATH);
         std::string base = path;
         base.erase(base.find_last_of('.'));
-        g_log = std::fopen((base + ".log").c_str(), "w");
+        g_logOpen = g_logWriter.Open(base + ".log");
         Log("LFSP v9z started");
 
         auto * exe = reinterpret_cast<unsigned char *>(GetModuleHandleA(nullptr));
@@ -731,12 +723,17 @@ static_assert(std::is_same_v<decltype(&LfspHeadlightTintForCar), LfspHeadlightTi
 static_assert(std::is_same_v<decltype(&LfspHighBeam), LfspHighBeamFn>);
 static_assert(std::is_same_v<decltype(&LfspModelLamps), LfspModelLampsFn>);
 
-BOOL APIENTRY DllMain(HMODULE module, DWORD reason, LPVOID)
+BOOL APIENTRY DllMain(HMODULE module, DWORD reason, LPVOID reserved)
 {
     if (reason == DLL_PROCESS_ATTACH)
     {
         DisableThreadLibraryCalls(module);
         Init(module);
+        g_logWriter.Start();
+    }
+    else if (reason == DLL_PROCESS_DETACH && reserved != nullptr)
+    {
+        g_logWriter.Drain();
     }
     return TRUE;
 }

@@ -466,11 +466,25 @@ namespace dx11z
             m_ReflConstants.assign( bytes, bytes + sizeof( kept ) );
         }
 
-        // Blend.
+        // Blend. The light cone of a lamp in the air (Car_DrawLampFlare, call 0x43D7D2, doc/re/KEGEL-ALTTAB.md A) comes alpha
+        // blended with a dark lamp colour: over a road lit behind it, it darkened the road, seen at its edges and as dark
+        // lanes in front of oncoming cars. Light in the air only adds ('[World] LightConeAdd'): destination factor one, the
+        // same as before over a dark background.
+        if (m_LampStreakDraw)
+            m_LampStreakBlend = (render[rs::ALPHABLENDENABLE] != 0 ? 1u << 16 : 0u) | (render[rs::DESTBLEND] & 0xFF) << 8 | (render[rs::SRCBLEND] & 0xFF);
+        const bool alpha_blended = render[rs::ALPHABLENDENABLE] != 0 && render[rs::SRCBLEND] == 5 && render[rs::DESTBLEND] == 6;
+        if (m_LightConeDraw && !m_LightConeLogged)
+        {
+            m_LightConeLogged = true;
+            Log( "Light cone of a lamp: blend %u source %u destination %u, texture %s, %u vertices%s", static_cast<unsigned>(render[rs::ALPHABLENDENABLE]),
+                static_cast<unsigned>(render[rs::SRCBLEND]), static_cast<unsigned>(render[rs::DESTBLEND]), m_Bound[0] != nullptr ? "yes" : "none",
+                static_cast<unsigned>(m_BatchVertices.size()), alpha_blended && m_ConfigLightConeAdd ? " -> added" : "" );
+        }
+        const bool streak_add = alpha_blended && m_LightConeDraw && m_ConfigLightConeAdd;
         const std::uint64_t blend_key = static_cast<std::uint64_t>(render[rs::ALPHABLENDENABLE] != 0) | (static_cast<std::uint64_t>(m_EdgePass == 3) << 32) |
             (static_cast<std::uint64_t>(render[rs::SRCBLEND] & 0xFF) << 8) |
             (static_cast<std::uint64_t>(render[rs::DESTBLEND] & 0xFF) << 16) | (static_cast<std::uint64_t>(m_SkyEdgeDraw) << 40) |
-            (static_cast<std::uint64_t>(m_SkyEdgeDraw && m_SkyEdgeFlatDraw) << 41);
+            (static_cast<std::uint64_t>(m_SkyEdgeDraw && m_SkyEdgeFlatDraw) << 41) | (static_cast<std::uint64_t>(streak_add) << 42);
 
         auto & blend = m_Blends[blend_key];
 
@@ -492,6 +506,8 @@ namespace dx11z
                 source_blend = 6;
                 destination_blend = 5;
             }
+            if (streak_add)
+                destination_blend = 2;
 
             target.BlendEnable = render[rs::ALPHABLENDENABLE] != 0;
             // Alpha to coverage (AlphaEdgeFix = 3): the alpha picks the covered samples of the MSAA target, no blending on top.

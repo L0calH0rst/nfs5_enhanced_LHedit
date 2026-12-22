@@ -485,6 +485,11 @@ BOOL WINAPI DllMain(
         // FreeLibrary by the game at exit: hooks and the exception handler must not point into the freed module.
         dx11z::RestoreGamePatches();
     }
+    else if (reason == DLL_PROCESS_DETACH)
+    {
+        // The process ends without 'Device released': the last lines of the log.
+        dx11z::Driver::GetInstance().DrainLog();
+    }
 
     return TRUE;
 }

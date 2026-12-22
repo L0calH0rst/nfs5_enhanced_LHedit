@@ -211,12 +211,15 @@ namespace dx11z
             m_ConfigWetDarkenRough = ini_float( "Wet", "WetDarkenRough", "0.75", 0.2f, 1.0f );
             m_ConfigWetDarkenNight = ini_float( "Wet", "WetDarkenNight", "0.92", 0.2f, 1.0f );
             m_ConfigWetRoofDry = ini_float( "Wet", "WetRoofDry", "1", 0.0f, 1.0f );
-            m_ConfigWetDebug = std::clamp( static_cast<int>(ini_int( "Wet", "WetDebug", 0, lights_ini.c_str() )), 0, 4 );
+            m_ConfigWetDebug = std::clamp( static_cast<int>(ini_int( "Wet", "WetDebug", 0, lights_ini.c_str() )), 0, 5 );
             m_ConfigWetReflectivity = ini_float( "Wet", "Reflectivity", "0.6", 0.0f, 2.0f );
             m_ConfigWetSsr = ini_int( "Wet", "Ssr", 1, lights_ini.c_str() ) != 0;
             m_ConfigWetSsrSteps = std::clamp( static_cast<int>(ini_int( "Wet", "SsrSteps", 24, lights_ini.c_str() )), 8, 64 );
             m_ConfigWetReflectBlur = ini_float( "Wet", "ReflectBlur", "1", 0.0f, 4.0f );
             m_ConfigWetReflectSmooth = ini_float( "Wet", "ReflectSmooth", "6", 0.0f, 15.0f );
+            m_ConfigWetPuddles = ini_float( "Wet", "Puddles", "0.35", 0.0f, 1.0f );
+            m_ConfigWetPuddleSize = ini_float( "Wet", "PuddleSize", "4", 1.0f, 20.0f );
+            m_ConfigWetLightStreak = ini_float( "Wet", "LightStreak", "1", 0.0f, 3.0f );
             // Names of four characters, as in the track files (mt+0x28).
             {
                 char names[256] = {};
@@ -242,8 +245,9 @@ namespace dx11z
                     m_ConfigWetReflectivity > 0.0f);
             Log( "Wet surfaces (16.2a): %s, darken road %.2f, rough %.2f, roof keeps dry %.2f, test view %d", m_ConfigWetHook ? "on" : "off",
                 m_ConfigWetDarken, m_ConfigWetDarkenRough, m_ConfigWetRoofDry, m_ConfigWetDebug );
-            Log( "Wet road reflection (16.2b/c): reflectivity %.2f, ssr %d, %d steps, blur %.2f, smooth %.1f m", m_ConfigWetReflectivity, m_ConfigWetSsr ? 1 : 0,
-                m_ConfigWetSsrSteps, m_ConfigWetReflectBlur, m_ConfigWetReflectSmooth );
+            Log( "Wet road reflection (16.2b/c/d): reflectivity %.2f, ssr %d, %d steps, blur %.2f, smooth %.1f m, puddles %.2f of %.1f m, light streaks %.2f",
+                m_ConfigWetReflectivity, m_ConfigWetSsr ? 1 : 0, m_ConfigWetSsrSteps, m_ConfigWetReflectBlur, m_ConfigWetReflectSmooth, m_ConfigWetPuddles,
+                m_ConfigWetPuddleSize, m_ConfigWetLightStreak );
         }
         {
             char snow[32] = {};
@@ -402,6 +406,7 @@ namespace dx11z
             {
                 m_ConfigSkidBias = ini_float( "World", "SkidDepthBias", "0.003", 0.0f, 0.1f );
                 m_ConfigLampStreakLift = ini_float( "World", "LampStreakLift", "0.4", 0.0f, 2.0f );
+                m_ConfigLightConeAdd = ini_int( "World", "LightConeAdd", 1, lights_ini.c_str() ) != 0;
                 m_ConfigLampStreakTest = ini_int( "Debug", "LampStreakTest", 0, lights_ini.c_str() ) != 0;
                 m_ConfigTextureLodBias = ini_float( "World", "TextureLodBias", "0", -2.0f, 4.0f );
             }
@@ -732,6 +737,8 @@ namespace dx11z
             m_ConfigFrameLogProfile = ini_int( "Debug", "FrameLogProfile", 0, lights_ini.c_str() ) != 0;
             Log( "Config FrameLogKey '%s' (0x%02X), FrameLogSeconds %d, FrameLogProfile %d", key, m_FrameLogKey, m_ConfigFrameLogSeconds,
                 m_ConfigFrameLogProfile ? 1 : 0 );
+            m_ConfigKeepTextures = ini_int( "Debug", "KeepTextures", 1, lights_ini.c_str() ) != 0;
+            Log( "Config KeepTextures %d", m_ConfigKeepTextures ? 1 : 0 );
             const int state_cache = std::clamp( static_cast<int>(ini_int( "Debug", "StateCache", 1, lights_ini.c_str() )), 0, 2 );
             m_Context.SetMode( static_cast<StateCache::Mode>(state_cache) );
             Log( "Config StateCache %d", state_cache );
@@ -747,7 +754,9 @@ namespace dx11z
         }
 
         Log( "Config SkidDepthBias %.4f", m_ConfigSkidBias );
-        Log( "Config LampStreakLift %.2f m, LampStreakTest %d", m_ConfigLampStreakLift, m_ConfigLampStreakTest ? 1 : 0 );
+        m_ConfigLightConeTilt = ini_float( "World", "LightConeTilt", "1", -1.0f, 10.0f );
+        Log( "Config LampStreakLift %.2f m, LightConeAdd %d, LightConeTilt %.1f, LampStreakTest %d", m_ConfigLampStreakLift, m_ConfigLightConeAdd ? 1 : 0,
+            m_ConfigLightConeTilt, m_ConfigLampStreakTest ? 1 : 0 );
         Log( "Config TextureLodBias %.2f ForceMips %d", m_ConfigTextureLodBias, m_ConfigForceMips ? 1 : 0 );
         if (m_ConfigSkidBias > 0.0f && !reload)
         {

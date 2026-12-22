@@ -11,6 +11,9 @@ namespace dx11z::shaders
     // frame in the mirrored direction (sky, far hills).
     // MainPS: over the road pixels (stencil test outside), blurred like rough asphalt: more with the distance of the thing from
     // the road, more up and down than across; added to the road and broken up by its grain. Colour premultiplied (One, InvSrcAlpha).
+    // 16.2d: puddles from a noise in world x/z (they stay in place): level water, a mirror with the fresnel of water, darker
+    // under it. Bright lamps in the reflection are drawn out to long light streaks up and down the screen. Near the edge of
+    // the road they shrink in their own shape (share of road in the level ground around), the pass ends at the asphalt.
     inline constexpr char WET_ROAD[] = R"hlsl(
 cbuffer WetConstants : register( b0 )
 {
@@ -20,7 +23,11 @@ cbuffer WetConstants : register( b0 )
     float4 g_Size; // xy render size, z near plane n of z = 1 - n / w, w pixels per 1080 lines
     float4 g_Up; // xyz up of the world in view space, w strength
     float4 g_Ssr; // x 1 = march the ray, y steps, z longest ray (m), w blur
-    float4 g_Debug; // x test view (3 reflection alone, 4 hits green, sky blue), y radius of the normal average (m, 0 = off)
+    float4 g_Debug; // x test view (3 reflection alone, 4 hits green, sky blue, 5 puddles), y radius of the normal average (m, 0 = off)
+    float4 g_CamRight; // xyz right of the camera in the world, w puddle cover (0 = none, 1 = nearly all)
+    float4 g_CamUp; // xyz up of the camera in the world, w size of the puddles (m)
+    float4 g_CamFwd; // xyz forward of the camera in the world, w strength of the light streaks
+    float4 g_CamPos; // xyz place of the camera in the world (m)
 };
 
 Texture2D g_Frame : register( t0 ); // SourcePS: the frame; else half size with levels
@@ -31,6 +38,7 @@ Texture2D g_Normal : register( t4 ); // normal of flat ground x share, share
 Texture2D g_Reflection : register( t5 ); // MainPS: colour x share, share
 Texture2D g_Info : register( t6 ); // MainPS: hit distance x hit share, hit share, fresnel, 1 = road
 Texture2D g_Full : register( t7 ); // MainPS: the frame at full size
+Texture2D g_Road : register( t8 ); // road x counted, counted: level ground only (cars and walls do not count)
 SamplerState g_Sampler : register( s0 );
 
 // Distance along the view axis; the cleared depth (sky) is very far.
@@ -51,6 +59,57 @@ float3 ViewAt( int2 p )
     return ViewFrom( p + 0.5, WAt( p ) );
 }
 
+// Value noise with smooth steps between the corners of a grid of 1.
+float Hash( float2 p )
+{
+    float3 q = frac( p.xyx * 0.1031 );
+    q += dot( q, q.yzx + 33.33 );
+    return frac( ( q.x + q.y ) * q.z );
+}
+
+float ValueNoise( float2 p )
+{
+    float2 i = floor( p );
+    float2 f = p - i;
+    float2 u = f * f * ( 3.0 - 2.0 * f );
+    return lerp( lerp( Hash( i ), Hash( i + float2( 1.0, 0.0 ) ), u.x ), lerp( Hash( i + float2( 0.0, 1.0 ) ), Hash( i + float2( 1.0, 1.0 ) ), u.x ), u.y );
+}
+
+// Share of water of a view position (0 = none, 1 = puddle). Fixed to the world: world = position + x right + y up - z forward.
+// The finer noise fades with the distance, the puddles themselves from 120 to 220 m (they would only flicker there).
+float Puddle( float3 view, float w, float road )
+{
+    if ( g_CamRight.w < 0.005 || w > 220.0 )
+        return 0.0;
+    float3 world = g_CamPos.xyz + view.x * g_CamRight.xyz + view.y * g_CamUp.xyz - view.z * g_CamFwd.xyz;
+    float2 p = world.xz / g_CamUp.w;
+    float detail = saturate( ( 90.0 - w ) / 60.0 );
+    float n = 0.55 * ValueNoise( p ) + ( 0.3 * ValueNoise( p * 2.13 + 17.1 ) + 0.15 * detail * ValueNoise( p * 4.71 + 41.3 ) ) + 0.075 * ( 1.0 - detail );
+    float threshold = 0.78 - 0.42 * g_CamRight.w + 0.45 * ( 1.0 - smoothstep( 0.55, 0.95, road ) );
+    return smoothstep( threshold, threshold + 0.10, n ) * saturate( ( 220.0 - w ) / 100.0 );
+}
+
+// Share of road in the level ground within about a third of the puddle size around a pixel of the render size.
+float Focal();
+float RoadShare( float2 pixel, float w )
+{
+    float radius = 0.3 * g_CamUp.w * Focal() / max( w, 0.1 );
+    float level = clamp( log2( max( radius * 0.5, 1.0 ) ) - 1.0, 0.0, 9.0 );
+    float2 sum = float2( 0.0, 0.0 );
+    [unroll] for ( int k = 0; k < 4; ++k )
+    {
+        float2 offset = float2( k & 1 ? 0.5 : -0.5, k & 2 ? 0.5 : -0.5 ) * radius;
+        sum += g_Road.SampleLevel( g_Sampler, ( pixel + offset ) / g_Size.xy, level ).rg;
+    }
+    return sum.y > 1e-4 ? sum.x / sum.y : 1.0;
+}
+
+// Fresnel of a water film: a mirror along the road.
+float WaterFresnel( float facing )
+{
+    return 0.02 + 0.98 * pow( saturate( 1.0 - facing ), 5.0 );
+}
+
 // Clip (x, y, w) of a view position to render pixels.
 float2 PixelOf( float3 clip_at )
 {
@@ -62,6 +121,7 @@ struct SourceOut
     float4 m_Frame : SV_Target0;
     float4 m_Far : SV_Target1;
     float4 m_Normal : SV_Target2;
+    float4 m_Road : SV_Target3;
 };
 
 // Normal from the four neighbours at a distance of 'gap' pixels, the sides without a jump in the depth count.
@@ -97,6 +157,7 @@ SourceOut SourcePS( float4 position : SV_Position )
     o.m_Far = float4( colour * share, share );
     // Only what lies flat: posts, walls and leaves over the road keep its stencil mark when they are blended.
     o.m_Normal = float4( 0.0, 0.0, 0.0, 0.0 );
+    o.m_Road = float4( 0.0, 0.0, 0.0, 0.0 );
     if ( w < 400.0 )
     {
         float3 origin = ViewAt( p );
@@ -104,6 +165,8 @@ SourceOut SourcePS( float4 position : SV_Position )
         float3 normal = normalize( NormalAt( p, origin, gap ) + NormalAt( p, origin, gap * 3 ) );
         float level_share = smoothstep( 0.80, 0.93, dot( normal, g_Up.xyz ) );
         o.m_Normal = float4( normal * level_share, level_share );
+        float road = ( g_Stencil.Load( int3( p, 0 ) ) & 8 ) != 0 ? 1.0 : 0.0;
+        o.m_Road = float4( road * level_share, level_share, 0.0, 0.0 );
     }
     return o;
 }
@@ -240,10 +303,13 @@ TraceOut TracePS( float4 position : SV_Position )
         discard;
     float3 origin = ViewAt( p );
     float3 normal = SmoothNormal( origin, w, normalize( ground.xyz ) );
+    // Puddles lie level: their normal is the up of the world.
+    float puddle = Puddle( origin, w, RoadShare( p + 1.0, w ) ) * ground.a;
+    normal = normalize( lerp( normal, g_Up.xyz, puddle ) );
     float3 eye = normalize( origin );
     float facing = saturate( -dot( eye, normal ) );
-    // Schlick for a rough surface: it never gets as bright as a mirror along the road.
-    float fresnel = 0.04 + 0.51 * pow( saturate( 1.0 - facing ), 5.0 );
+    // Schlick for a rough surface: it never gets as bright as a mirror along the road. Water is.
+    float fresnel = lerp( 0.04 + 0.51 * pow( saturate( 1.0 - facing ), 5.0 ), WaterFresnel( facing ), puddle );
 
     float3 direction = reflect( eye, normal );
     float4 reflection = FarColour( direction );
@@ -273,12 +339,18 @@ float4 MainPS( float4 position : SV_Position ) : SV_Target
     float4 info = g_Info.SampleLevel( g_Sampler, uv, 0 );
     if ( w > 400.0 || info.a < 0.02 )
         discard;
-    float strength = g_Up.w * info.b / info.a * g_Normal.SampleLevel( g_Sampler, uv, 0 ).a * saturate( ( 400.0 - w ) / 200.0 );
+    float level_share = g_Normal.SampleLevel( g_Sampler, uv, 0 ).a;
+    float3 origin = ViewAt( int2( position.xy ) );
+    // The puddle again at full size: sharp edges, the fresnel of water inside.
+    float puddle = Puddle( origin, w, RoadShare( position.xy, w ) ) * level_share;
+    float fresnel = lerp( info.b / info.a, WaterFresnel( saturate( -dot( normalize( origin ), g_Up.xyz ) ) ), puddle );
+    float fade = level_share * saturate( ( 400.0 - w ) / 200.0 );
+    float strength = g_Up.w * fresnel * fade;
 
     // How far the things around are from the road: also just outside of their outline, so it softens on both sides.
     float4 around = g_Info.SampleLevel( g_Sampler, uv, 4.0 ) + 0.1 * g_Info.SampleLevel( g_Sampler, uv, 6.0 );
     float metres = ( around.r + 0.0003 ) / ( around.g + 0.0003 ); // without a hit around 1 m, no step in between
-    float radius = clamp( g_Ssr.w * ( 0.02 + 0.045 * metres ) * Focal() / w, 1.0, 40.0 * g_Size.w );
+    float radius = clamp( g_Ssr.w * ( 0.02 + 0.045 * metres ) * Focal() / w * lerp( 1.0, 0.15, puddle ), 1.0, 40.0 * g_Size.w );
     float level = clamp( log2( radius * 0.5 ), 0.0, 5.0 );
     float4 sum = float4( 0.0, 0.0, 0.0, 0.0 );
     [unroll] for ( int i = 0; i < 9; ++i )
@@ -297,14 +369,37 @@ float4 MainPS( float4 position : SV_Position ) : SV_Target
     const float3 luminance = float3( 0.299, 0.587, 0.114 );
     float here = dot( g_Full.Load( int3( int2( position.xy ), 0 ) ).rgb, luminance );
     float mean = dot( g_Frame.SampleLevel( g_Sampler, uv, 3.0 ).rgb, luminance );
-    strength *= clamp( ( here + 0.03 ) / ( mean + 0.03 ), 0.5, 1.4 );
+    strength *= lerp( clamp( ( here + 0.03 ) / ( mean + 0.03 ), 0.5, 1.4 ), 1.0, puddle );
 
+    // Light streaks: only what is brighter than the frame can hold (lamps count double in TracePS), drawn out up and down
+    // the screen, longer towards the camera. Short in puddles, they are a mirror.
+    float3 streak = float3( 0.0, 0.0, 0.0 );
+    if ( g_CamFwd.w > 0.0 )
+    {
+        float step = 9.0 * g_Size.w * g_CamFwd.w;
+        float total = 0.0;
+        [unroll] for ( int k = 1; k <= 6; ++k )
+        {
+            float weight = exp( -0.4 * k );
+            float4 below = g_Reflection.SampleLevel( g_Sampler, ( position.xy + float2( 0.0, k * step ) ) / g_Size.xy, 2.0 );
+            float4 above = g_Reflection.SampleLevel( g_Sampler, ( position.xy - float2( 0.0, k * step ) ) / g_Size.xy, 2.0 );
+            streak += weight * ( max( below.rgb - 0.85 * below.a, 0.0 ) + 0.6 * max( above.rgb - 0.85 * above.a, 0.0 ) );
+            total += 1.6 * weight;
+        }
+        streak *= 2.5 * g_CamFwd.w * g_Up.w * fade * ( 1.0 - 0.7 * puddle ) / total;
+    }
+
+    if ( g_Debug.x > 4.5 )
+        return float4( lerp( float3( 0.25, 0.25, 0.25 ), float3( 0.0, 0.6, 1.0 ), puddle ), 1.0 );
     if ( g_Debug.x > 3.5 )
         return float4( lerp( float3( 0.1, 0.3, 1.0 ), float3( 0.1, 1.0, 0.1 ), saturate( info.g / info.a ) ) * ( 0.3 + 0.7 * strength ), 1.0 );
     if ( g_Debug.x > 2.5 )
         return float4( reflection, 1.0 );
-    // Light on top of the road: the head lights on it keep their full strength, dark things take nothing away.
-    return float4( reflection * saturate( strength ), 0.0 );
+    // Light on top of the road: the head lights on it keep their full strength, dark things take nothing away. Water in a
+    // puddle covers the road below it a little, more where it mirrors much. Not more: at night the head lights are nearly
+    // all the light on the road: 0.15 + 0.6 stood out too much, 0.03 + 0.2 was nearly invisible (tests 2026-12-20).
+    float cover = puddle * ( 0.07 + 0.35 * saturate( strength ) );
+    return float4( reflection * saturate( strength ) + streak, cover );
 }
 )hlsl";
 }

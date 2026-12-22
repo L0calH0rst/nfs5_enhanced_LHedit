@@ -16,7 +16,8 @@ add_library( lfsp SHARED
     debug_render.cpp    # [Debug] ClipDiag
     debug_freecam.cpp   # free camera ([Camera] FreeCamKey)
     debug_sim.cpp       # [SimTrace], [Debug] ForceCops and StateLog
-    weather.cpp coverage.cpp tyresmoke.cpp )
+    weather.cpp coverage.cpp tyresmoke.cpp
+    ../drivers/dx11/src/log_writer.cpp ) # log file written by a thread of its own, shared with dx11z
 
 set_target_properties( lfsp PROPERTIES
     PREFIX ""

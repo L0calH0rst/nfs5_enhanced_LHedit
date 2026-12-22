@@ -128,6 +128,9 @@ namespace dx11z
     void Driver::PageFlip()
     {
         ++m_FlipCount;
+        // Textures kept over a reset: the game uploads its pool in one go, what is left after that frame is not coming back.
+        if (!m_KeptTextures.empty() && (m_KeptUsed || ::GetTickCount64() - m_KeptSince > 30000))
+            ReleaseKeptTextures( m_KeptUsed ? "after the uploads" : "none came within 30 s" );
         PollLfspReload();
         // B36: a sky image held without water ('SkyHold' -1) belongs to its race; the menus end it.
         if (*reinterpret_cast<const std::int32_t *>(0x0065B928) != 0)

@@ -27,6 +27,8 @@
 #include "batch_bounds.h"
 #include "cpu_profile.h"
 #include "frame_log.h"
+#include "log_writer.h"
+#include "texture_cache.h"
 #include "state_cache.h"
 
 namespace dx11z
@@ -243,6 +245,9 @@ namespace dx11z
         std::uint64_t m_Bytes = 0;
         // FNV-1a over the converted top level, names the texture in the measure log.
         std::uint32_t m_Hash = 0;
+        // formats::ContentKey over all levels as the game passed them, with the palette, size and format: a texture with the same key
+        // takes this one over after a reset ('[Debug] KeepTextures'). 0 = not uploaded.
+        std::uint64_t m_ContentKey = 0;
         // B42: the game's paint mask of a car texture page (paint_mask.h), set on upload from the pool pixels.
         std::shared_ptr<const paint_mask::Mask> m_PaintMask;
         ComPtr<ID3D11Texture2D> m_Texture;
@@ -1002,11 +1007,19 @@ namespace dx11z
         bool m_LampGlowDraw = false; // inside Car_DrawLampGlow 0x43CDD0
         bool m_LampStreakDraw = false; // inside R_DrawGlowSprite 0x451D60, the reflection of a lamp on the wet road (16.2d)
         bool m_LampStreakLogged = false;
+        std::uint32_t m_LampStreakBlend = 0; // blend of the last reflection draw: enable << 16 | destination << 8 | source
         float m_LampStreakShiftMax = 0.0f;
         float m_LampStreakShift = 0.0f; // road under the lamp minus the height the game gave (m)
         float m_LampStreakDepth = 0.0f; // view depth of the lamp (m), 0 = not known
         float m_LampStreakHeight = 1.0f; // camera above the road at the car (m)
         std::uint32_t m_LampStreakVertices = 0;
+        bool m_ConfigLightConeAdd = true; // '[World] LightConeAdd': the light cone of a lamp in the air (Car_DrawLampFlare) only adds light
+        bool m_LightConeDraw = false; // inside the cone draw, call 0x43D7D2
+        // '[World] LightConeTilt': the upper edge of the cone falls this many degrees ahead of the lamp (0 = level, -1 = as the game:
+        // the axis is level and the widening cone rises at the top).
+        float m_ConfigLightConeTilt = 1.0f;
+        bool m_LightConeTiltLogged = false;
+        bool m_LightConeLogged = false;
         float m_ConfigLampStreakLift = 0.4f; // '[World] LampStreakLift': height (m) the road may stand above the flat reflection
         bool m_ConfigLampStreakTest = false; // '[Debug] LampStreakTest': reflections without depth test
         // '[Dx11] LampGlowMeasure' (B41a): the game draws a lamp glow without testing whether the lamp is hidden, only pulled
@@ -1339,10 +1352,30 @@ namespace dx11z
         std::array<std::int32_t, 4> m_PaletteFlags = {};
         std::array<std::uint32_t, 8> m_Callbacks = {};
         std::string m_LogPath;
+        LogWriter m_LogWriter;
 
         // Live textures by handle, the game may hand back a freed handle, it is looked up
         // here instead of reading the freed object.
         std::unordered_map<Texture *, std::unique_ptr<Texture>> m_Textures;
+        TextureCache m_TextureContents;
+        bool m_TextureContentsLoaded = false;
+        [[nodiscard]] std::string TextureCachePath() const { return m_LogPath.substr( 0, m_LogPath.size() - 4 ) + "_textures.cache"; }
+        std::vector<std::uint8_t> m_UploadBuffer;
+        // Textures kept over a reset of the game ('[Debug] KeepTextures', doc/re/KEGEL-ALTTAB.md C): after Alt-Tab the game sets
+        // the same mode again and uploads its whole texture pool in one frame. A new texture with the same size, format and content
+        // takes a kept one over, without conversion and upload; the rest is freed at the next page flip after the uploads.
+        std::unordered_multimap<std::uint64_t, std::unique_ptr<Texture>> m_KeptTextures;
+        bool m_ConfigKeepTextures = true;
+        bool m_KeptUsed = false; // a texture came after the last reset
+        ULONGLONG m_KeptSince = 0;
+        std::uint32_t m_KeptCount = 0;
+        std::uint32_t m_KeptTaken = 0;
+        std::uint32_t m_KeptNew = 0;
+        std::uint64_t m_KeptBytes = 0;
+        std::uint64_t m_KeptTakenBytes = 0;
+        bool CreateTextureGpu( Texture * texture );
+        bool TakeKeptTexture( Texture * texture, std::uint64_t key );
+        void ReleaseKeptTextures( const char * why );
 
         Driver() = default;
 
@@ -1622,6 +1655,9 @@ namespace dx11z
         int m_ConfigWetSsrSteps = 24;
         float m_ConfigWetReflectBlur = 1.0f;
         float m_ConfigWetReflectSmooth = 6.0f; // '[Wet] ReflectSmooth': the normal of the road averaged over this radius (m)
+        float m_ConfigWetPuddles = 0.35f; // 16.2d '[Wet] Puddles': cover of the road with puddles at full gloss (0 = off)
+        float m_ConfigWetPuddleSize = 4.0f; // '[Wet] PuddleSize' (m)
+        float m_ConfigWetLightStreak = 1.0f; // '[Wet] LightStreak': long streaks of bright lamps in the reflection (0 = off)
         float m_WetGloss = 0.0f;
         bool m_WetReflectOn = false;
         std::uint64_t m_WetRoadDraws = 0; // road draws marked since the last pass
@@ -1634,7 +1670,7 @@ namespace dx11z
         ComPtr<ID3D11RasterizerState> m_WetRaster[2]; // 1: with the clip of the view
         ComPtr<ID3D11BlendState> m_WetBlend;
         ComPtr<ID3D11DepthStencilState> m_WetStencil;
-        static constexpr int WET_TARGETS = 5; // half size with levels: the frame, its far part, normals, reflection, its distance
+        static constexpr int WET_TARGETS = 6; // half size with levels: the frame, its far part, normals, reflection, its distance, road share
         ComPtr<ID3D11Texture2D> m_WetSource[WET_TARGETS];
         ComPtr<ID3D11RenderTargetView> m_WetSourceRtv[WET_TARGETS];
         ComPtr<ID3D11ShaderResourceView> m_WetSourceSrv[WET_TARGETS];
@@ -1954,6 +1990,9 @@ namespace dx11z
 
         static Driver & GetInstance();
 
+        // Only from DllMain when the process ends.
+        void DrainLog() { m_LogWriter.Drain(); }
+
 
 
 
@@ -2037,6 +2076,9 @@ namespace dx11z
             float ground
         );
         void EndLampStreak();
+        void BeginLightCone();
+        void TiltLightCone( float * positions, int count );
+        void EndLightCone();
         void LiftLampStreakVertex(
             TlVertex & vertex
         );
@@ -2181,7 +2223,7 @@ namespace dx11z
             Texture * texture
         );
 
-        int TextureReset();
+        int TextureReset( bool keep = true );
 
         int SetTexture(
             std::uintptr_t handle

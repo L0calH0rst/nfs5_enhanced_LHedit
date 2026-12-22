@@ -115,6 +115,8 @@ inline constexpr LfspDefault kLfspDefaults[] = {
     { "World", "ClipMargin", "1", "", "", 0, "" },
     { "World", "SkidDepthBias", "0.003", "", "", 0, "" },
     { "World", "LampStreakLift", "0.4", "0.0", "2.0", 0, "" },
+    { "World", "LightConeAdd", "1", "0", "1", 0, "" },
+    { "World", "LightConeTilt", "1", "-1", "10", 0, "" },
     { "World", "TextureLodBias", "0", "", "", 0, "" },
     { "World", "ForceMips", "0", "", "", 0, "" },
     { "World", "DistanceKey", "INSERT", "", "", 0, "" },
@@ -350,7 +352,10 @@ inline constexpr LfspDefault kLfspDefaults[] = {
     { "Wet", "SsrSteps", "24", "8", "64", 0, "" },
     { "Wet", "ReflectBlur", "1", "0", "4", 0, "" },
     { "Wet", "ReflectSmooth", "6", "0", "15", 0, "" },
-    { "Wet", "WetDebug", "0", "0", "4", 0, "" },
+    { "Wet", "Puddles", "0.35", "0", "1", 0, "" },
+    { "Wet", "PuddleSize", "4", "1", "20", 0, "" },
+    { "Wet", "LightStreak", "1", "0", "3", 0, "" },
+    { "Wet", "WetDebug", "0", "0", "5", 0, "" },
 
     // [Camera]
     { "Camera", "CinematicInCycle", "1", "", "", 0, "" },
@@ -469,6 +474,7 @@ inline constexpr LfspDefault kLfspDefaults[] = {
     { "Debug", "FrameLogSeconds", "0", "0", "3600", 0, "" },
     { "Debug", "FrameLogProfile", "0", "", "", 0, "" },
     { "Debug", "StateCache", "1", "0", "2", 0, "" },
+    { "Debug", "KeepTextures", "1", "0", "1", 0, "" },
     { "Debug", "ClipDiag", "0", "", "", 0, "" },
     { "Debug", "LampStreakTest", "0", "", "", 0, "" },
     { "Debug", "ForceCops", "0", "", "", 0, "" },

@@ -154,6 +154,58 @@ namespace dx11z
         return ground;
     }
 
+    // The light cone of a lamp (Car_DrawLampFlare), in a batch of its own for its blend.
+    void Driver::BeginLightCone()
+    {
+        Flush();
+        m_LightConeDraw = true;
+    }
+
+    // The game draws the cone with a level axis; as it widens ahead, its upper edge rises. Head lights shine a little down: the far
+    // ring goes down so that the upper edge falls by '[World] LightConeTilt' degrees against the axis (world y is up).
+    void Driver::TiltLightCone(
+        float * positions,
+        int count
+    )
+    {
+        if (m_ConfigLightConeTilt < 0.0f || positions == nullptr || count != 18)
+            return;
+        // Centres over the 8 ring points, the 9th closes the ring.
+        float near_centre[3] = {}, far_centre[3] = {};
+        for (int point = 0; point < 8; ++point)
+            for (int axis = 0; axis < 3; ++axis)
+            {
+                near_centre[axis] += positions[point * 8 + axis] / 8.0f;
+                far_centre[axis] += positions[point * 8 + 4 + axis] / 8.0f;
+            }
+        const float along[3] = { far_centre[0] - near_centre[0], far_centre[1] - near_centre[1], far_centre[2] - near_centre[2] };
+        const float length = std::sqrt( along[0] * along[0] + along[1] * along[1] + along[2] * along[2] );
+        // Not the expected shape (8 m along a mostly level axis): left as it is.
+        if (!(length > 2.0f && length < 30.0f) || std::fabs( along[1] ) > 0.5f * length)
+            return;
+        float near_top = 0.0f, far_top = 0.0f;
+        for (int point = 0; point < 8; ++point)
+        {
+            near_top = std::max( near_top, positions[point * 8 + 1] - near_centre[1] );
+            far_top = std::max( far_top, positions[point * 8 + 5] - far_centre[1] );
+        }
+        const float drop = std::max( 0.0f, far_top - near_top ) + length * std::tan( m_ConfigLightConeTilt * 3.14159265f / 180.0f );
+        for (int point = 0; point < 9; ++point)
+            positions[point * 8 + 5] -= drop;
+        if (!m_LightConeTiltLogged)
+        {
+            m_LightConeTiltLogged = true;
+            Log( "Light cone of a lamp: %.1f m long, radius at the lamp %.2f m, at the end %.2f m, end lowered %.2f m (upper edge %.1f degrees down)",
+                length, near_top, far_top, drop, m_ConfigLightConeTilt );
+        }
+    }
+
+    void Driver::EndLightCone()
+    {
+        Flush();
+        m_LightConeDraw = false;
+    }
+
     void Driver::EndLampStreak()
     {
         Flush();
@@ -166,8 +218,9 @@ namespace dx11z
         if (!m_LampStreakLogged && m_LampStreakVertices > 0)
         {
             m_LampStreakLogged = true;
-            Log( "Lamp reflections on the road: first one with %u vertices, lamp at %.1f m, camera %.2f m above the road (lift %.2f m%s)",
-                m_LampStreakVertices, m_LampStreakDepth, m_LampStreakHeight, m_ConfigLampStreakLift, m_ConfigLampStreakTest ? ", test: no depth test" : "" );
+            Log( "Lamp reflections on the road: first one with %u vertices, lamp at %.1f m, camera %.2f m above the road (lift %.2f m%s), blend %u source %u destination %u",
+                m_LampStreakVertices, m_LampStreakDepth, m_LampStreakHeight, m_ConfigLampStreakLift, m_ConfigLampStreakTest ? ", test: no depth test" : "",
+                m_LampStreakBlend >> 16, m_LampStreakBlend & 0xFF, (m_LampStreakBlend >> 8) & 0xFF );
         }
     }
 

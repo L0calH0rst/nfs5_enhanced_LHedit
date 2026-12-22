@@ -406,6 +406,28 @@ namespace dx11z
             driver.EndLampStreak();
         }
 
+        // R_DrawImmediateMesh 0x59F1D0, thiscall (mesh, kind, vertex count), called by Car_DrawLampFlare at 0x43D7D2: the
+        // light cone of a lamp in the air at night (doc/re/KEGEL-ALTTAB.md A).
+        constexpr std::uintptr_t IMMEDIATE_MESH_DRAW = 0x0059F1D0;
+
+        constexpr std::uintptr_t LIGHT_CONE_CALL = 0x0043D7D2;
+
+        void __fastcall LightConeHook(
+            void * mesh,
+            void *,
+            std::uint32_t kind,
+            std::int32_t count
+        )
+        {
+            Driver & driver = Driver::GetInstance();
+            // The mesh points to its positions at +0x28: x, y, z, w per vertex in world space, near and far ring by turns
+            // (Car_DrawLampFlare 0x43D52A, doc/re/KEGEL-ALTTAB.md A.4).
+            driver.TiltLightCone( *reinterpret_cast<float **>(static_cast<std::uint8_t *>(mesh) + 0x28), count );
+            driver.BeginLightCone();
+            reinterpret_cast<void( __thiscall * )(void *, std::uint32_t, std::int32_t)>(IMMEDIATE_MESH_DRAW)(mesh, kind, count);
+            driver.EndLightCone();
+        }
+
         const void * g_LampGlowHookAddress = reinterpret_cast<const void *>(&LampGlowHook);
 
         __declspec(naked) void LampGlowThunk()
@@ -564,6 +586,8 @@ namespace dx11z
             return;
         const bool hooked = PatchCall( LAMP_STREAK_CALL, LAMP_STREAK_DRAW, reinterpret_cast<const void *>(&LampStreakHook) );
         Log( "Lamp reflections on the road: draw %s", hooked ? "hooked" : "not hooked (call does not match)" );
+        const bool cone = PatchCall( LIGHT_CONE_CALL, IMMEDIATE_MESH_DRAW, reinterpret_cast<const void *>(&LightConeHook) );
+        Log( "Light cones of the lamps: draw %s", cone ? "hooked" : "not hooked (call does not match)" );
     }
 
     void Driver::InstallParticleHook()

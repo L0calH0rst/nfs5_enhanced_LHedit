@@ -10,9 +10,10 @@
 #include <intrin.h>
 
 #include <cstdint>
-#include <cstdio>
 #include <string>
 #include <vector>
+
+#include "log_writer.h"
 
 namespace dx11z
 {
@@ -44,7 +45,9 @@ namespace dx11z
         std::uint32_t m_Pipelines = 0;  // calls of Driver::ApplyPipeline
         std::uint32_t m_Sets = 0;       // state calls of the driver (state_cache.h)
         std::uint32_t m_SetsSame = 0;   // of these the ones that set what was set already: StateCache 1 leaves them out
-        std::uint64_t m_Time[3] = {};   // time stamp counter, by FrameTimer
+        std::uint32_t m_Uploads = 0;    // textures the game handed over (Driver::TextureUpdate)
+        std::uint32_t m_LogLines = 0;   // lines for dx11z.log
+        std::uint64_t m_Time[5] = {};   // time stamp counter, by FrameTimer
     };
 
     enum FrameTimer : int
@@ -52,6 +55,8 @@ namespace dx11z
         kTimerFlush,    // Driver::Flush as a whole, with the reflection work inside
         kTimerPipeline, // Driver::ApplyPipeline, inside Flush
         kTimerBind,     // the block of state calls at the end of ApplyPipeline
+        kTimerUpload,   // Driver::TextureUpdate
+        kTimerLog,      // Driver::Log, handing the line over
         kTimerCount
     };
 
@@ -179,7 +184,10 @@ namespace dx11z
         bool m_Recording = false;
         ID3D11Device * m_Device = nullptr;
         ID3D11DeviceContext * m_Context = nullptr;
-        FILE * m_File = nullptr;
+        void Add( const char * format, ... ); // to m_Row
+        LogWriter m_File; // a write of 64 KB now and then made frames of 10 ms and more
+        bool m_FileOpen = false;
+        std::string m_Row;
         std::string m_Path;
 
         Slot m_Slot[kSlots];

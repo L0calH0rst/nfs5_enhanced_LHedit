@@ -28,6 +28,8 @@ add_library( dx11z SHARED
     src/driver_window.cpp
     src/formats.cpp
     src/frame_log.cpp
+    src/log_writer.cpp
+    src/texture_cache.cpp
     src/paint_mask.cpp
     src/state_cache_check.cpp
     src/thrash_exports.cpp

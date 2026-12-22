@@ -768,6 +768,10 @@ namespace dx11z
 
         const ModeRecord & record = m_Modes[static_cast<std::size_t>( mode )];
         Log( "setvideomode %d: %dx%d depth %d", mode, record.m_Width, record.m_Height, depth );
+        // Time of the parts, for the hang after Alt-Tab (doc/re/KEGEL-ALTTAB.md C.4).
+        LARGE_INTEGER t0 = {}, t1 = {}, t2 = {}, t3 = {}, t4 = {}, frequency = {};
+        ::QueryPerformanceFrequency( &frequency );
+        ::QueryPerformanceCounter( &t0 );
 
         Flush();
 
@@ -794,12 +798,15 @@ namespace dx11z
             return 0;
         }
 
+        ::QueryPerformanceCounter( &t1 );
         EnterFullscreen();
+        ::QueryPerformanceCounter( &t2 );
 
         if (!CreateFrame( record.m_Width, record.m_Height ))
         {
             return 0;
         }
+        ::QueryPerformanceCounter( &t3 );
 
         // Defaults as dx7z applies them in 6000A630.
         m_D3D.Reset();
@@ -864,6 +871,13 @@ namespace dx11z
         StoreState( 0x1D, static_cast<std::uint32_t>(reinterpret_cast<std::uintptr_t>(&m_FrameInfo)) );
 
         TextureReset();
+        ::QueryPerformanceCounter( &t4 );
+        const auto ms = [&frequency] ( const LARGE_INTEGER & a, const LARGE_INTEGER & b )
+        {
+            return frequency.QuadPart > 0 ? 1000.0 * static_cast<double>(b.QuadPart - a.QuadPart) / static_cast<double>(frequency.QuadPart) : 0.0;
+        };
+        Log( "setvideomode took %.1f ms: swap chain %.1f, full screen %.1f, frame targets %.1f, states and back buffer read %.1f", ms( t0, t4 ),
+            ms( t0, t1 ), ms( t1, t2 ), ms( t2, t3 ), ms( t3, t4 ) );
         return 1;
     }
 
@@ -877,7 +891,7 @@ namespace dx11z
             UnlockWindow( nullptr );
         }
 
-        TextureReset();
+        TextureReset( false );
 
         // The game unloads the driver next, everything is released here and not at unload.
         ReleaseAll();

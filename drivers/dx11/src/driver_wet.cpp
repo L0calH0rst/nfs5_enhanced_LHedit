@@ -73,8 +73,8 @@ namespace dx11z
         if (now >= m_WetReflectNextReport)
         {
             m_WetReflectNextReport = now + 10000;
-            Log( "Wet road reflection (16.2b/c): gloss %.2f, reflectivity %.2f, ssr %d with %d steps, road draws %llu, near %.3f, drawn %llu times, now %s",
-                m_WetGloss, m_ConfigWetReflectivity, m_ConfigWetSsr ? 1 : 0, m_ConfigWetSsrSteps, static_cast<unsigned long long>(marked),
+            Log( "Wet road reflection (16.2b/c/d): gloss %.2f, reflectivity %.2f, ssr %d with %d steps, puddle cover %.2f, road draws %llu, near %.3f, drawn %llu times, now %s",
+                m_WetGloss, m_ConfigWetReflectivity, m_ConfigWetSsr ? 1 : 0, m_ConfigWetSsrSteps, m_ConfigWetPuddles * m_WetGloss * m_WetGloss, static_cast<unsigned long long>(marked),
                 m_ReflNear, static_cast<unsigned long long>(m_WetReflectRuns), missing != nullptr ? missing : "on" );
         }
         if (missing != nullptr)
@@ -85,7 +85,7 @@ namespace dx11z
         if (!m_WetConstants)
         {
             D3D11_BUFFER_DESC desc = {};
-            desc.ByteWidth = sizeof( float ) * 52;
+            desc.ByteWidth = sizeof( float ) * 68;
             desc.Usage = D3D11_USAGE_DYNAMIC;
             desc.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
             desc.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
@@ -141,7 +141,7 @@ namespace dx11z
             return;
         }
         {
-            float c[52] = {};
+            float c[68] = {};
             std::memcpy( c, m_ReflViewport.data(), sizeof( float ) * 4 );
             std::memcpy( c + 4, m_ReflViewOfClip.data(), sizeof( float ) * 16 );
             std::memcpy( c + 20, m_ReflClipOfView.data(), sizeof( float ) * 16 );
@@ -160,6 +160,17 @@ namespace dx11z
             c[47] = m_ConfigWetReflectBlur;
             c[48] = static_cast<float>(m_ConfigWetDebug);
             c[49] = m_ConfigWetReflectSmooth;
+            // 16.2d: the camera in the world for the puddles, which stay in place; they grow with the gloss.
+            for (int i = 0; i < 3; ++i)
+            {
+                c[52 + i] = m_ReflWorldRows[i];
+                c[56 + i] = m_ReflWorldRows[3 + i];
+                c[60 + i] = m_ReflWorldRows[6 + i];
+                c[64 + i] = m_ReflWorldPosition[i];
+            }
+            c[55] = m_ConfigWetPuddles * m_WetGloss * m_WetGloss;
+            c[59] = m_ConfigWetPuddleSize;
+            c[63] = m_ConfigWetLightStreak;
             std::memcpy( mapped.pData, c, sizeof( c ) );
         }
         m_Context->Unmap( m_WetConstants.Get(), 0 );
@@ -170,7 +181,7 @@ namespace dx11z
         m_Context->PSSetConstantBuffers( 0, 1, &constant_buffer );
         ID3D11SamplerState * sampler = m_PresentSampler.Get();
         m_Context->PSSetSamplers( 0, 1, &sampler );
-        ID3D11ShaderResourceView * none[8] = {};
+        ID3D11ShaderResourceView * none[9] = {};
         const float factor[4] = {};
 
         // 1: the frame, its far part and the normals at half size, then their levels. 2: the reflection, also at half size.
@@ -181,15 +192,16 @@ namespace dx11z
             m_Context->RSSetState( m_WetRaster[0].Get() );
             m_Context->OMSetBlendState( nullptr, factor, 0xFFFFFFFF );
             m_Context->OMSetDepthStencilState( nullptr, 0 );
-            ID3D11RenderTargetView * targets[3] = { m_WetSourceRtv[0].Get(), m_WetSourceRtv[1].Get(), m_WetSourceRtv[2].Get() };
-            m_Context->OMSetRenderTargets( 3, targets, nullptr );
-            ID3D11ShaderResourceView * views[2] = { m_ReflFrameCopyView.Get(), m_ReflMaskDepthSrv.Get() };
-            m_Context->PSSetShaderResources( 0, 2, views );
+            ID3D11RenderTargetView * targets[4] = { m_WetSourceRtv[0].Get(), m_WetSourceRtv[1].Get(), m_WetSourceRtv[2].Get(),
+                m_WetSourceRtv[5].Get() };
+            m_Context->OMSetRenderTargets( 4, targets, nullptr );
+            ID3D11ShaderResourceView * views[4] = { m_ReflFrameCopyView.Get(), m_ReflMaskDepthSrv.Get(), nullptr, m_ReflMaskSrv.Get() };
+            m_Context->PSSetShaderResources( 0, 4, views );
             m_Context->PSSetShader( m_WetSourcePs.Get(), nullptr, 0 );
             GpuContext()->Draw( 3, 0 );
             m_Context->OMSetRenderTargets( 0, nullptr, nullptr );
-            m_Context->PSSetShaderResources( 0, 8, none );
-            for (int i = 0; i < 3; ++i)
+            m_Context->PSSetShaderResources( 0, 9, none );
+            for (int i : { 0, 1, 2, 5 })
                 GpuContext()->GenerateMips( m_WetSourceSrv[i].Get() );
 
             const float empty[4] = {};
@@ -197,13 +209,13 @@ namespace dx11z
             GpuContext()->ClearRenderTargetView( trace[0], empty );
             GpuContext()->ClearRenderTargetView( trace[1], empty );
             m_Context->OMSetRenderTargets( 2, trace, nullptr );
-            ID3D11ShaderResourceView * inputs[5] = { m_WetSourceSrv[0].Get(), m_ReflMaskDepthSrv.Get(), m_WetSourceSrv[1].Get(), m_ReflMaskSrv.Get(),
-                m_WetSourceSrv[2].Get() };
-            m_Context->PSSetShaderResources( 0, 5, inputs );
+            ID3D11ShaderResourceView * inputs[9] = { m_WetSourceSrv[0].Get(), m_ReflMaskDepthSrv.Get(), m_WetSourceSrv[1].Get(), m_ReflMaskSrv.Get(),
+                m_WetSourceSrv[2].Get(), nullptr, nullptr, nullptr, m_WetSourceSrv[5].Get() };
+            m_Context->PSSetShaderResources( 0, 9, inputs );
             m_Context->PSSetShader( m_WetTracePs.Get(), nullptr, 0 );
             GpuContext()->Draw( 3, 0 );
             m_Context->OMSetRenderTargets( 0, nullptr, nullptr );
-            m_Context->PSSetShaderResources( 0, 8, none );
+            m_Context->PSSetShaderResources( 0, 9, none );
             GpuContext()->GenerateMips( m_WetSourceSrv[3].Get() );
             GpuContext()->GenerateMips( m_WetSourceSrv[4].Get() );
         }
@@ -218,12 +230,12 @@ namespace dx11z
         m_Context->OMSetDepthStencilState( m_WetStencil.Get(), 8 );
         ID3D11RenderTargetView * target = m_FrameView.Get();
         m_Context->OMSetRenderTargets( 1, &target, m_DepthView.Get() );
-        ID3D11ShaderResourceView * views[8] = { m_WetSourceSrv[0].Get(), m_ReflMaskDepthSrv.Get(), nullptr, nullptr, m_WetSourceSrv[2].Get(),
-            m_WetSourceSrv[3].Get(), m_WetSourceSrv[4].Get(), m_ReflFrameCopyView.Get() };
-        m_Context->PSSetShaderResources( 0, 8, views );
+        ID3D11ShaderResourceView * views[9] = { m_WetSourceSrv[0].Get(), m_ReflMaskDepthSrv.Get(), nullptr, nullptr, m_WetSourceSrv[2].Get(),
+            m_WetSourceSrv[3].Get(), m_WetSourceSrv[4].Get(), m_ReflFrameCopyView.Get(), m_WetSourceSrv[5].Get() };
+        m_Context->PSSetShaderResources( 0, 9, views );
         m_Context->PSSetShader( m_WetRoadPs.Get(), nullptr, 0 );
         GpuContext()->Draw( 3, 0 );
-        m_Context->PSSetShaderResources( 0, 8, none );
+        m_Context->PSSetShaderResources( 0, 9, none );
         ++m_WetReflectRuns;
         InvalidatePipeline();
     }

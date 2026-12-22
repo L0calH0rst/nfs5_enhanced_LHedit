@@ -42,6 +42,27 @@ namespace dx11z::formats
 
     // Converts one level to the upload layout, B8G8R8A8 or the block data as is.
     // The palette holds 256 A8R8G8B8 entries, alpha is ignored as in dx7z.
+    // Alpha of the texels of a converted level, in one pass.
+    struct AlphaStats
+    {
+        std::uint32_t m_Lowest = 255;
+        std::size_t m_Mid = 0;   // 32 to 224
+        std::size_t m_Half = 0;  // 96 to 176
+        std::size_t m_Clear = 0; // 0
+    };
+
+    [[nodiscard]] AlphaStats MeasureAlpha(
+        const std::uint32_t * texels,
+        std::size_t count
+    );
+
+    // 64 bit key of some memory, only to know the same content again (about 10 bytes per ns).
+    [[nodiscard]] std::uint64_t ContentKey(
+        const void * data,
+        std::size_t size,
+        std::uint64_t seed
+    );
+
     void ConvertLevel(
         int format,
         int width,

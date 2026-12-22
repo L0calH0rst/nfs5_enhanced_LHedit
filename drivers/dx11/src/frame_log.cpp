@@ -1,6 +1,8 @@
 #include "frame_log.h"
 
 #include <algorithm>
+#include <cstdarg>
+#include <cstdio>
 #include <cmath>
 
 namespace dx11z
@@ -27,8 +29,7 @@ namespace dx11z
 
     FrameLog::~FrameLog()
     {
-        if (m_File)
-            std::fclose( m_File );
+        m_File.Close();
         ReleaseQueries();
     }
 
@@ -163,18 +164,20 @@ namespace dx11z
         std::snprintf( name, sizeof( name ), "dx11z_frames_%04u%02u%02u_%02u%02u%02u.csv", time.wYear, time.wMonth, time.wDay,
             time.wHour, time.wMinute, time.wSecond );
         m_Path = folder + name;
-        m_File = std::fopen( m_Path.c_str(), "w" );
-        if (!m_File)
+        m_FileOpen = m_File.Open( m_Path );
+        if (!m_FileOpen)
             return false;
-        std::setvbuf( m_File, nullptr, _IOFBF, 1 << 16 );
+        m_File.Start();
+        m_Row.clear();
 
-        std::fprintf( m_File, "frame,time_s,race,frame_ms,present_ms" );
+        Add( "frame,time_s,race,frame_ms,present_ms" );
         for (int s = 0; s < kFrameSectionCount; ++s)
-            std::fprintf( m_File, ",cpu_%s", FrameSectionName( s ) );
-        std::fprintf( m_File, ",gpu_total" );
+            Add( ",cpu_%s", FrameSectionName( s ) );
+        Add( ",gpu_total" );
         for (int s = 0; s <= kFrameSectionCount; ++s)
-            std::fprintf( m_File, ",gpu_%s", FrameSectionName( s ) );
-        std::fprintf( m_File, ",marks,lost_marks,batches,vertices,scene_draws,gpu_commands,pipelines,state_sets,state_same,flush_ms,pipeline_ms,bind_ms\n" );
+            Add( ",gpu_%s", FrameSectionName( s ) );
+        Add( ",marks,lost_marks,batches,vertices,scene_draws,gpu_commands,pipelines,state_sets,state_same,flush_ms,pipeline_ms,bind_ms,uploads,upload_ms,log_lines,log_ms" );
+        m_File.Write( m_Row.c_str() );
 
         LARGE_INTEGER frequency = {};
         ::QueryPerformanceFrequency( &frequency );
@@ -345,27 +348,43 @@ namespace dx11z
 
     void FrameLog::WriteRow( const Slot & slot, bool gpu, const double * gpu_ms, double gpu_total )
     {
-        if (!m_File)
+        if (!m_FileOpen)
             return;
-        std::fprintf( m_File, "%llu,%.4f,%d,%.3f,%.3f", static_cast<unsigned long long>(slot.m_Frame), slot.m_Time,
+        m_Row.clear();
+        Add( "%llu,%.4f,%d,%.3f,%.3f", static_cast<unsigned long long>(slot.m_Frame), slot.m_Time,
             slot.m_Race ? 1 : 0, slot.m_FrameMs, slot.m_PresentMs );
         for (int s = 0; s < kFrameSectionCount; ++s)
-            std::fprintf( m_File, ",%.3f", slot.m_Cpu[s] );
+            Add( ",%.3f", slot.m_Cpu[s] );
         if (gpu)
         {
-            std::fprintf( m_File, ",%.3f", gpu_total );
+            Add( ",%.3f", gpu_total );
             for (int s = 0; s <= kFrameSectionCount; ++s)
-                std::fprintf( m_File, ",%.3f", gpu_ms[s] );
+                Add( ",%.3f", gpu_ms[s] );
         }
         else
         {
             for (int s = 0; s <= kFrameSectionCount + 1; ++s)
-                std::fprintf( m_File, "," );
+                Add( "," );
         }
         const FrameCounts & c = slot.m_Counts;
-        std::fprintf( m_File, ",%d,%d,%u,%u,%u,%u,%u,%u,%u,%.3f,%.3f,%.3f\n", slot.m_Marks, slot.m_Lost, c.m_Batches, c.m_Vertices,
+        Add( ",%d,%d,%u,%u,%u,%u,%u,%u,%u,%.3f,%.3f,%.3f,%u,%.3f,%u,%.3f", slot.m_Marks, slot.m_Lost, c.m_Batches, c.m_Vertices,
             c.m_SceneDraws, c.m_GpuCommands, c.m_Pipelines, c.m_Sets, c.m_SetsSame, static_cast<double>(c.m_Time[kTimerFlush]) * m_TscMs,
-            static_cast<double>(c.m_Time[kTimerPipeline]) * m_TscMs, static_cast<double>(c.m_Time[kTimerBind]) * m_TscMs );
+            static_cast<double>(c.m_Time[kTimerPipeline]) * m_TscMs, static_cast<double>(c.m_Time[kTimerBind]) * m_TscMs,
+            c.m_Uploads, static_cast<double>(c.m_Time[kTimerUpload]) * m_TscMs, c.m_LogLines, static_cast<double>(c.m_Time[kTimerLog]) * m_TscMs );
+        m_File.Write( m_Row.c_str() );
+    }
+
+    void FrameLog::Add(
+        const char * format,
+        ...
+    )
+    {
+        char text[512];
+        va_list args;
+        va_start( args, format );
+        std::vsnprintf( text, sizeof( text ), format, args );
+        va_end( args );
+        m_Row += text;
     }
 
     std::string FrameLog::Stop()
@@ -392,11 +411,8 @@ namespace dx11z
         m_Section = kFrameWorld;
         m_GpuSection = kFrameWorld;
         m_Stamped = kFrameWorld;
-        if (m_File)
-        {
-            std::fclose( m_File );
-            m_File = nullptr;
-        }
+        m_File.Close();
+        m_FileOpen = false;
 
         const std::size_t n = m_FrameTimes.size();
         char line[1024] = {};
