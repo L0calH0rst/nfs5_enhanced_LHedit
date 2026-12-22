@@ -244,7 +244,7 @@ Sources:
 - coastal: original `coastal-orig.crp` (2000) and `coastal.crp.orig`, `.bak_redsmoke` and the installed `coastal.crp`. All four have the same emitter values. But in the installed build the tanker is moved (§2.2.1).
 - `Render/particle.dat(.orig)` and `carpart.dat`, plus the emitters of all 17 `.crp`.
 - mod code `src/subsystems/detail/detail.cpp`.
-- scripts (temporary): `C:\Users\xkr\AppData\Local\Temp\claude\s\071199993518\scratchpad\b13\` (`eflist.py`, `verts.py`, `road.py`, `band.py`).
+- scripts (temporary, not kept): `eflist.py`, `verts.py`, `road.py`, `band.py`.
 
 **Short:** B1 is two separate bugs.
 
