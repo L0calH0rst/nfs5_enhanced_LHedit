@@ -7,6 +7,7 @@
 #include "../../core/log.h"
 #include "../../game/addresses.h"
 #include "../../core/win_handle.h"
+#include "track_sight.h"
 
 namespace nfs5
 {
@@ -116,10 +117,24 @@ namespace nfs5
             return;
         }
 
+        // The walls have no height, so they also drop what stands in plain sight behind them [a tunnel across a bay].
+        // 'EBP' is the entry of the culling grid the game is testing.
+        const auto keep = [&]()
+        {
+            return settings.m_KeepVisibleObjects && TrackSight::GetInstance().IsVisible( reinterpret_cast<const void *>(context.ebp), camera );
+        };
+
+        if (occluded)
+        {
+            if (keep())
+                context.eax &= ~0xFFu;
+            return;
+        }
+
         // The game only tests the line to the centre. Far away a single track piece slips through a gap
         // between two walls and floats without its surroundings, the lines to both sides of its sphere
         // [across the view, radius times 'OcclusionEdge'] close that gap.
-        if (occluded || settings.m_OcclusionEdge <= 0.0f || gap < settings.m_OcclusionEdgeRange)
+        if (settings.m_OcclusionEdge <= 0.0f || gap < settings.m_OcclusionEdgeRange)
             return;
 
         const float flat = std::sqrt( dx * dx + dz * dz );
@@ -137,7 +152,7 @@ namespace nfs5
         void * map = *reinterpret_cast<void * const *>(game::detail::OCCLUSION_TRACK_MAP.Get());
         const int flag = *reinterpret_cast<const std::uint8_t *>(context.esp + game::detail::OCCLUSION_FLAG);
 
-        if ((wall_test( map, nullptr, left, camera, flag ) & 0xFF) != 0 || (wall_test( map, nullptr, right, camera, flag ) & 0xFF) != 0)
+        if (((wall_test( map, nullptr, left, camera, flag ) & 0xFF) != 0 || (wall_test( map, nullptr, right, camera, flag ) & 0xFF) != 0) && !keep())
         {
             context.eax = (context.eax & ~0xFFu) | 1u;
         }
@@ -268,7 +283,7 @@ namespace nfs5
             ok &= m_TextureDetailHook != nullptr;
         }
 
-        if (settings.m_OcclusionRange > 0.0f || settings.m_OcclusionEdge > 0.0f)
+        if (settings.m_OcclusionRange > 0.0f || settings.m_OcclusionEdge > 0.0f || settings.m_KeepVisibleObjects)
         {
             m_OcclusionHook = hook::CreateMid( "Occlusion", site::OCCLUSION_RESULT.m_Address, site::OCCLUSION_RESULT.m_Signature,
                 &OcclusionHook );
@@ -305,6 +320,7 @@ namespace nfs5
 
         m_LampGlowDepthHook.reset();
         m_OcclusionHook.reset();
+        TrackSight::GetInstance().Stop();
         m_WheelSuspensionPatch.Restore();
         m_CarLodOffsetHook.reset();
         m_TextureDetailHook.reset();

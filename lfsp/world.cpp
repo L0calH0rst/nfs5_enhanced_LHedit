@@ -199,13 +199,18 @@ namespace lfsp
     // R_DrawMainView sets +0x124 = [0x6197CC] there, R_DrawMirrorView +0x124 = max([0x6197CC] / 3, 50).
     // [0x6197CC] itself stays the same in the mirror, so the value of the view counts. ctx = [0x628130] (QueueChunk [EBP-4]).
     constexpr float kStockViewMax = 600.0f; // highest view distance in the original (.key values 149..600 m, without a file 600)
+    // Road and ground of farmland, foothills (500 m) and industrial (400 m) end before 600 m: with D / 600 alone a third to a
+    // sixth of the view distance had no road or ground. Pieces whose last level reaches this far are drawn up to D; shorter
+    // ones (120..150 m) are small things that may disappear.
+    constexpr unsigned kGroundRange = 400;
     float g_trackScaleD = -1.0f;            // D of the last calculation (cache)
     float g_trackScaleOut = 1.0f;           // 1/f² for it
     DWORD g_trackScaleLogTick = 0;
     float g_trackLogD[2] = {};              // per view (0 main, 1 mirror, context +0x64): last D and f for the log
     float g_trackLogF[2] = {};
 
-    float __cdecl TrackDistScaleNow(const std::uint8_t * ctx)
+    // header: head of the object, level count +0xC, range of level i u16 at +0x6E + 12 i.
+    float __cdecl TrackDistScaleNow(const std::uint8_t * ctx, const std::uint8_t * header)
     {
         const float base = g_trackDetail == 1 ? g_trackRange : 1.0f;
         if (!g_trackFollowView || ctx == nullptr)
@@ -241,6 +246,13 @@ namespace lfsp
                     g_trackRange, g_trackLogD[0], g_trackLogF[0], g_trackLogD[1], g_trackLogF[1]);
             }
         }
+        const unsigned count = *reinterpret_cast<const std::uint32_t *>(header + 0x0C);
+        const unsigned last = count > 0 ? *reinterpret_cast<const std::uint16_t *>(header + 0x6E + (count - 1) * 12) : 0;
+        if (last >= kGroundRange && static_cast<float>(last) < d)
+        {
+            const float f = d * 1.01f / static_cast<float>(last); // a little more: the game rounds the distance
+            return std::min(g_trackScaleOut, 1.0f / (f * f));
+        }
         return g_trackScaleOut;
     }
 
@@ -252,9 +264,10 @@ namespace lfsp
     {
         __asm
         {
+            push edi
             push dword ptr [ebp - 4]
             call TrackDistScaleNow
-            add esp, 4
+            add esp, 8
             fild qword ptr [ebp - 0x10]
             fmulp st(1), st
             lea eax, [esi + esi * 2]
@@ -276,7 +289,7 @@ namespace lfsp
             return 0;
         }
         const float range = *reinterpret_cast<const std::uint16_t *>(header + 0x6E + (count - 1) * 12);
-        return dist2 * TrackDistScaleNow(ctx) < range * range ? 1 : 0;
+        return dist2 * TrackDistScaleNow(ctx, header) < range * range ? 1 : 0;
     }
 
     __declspec(naked) void TrackCutoffDetour()

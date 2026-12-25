@@ -160,6 +160,7 @@ namespace dx11z
             c[47] = m_ConfigWetReflectBlur;
             c[48] = static_cast<float>(m_ConfigWetDebug);
             c[49] = m_ConfigWetReflectSmooth;
+            c[50] = m_WetDark;
             // 16.2d: the camera in the world for the puddles, which stay in place; they grow with the gloss.
             for (int i = 0; i < 3; ++i)
             {

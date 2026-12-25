@@ -7,9 +7,12 @@ endif()
 
 add_library( dx11z SHARED
     src/batch_bounds.cpp
+    src/baked_light.cpp
+    src/car_refl_vertices.cpp
     src/cpu_profile.cpp
     src/driver.cpp
     src/driver_ao.cpp
+    src/driver_bake.cpp
     src/driver_car.cpp
     src/driver_carrefl.cpp
     src/driver_config.cpp
@@ -18,20 +21,47 @@ add_library( dx11z SHARED
     src/driver_frame.cpp
     src/driver_hooks.cpp
     src/driver_lamps.cpp
+    src/driver_leaves.cpp
     src/driver_lights.cpp
     src/driver_pipeline.cpp
     src/driver_reflect.cpp
+    src/driver_spritelight.cpp
+    src/driver_particlelayer.cpp
+    src/particle_layer.cpp
     src/driver_state.cpp
+    src/driver_sundisc.cpp
+    src/driver_sunshadow.cpp
     src/driver_texture.cpp
+    src/driver_seawaves.cpp
+    src/driver_watertrack.cpp
     src/driver_weather.cpp
+    src/driver_hdr.cpp
     src/driver_wet.cpp
     src/driver_window.cpp
     src/formats.cpp
     src/frame_log.cpp
+    src/crash_parts.cpp
+    src/grass_draw.cpp
+    src/grass_throw.cpp
+    src/leaf_draw.cpp
+    src/leaf_litter.cpp
     src/log_writer.cpp
     src/texture_cache.cpp
     src/paint_mask.cpp
     src/state_cache_check.cpp
+    src/sun_shadow.cpp
+    src/loose_light.cpp
+    src/menu_baker.cpp
+    src/track_prep.cpp
+    src/track_bake.cpp
+    src/track_bake_file.cpp
+    src/track_baker.cpp
+    src/track_geometry.cpp
+    src/track_ground.cpp
+    src/track_images.cpp
+    src/track_light.cpp
+    src/track_rays.cpp
+    src/track_crowns.cpp
     src/thrash_exports.cpp
     ${DX11Z_EXPORTS}
 )

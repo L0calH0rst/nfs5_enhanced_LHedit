@@ -31,7 +31,7 @@ using LfspWeatherFxFn = int(__cdecl *)(float * out);
 using LfspWeatherCarFn = int(__cdecl *)(float * out);
 using LfspWeatherStateFn = int(__cdecl *)(float * out);
 
-// LfspSmokeInfo: tyre smoke values of the player's car for the dx11z info panel ([Debug] SmokeInfoKey).
+// LfspSmokeInfo: tire smoke values of the player's car for the dx11z info panel ([Debug] SmokeInfoKey).
 struct LfspSmokeWheel
 {
     float heat;       // surface temperature, C
@@ -73,7 +73,7 @@ struct LfspCabinData
     int version;      // 1
     int cameraType;   // CAMERA_BLOCKS[0] + 0xBC: 0 BumperCam, 1 BumperCam2 (both at drivercampos, KAMERA.md)
     int cockpit;      // 1 = this draw is the driver's view (type 0/1, not the mirror, Freecam or Cinematic)
-    int roofSource;   // where roof comes from: 0 nothing known (closed), 1 roof animation, 2 noroof, 3 race part 41
+    int roofSource;   // where roof comes from: 0 nothing known (closed), 1 roof animation, 2 noroof, 3 race part 41, 4 Targa panel
     float roof;       // 0 closed ... 1 open
     float right[3];   // axes of the car in the world
     float up[3];
@@ -89,3 +89,16 @@ static_assert(sizeof(LfspCabinData) == 88 && offsetof(LfspCabinData, right) == 2
 
 // Fills out (always, version 1) and returns out->cockpit.
 using LfspCabinFn = int(__cdecl *)(LfspCabinData * out);
+
+// LfspPartShares: parts of a car that LFSP fades out (the roof panel of a Targa, [General] RoofPanelTime). 'layer' is the
+// R3DCarLOD that is drawn. Fills at most 'max' entries and returns their number; a part that is not named is drawn as always.
+// Asking also tells LFSP that the driver can leave out parts; without that LFSP builds the car again without them.
+struct LfspPartShare
+{
+    int part;    // number of the part (.crp 'Base' + 0x44)
+    float share; // 0 gone ... 1 fully there
+};
+
+static_assert(sizeof(LfspPartShare) == 8, "LfspPartShare is shared between lfsp.asi and dx11z, its layout must not change");
+
+using LfspPartSharesFn = int(__cdecl *)(const void * layer, LfspPartShare * out, int max);

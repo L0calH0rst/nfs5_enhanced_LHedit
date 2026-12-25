@@ -13,6 +13,7 @@ namespace dx11z
     {
         // Own batches inside the mark: what is pending belongs to the draws before it.
         Flush();
+        EndParticleLayer(); // rain and snow come over the smoke, and drops show what is behind them
         if (!begin)
         {
             m_PrecipMark = 0;
@@ -308,7 +309,7 @@ namespace dx11z
             D3D11_DEPTH_STENCIL_DESC desc = {};
             desc.DepthEnable = TRUE;
             desc.DepthWriteMask = D3D11_DEPTH_WRITE_MASK_ZERO;
-            desc.DepthFunc = D3D11_COMPARISON_LESS_EQUAL;
+            desc.DepthFunc = BufferCompare( D3D11_COMPARISON_LESS_EQUAL );
             m_Device->CreateDepthStencilState( &desc, m_PrecipDepth.Put() );
         }
         if (!m_PrecipRaster)
@@ -421,7 +422,7 @@ namespace dx11z
                 int left_out = 0, near_count = 0, near_left_out = 0;
                 if (cabin_on)
                     PrecipCabinCount( c, instances, left_out, near_count, near_left_out );
-                static const char * const roof_from[] = { "nothing known, closed", "roof animation", "noroof", "race part 41" };
+                static const char * const roof_from[] = { "nothing known, closed", "roof animation", "noroof", "race part 41", "Targa panel" };
                 char why[96] = {};
                 if (cabin_eye_outside)
                     std::snprintf( why, sizeof( why ), "eye outside the car" );
@@ -433,7 +434,7 @@ namespace dx11z
                 Log( "Precipitation cabin (B49): %s %s, camera type %d, roof %.2f (%s), %.0f km/h, eye %.2f %.2f %.2f, half %.2f %.2f %.2f; "
                     "left out %d of %d particles (%.2f %%), within 3 m %d of %d; draws driver's view %llu, mirror %llu, other %llu",
                     rain ? "rain" : "snow", cabin_on ? "driver's view" : why, cabin.cameraType, cabin.roof,
-                    roof_from[std::clamp( cabin.roofSource, 0, 3 )], cabin.speed * 3.6f, cabin.eye[0], cabin.eye[1], cabin.eye[2],
+                    roof_from[std::clamp( cabin.roofSource, 0, 4 )], cabin.speed * 3.6f, cabin.eye[0], cabin.eye[1], cabin.eye[2],
                     cabin.half[0], cabin.half[1], cabin.half[2], left_out, static_cast<int>(instances),
                     instances ? 100.0 * left_out / instances : 0.0, near_left_out, near_count,
                     static_cast<unsigned long long>(m_PrecipCabinPasses[0]), static_cast<unsigned long long>(m_PrecipCabinPasses[1]),
@@ -453,6 +454,12 @@ namespace dx11z
         m_Context->OMSetBlendState( m_PrecipBlend.Get(), factor, 0xFFFFFFFF );
         m_Context->OMSetDepthStencilState( m_PrecipDepth.Get(), 0 );
         m_Context->RSSetState( m_PrecipRaster.Get() );
+        // Own viewport and clip: the particle layer that ends just before leaves the rectangle around the smoke as the clip,
+        // the rain was then only seen inside it (B54, BUGS.md section 46).
+        const D3D11_VIEWPORT target_viewport = { 0, 0, static_cast<float>(m_RenderWidth), static_cast<float>(m_RenderHeight), 0, 1 };
+        m_Context->RSSetViewports( 1, &target_viewport );
+        const D3D11_RECT scissor = ScaledClip();
+        m_Context->RSSetScissorRects( 1, &scissor );
         if (refract)
         {
             ID3D11ShaderResourceView * back = m_PrecipBackView.Get();
@@ -743,6 +750,23 @@ namespace dx11z
             return per_height[layer] * std::max( static_cast<double>(CloudLayerHeight( heights, layer )), 100.0 );
         }
 
+        // Tile of the large pattern of a layer, in tiles of the layer itself (no whole numbers, so both do not repeat together).
+        constexpr double CLOUD_LARGE[4] = { 2.3, 2.7, 3.3, 3.7 };
+
+        // Turn and stretch of the pattern of a layer on world x and z ('[Weather] CloudVariety', 0 = none, as before). The higher
+        // the layer, the more it is drawn out along the wind, as high thin clouds are.
+        void CloudAxis( int layer, float variety, float * axis )
+        {
+            static const float turn[4] = { 0.61f, -0.35f, 0.95f, 0.45f };
+            static const float stretch[4] = { 1.2f, 1.15f, 1.4f, 2.0f };
+            const float angle = variety > 0.0f ? turn[layer] : 0.0f;
+            const float longer = std::sqrt( 1.0f + (stretch[layer] - 1.0f) * std::min( variety, 1.0f ) );
+            axis[0] = std::cos( angle ) / longer;
+            axis[1] = std::sin( angle ) / longer;
+            axis[2] = -std::sin( angle ) * longer;
+            axis[3] = std::cos( angle ) * longer;
+        }
+
         // Octaves of the noise over one tile (x, y 0..1), the coarsest with 'cells' cells per tile.
         float CloudFbm( float x, float y, int cells, int octaves, std::uint32_t seed )
         {
@@ -981,10 +1005,10 @@ namespace dx11z
         const float layer_speed[4] = { 1.0f, 1.0f, 1.35f, 1.8f };
         for (int l = 0; l < 4; ++l)
         {
-            const double tile = CloudTile( m_ConfigCloudHeight, l );
+            // Not wrapped here: the turned pattern does not repeat along world x and z.
             const double move = static_cast<double>(speed * layer_speed[l]) * steps / 64.0;
-            m_CloudDrift[l][0] = std::fmod( m_CloudDrift[l][0] + 0.94 * move, tile );
-            m_CloudDrift[l][1] = std::fmod( m_CloudDrift[l][1] + 0.34 * move, tile );
+            m_CloudDrift[l][0] += 0.94 * move;
+            m_CloudDrift[l][1] += 0.34 * move;
         }
 
         if (now >= m_CloudNextReport)
@@ -1050,7 +1074,7 @@ namespace dx11z
         if (!m_CloudConstants)
         {
             D3D11_BUFFER_DESC desc = {};
-            desc.ByteWidth = 384;
+            desc.ByteWidth = 512;
             desc.Usage = D3D11_USAGE_DYNAMIC;
             desc.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
             desc.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
@@ -1108,7 +1132,7 @@ namespace dx11z
         D3D11_MAPPED_SUBRESOURCE mapped = {};
         if (FAILED( m_Context->Map( m_CloudConstants.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped ) ))
             return;
-        float c[96] = {};
+        float c[128] = {};
         std::memcpy( c, viewport, sizeof( viewport ) );
         std::memcpy( c + 4, view_of_clip, sizeof( view_of_clip ) );
         c[20] = 1.0f / std::max( m_ScaleX, 1e-3f );
@@ -1143,8 +1167,19 @@ namespace dx11z
             }
             c[38 + l * 4] = static_cast<float>(1.0 / tile);
             // Where the camera is on the tile, less the drift of the wind (the pattern moves with the wind).
-            const double u = (static_cast<double>(p[0]) - m_CloudDrift[l][0]) / tile;
-            const double w = (static_cast<double>(p[2]) - m_CloudDrift[l][1]) / tile;
+            float axis[4];
+            CloudAxis( l, m_ConfigCloudVariety, axis );
+            const double x = static_cast<double>(p[0]) - m_CloudDrift[l][0];
+            const double z = static_cast<double>(p[2]) - m_CloudDrift[l][1];
+            const double u = (axis[0] * x + axis[1] * z) / tile;
+            const double w = (axis[2] * x + axis[3] * z) / tile;
+            const double large = tile * CLOUD_LARGE[l];
+            const double large_u = u / CLOUD_LARGE[l], large_w = w / CLOUD_LARGE[l];
+            std::memcpy( c + 96 + l * 4, axis, sizeof( axis ) );
+            c[112 + l * 4] = static_cast<float>(large_u - std::floor( large_u ));
+            c[113 + l * 4] = static_cast<float>(large_w - std::floor( large_w ));
+            c[114 + l * 4] = static_cast<float>(1.0 / large);
+            c[115 + l * 4] = m_ConfigCloudVariety;
             c[52 + l * 4] = static_cast<float>(u - std::floor( u ));
             c[53 + l * 4] = static_cast<float>(w - std::floor( w ));
             c[54 + l * 4] = static_cast<float>(std::max( l - 1, 0 ));

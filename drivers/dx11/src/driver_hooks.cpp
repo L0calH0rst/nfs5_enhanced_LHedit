@@ -222,6 +222,31 @@ namespace dx11z
             return method != nullptr ? MethodSelfLit( method ) : 0;
         }
 
+        // Whether the material of the chunk is one of the painted shadows of the track ('S_Normal', 'S_UVAnimate' at mt+0x10).
+        bool ChunkPaintedShadow(
+            const void * self,
+            std::uint32_t b
+        )
+        {
+            __try
+            {
+                const auto * head = *reinterpret_cast<const std::uint8_t * const *>(static_cast<std::uintptr_t>(b));
+                std::uintptr_t chunk = *reinterpret_cast<const std::uint32_t *>(head + 0xC);
+                if ((head[4] & 2) != 0)
+                    chunk += reinterpret_cast<std::uintptr_t>(head);
+                const std::uint32_t index = reinterpret_cast<const std::uint32_t *>(chunk)[1] & 0xFFFFu;
+                const auto * set = *reinterpret_cast<const std::uint8_t * const *>(static_cast<const std::uint8_t *>(self) + 4);
+                const auto * table = **reinterpret_cast<const std::uint8_t * const * const * const *>(set + 0x2C);
+                const auto * method = reinterpret_cast<const std::uint8_t * const *>(table)[index];
+                const auto * mt = *reinterpret_cast<const std::uint8_t * const *>(method + 0x18);
+                return mt[0x10] == 'S' && mt[0x11] == '_';
+            }
+            __except (EXCEPTION_EXECUTE_HANDLER)
+            {
+                return false;
+            }
+        }
+
         // Animated track objects (the turning lighthouse beam) do not go through the track chunk draw but through 0x450380
         // (thiscall, six arguments, two calls). It links the streams of each of its meshes with 0x44A250 (thiscall, this = the
         // render method) right before that mesh is drawn: there the material is known.
@@ -261,6 +286,54 @@ namespace dx11z
             return reinterpret_cast<int( __thiscall * )(void *, std::uint32_t, std::uint32_t, std::uint32_t)>(MESH_LINK)(method, a, b, c);
         }
 
+        // Number of the material of the chunk, as in ChunkSurface. 0xFFFFFFFF when not readable.
+        std::uint32_t ChunkMaterial( std::uint32_t b )
+        {
+            __try
+            {
+                const auto * head = *reinterpret_cast<const std::uint8_t * const *>(static_cast<std::uintptr_t>(b));
+                std::uintptr_t chunk = *reinterpret_cast<const std::uint32_t *>(head + 0xC);
+                if ((head[4] & 2) != 0)
+                    chunk += reinterpret_cast<std::uintptr_t>(head);
+                return reinterpret_cast<const std::uint32_t *>(chunk)[1] & 0xFFFFu;
+            }
+            __except (EXCEPTION_EXECUTE_HANDLER)
+            {
+                return 0xFFFFFFFFu;
+            }
+        }
+
+        // Painted shadow under a car: R3DCar::DrawShadow, fastcall, called once in R3DCar::Render.
+        constexpr std::uintptr_t CAR_SHADOW_DRAW = 0x0043B820;
+
+        constexpr std::uintptr_t CAR_SHADOW_CALL = 0x00437AE2;
+
+        void __fastcall CarShadowHook( void * car )
+        {
+            Driver & driver = Driver::GetInstance();
+            driver.OnCarShadow( true );
+            reinterpret_cast<void( __fastcall * )(void *)>(CAR_SHADOW_DRAW)(car);
+            driver.OnCarShadow( false );
+        }
+
+        // Light of the road at a place: TrkPos::Copy( this, float out[4], const float place[3] ), thiscall, here called by
+        // R3DCar::SetupLighting for each car and frame.
+        constexpr std::uintptr_t ROAD_LIGHT = 0x004746A0;
+
+        constexpr std::uintptr_t CAR_LIGHT_CALL = 0x0043A8D2;
+
+        float * __fastcall CarLightHook(
+            void * position,
+            void *,
+            float * out,
+            const float * place
+        )
+        {
+            float * colour = reinterpret_cast<float * ( __thiscall * )(void *, float *, const float *)>(ROAD_LIGHT)(position, out, place);
+            Driver::GetInstance().OnCarLight( place, colour );
+            return colour;
+        }
+
         void __fastcall TrackDrawHook(
             void * self,
             void *,
@@ -269,8 +342,14 @@ namespace dx11z
         )
         {
             Driver & driver = Driver::GetInstance();
-            driver.OnTrackChunk( true, ChunkSurface( self, b ), driver.StormGlowOn() ? ChunkSelfLit( self, b ) : 0 );
+            const bool new_light = driver.NewTrackLightOn();
+            driver.OnTrackChunk( true, ChunkSurface( self, b ), driver.StormGlowOn() || new_light ? ChunkSelfLit( self, b ) : 0,
+                new_light && ChunkPaintedShadow( self, b ) );
             reinterpret_cast<TrackDrawFn>(TRACK_DRAW)(self, a, b);
+            if (driver.SunShadowsOn())
+                driver.NoteTrackMaterial( ChunkMaterial( b ) );
+            if (driver.WaterTrackOn())
+                driver.NoteWaterMaterial( ChunkMaterial( b ) );
             driver.OnTrackChunk( false );
         }
 
@@ -351,9 +430,13 @@ namespace dx11z
             Driver & driver = Driver::GetInstance();
             driver.FlushForFrameLog();
             FrameLog::Scope frame_section( driver.Frames(), kFrameCars );
-            const std::uint32_t previous = driver.BeginCarLodDraw( mask & 0xFF, IsMenuRoom( self ), self );
+            const bool room = IsMenuRoom( self );
+            // The parts inside: pass 10 of the view from the seat, pass 30 of the car seen from outside.
+            driver.SetCarLamps( room ? nullptr : self, (mask & 0xFF) == 0x30 || ((mask & 0xFF) == 0x10 && (inside & 0xFF) != 0) );
+            const std::uint32_t previous = driver.BeginCarLodDraw( mask & 0xFF, room, self );
             reinterpret_cast<void( __thiscall * )(void *, std::uint32_t, std::uint32_t, std::uint32_t)>(CAR_LOD_DRAW)(self, a, mask, inside);
             driver.EndCarLodDraw( previous );
+            driver.SetCarLamps( nullptr, false );
         }
 
         // Car_DrawLampGlow 0x43CDD0, cdecl (lamp, x, matrix, strength), called by R3DCarLOD::DrawLamps at 0x43DA77 and
@@ -514,11 +597,16 @@ namespace dx11z
         )
         {
             Driver & driver = Driver::GetInstance();
+            bool mark = true;
+            if (!driver.WantsParticles( system, mark ))
+                return 0;
+            if (!mark)
+                return reinterpret_cast<ParticleDrawFn>(PARTICLE_DRAW)(system);
             driver.FlushForFrameLog();
             FrameLog::Scope frame_section( driver.Frames(), kFrameParticles );
-            driver.OnParticleDraw( true );
+            driver.OnParticleDraw( true, system );
             const std::uint32_t result = reinterpret_cast<ParticleDrawFn>(PARTICLE_DRAW)(system);
-            driver.OnParticleDraw( false );
+            driver.OnParticleDraw( false, system );
             return result;
         }
     }
@@ -550,7 +638,8 @@ namespace dx11z
         Log( "Car reflections: part draw hooked at %08X", static_cast<unsigned>(CAR_LOD_DRAW_SLOT) );
 
         // Part numbers for 'MatteParts' / 'OnlyPart'; without it every part is reflected.
-        if (PatchCall( CAR_PART_ENTRY_CALL, CRP_GET_ENTRY, reinterpret_cast<const void *>(&CarPartEntryHook) ))
+        m_CarPartHooked = PatchCall( CAR_PART_ENTRY_CALL, CRP_GET_ENTRY, reinterpret_cast<const void *>(&CarPartEntryHook) );
+        if (m_CarPartHooked)
             Log( "Car reflections: part entry hooked at %08X", static_cast<unsigned>(CAR_PART_ENTRY_CALL) );
         else
             Log( "Car reflections: part entry not hooked, call at %08X does not match", static_cast<unsigned>(CAR_PART_ENTRY_CALL) );
@@ -580,6 +669,22 @@ namespace dx11z
         Log( "Lamp glow draws marked at %d of 2 calls (B39, left out of DepthBiasCap)", marked );
     }
 
+    void Driver::InstallCarShadowHook()
+    {
+        if (::GetModuleHandleA( nullptr ) != reinterpret_cast<HMODULE>(0x00400000) || m_ConfigSun == 0)
+            return;
+        const bool hooked = PatchCall( CAR_SHADOW_CALL, CAR_SHADOW_DRAW, reinterpret_cast<const void *>(&CarShadowHook) );
+        Log( "Sun shadows: painted car shadow %s", hooked ? "hooked" : "not hooked (call does not match)" );
+    }
+
+    void Driver::InstallCarLightHook()
+    {
+        if (::GetModuleHandleA( nullptr ) != reinterpret_cast<HMODULE>(0x00400000) || m_ConfigSun == 0 || m_ConfigBake == 0)
+            return;
+        const bool hooked = PatchCall( CAR_LIGHT_CALL, ROAD_LIGHT, reinterpret_cast<const void *>(&CarLightHook) );
+        Log( "Baked light: light on the cars %s", hooked ? "hooked" : "not hooked (call does not match)" );
+    }
+
     void Driver::InstallLampStreakHook()
     {
         if (::GetModuleHandleA( nullptr ) != reinterpret_cast<HMODULE>(0x00400000))
@@ -592,7 +697,7 @@ namespace dx11z
 
     void Driver::InstallParticleHook()
     {
-        if (::GetModuleHandleA( nullptr ) != reinterpret_cast<HMODULE>(0x00400000) || m_ConfigSoftDistance <= 0.0f)
+        if (::GetModuleHandleA( nullptr ) != reinterpret_cast<HMODULE>(0x00400000) || (m_ConfigSoftDistance <= 0.0f && m_ConfigGrass == 0))
             return;
         if (*reinterpret_cast<const std::uintptr_t *>(PARTICLE_DRAW_SLOT) != PARTICLE_DRAW)
         {
@@ -655,7 +760,8 @@ namespace dx11z
 
         // By day: the track chunk draw, '[Dx11] HeadlightsDay'; also for snow white (LFSP '[Weather] SnowWhite'), which needs to
         // know the track draws.
-        if (m_ConfigHeadlightsDay > 0 || m_ConfigSnowWhite || m_ConfigWetHook || StormGlowOn())
+        if (m_ConfigHeadlightsDay > 0 || m_ConfigSnowWhite || m_ConfigWetHook || StormGlowOn() || m_ConfigSun != 0 ||
+            (m_ConfigReflections != 0 && m_ConfigReflectionTrack != 0 && m_ConfigReflectionAnyAngle != 0))
         {
             if (*reinterpret_cast<const std::uintptr_t *>(TRACK_DRAW_SLOT) == TRACK_DRAW)
             {

@@ -1,6 +1,6 @@
 # BUGS.md – Graphics and game bug analysis, NFS5 (Porsche Unleashed)
 
-> Topic document: description, measurements and reasoning for the bugs B1–B50. **Status and tasks** are in `PLAN.md` (phase 3C, block 3T, local document).
+> Topic document: description, measurements and reasoning for the bugs B1–B55. **Status and tasks** are in `PLAN.md` (phase 3C, block 3T, local document).
 > Setup: mod `nfs5_enhanced` v1.1.0 (dx11z active), Windows 11, monitor 2560×1440, rendered at 3840×2160 (§7.3).
 > Signs: ✅ confirmed or fixed, ◐ partly known, ❌ ruled out, 👤 reported or tested by the user in the game.
 > Screenshots and logs named here stay local (`doc/screenshots/`, `work/logs/`) and are not in the repository.
@@ -32,7 +32,7 @@
 | **B19** | Small cracks in the map at middle distance (road side/grass strip), sky colour shows through; sometimes a whole triangle is missing. They go away when you come closer | no (also at DDS = 1, FarClip = 1) | §16 | `screenshots/b19/` |
 | **B20** | Alps track: a far away track section (road, hedge, ground) floats freely in front of the mountain panorama | no (also without the LFSP track patches and at DDS = 1), original ✅; much smaller with LFSP `[World] TrackOcclusionEdge` (👤 2026-10-18) | §17 | `screenshots/b20_*.webp` |
 | **B21** | Hole in the ground close in front of the car, in the middle of the picture (Alps track, meadow behind the fence) | no (also without the LFSP track patches and at DDS = 1), original ✅; fixed with LFSP `[World] TrackOcclusion = 0`, `TrackOcclusionRange = 220` (👤 2026-10-18) | §18 | `screenshots/b21_ground_hole_near.webp` |
-| **B22** | Tyre marks partly invisible: the mark stops at a jagged edge, as if it lay under the road | no; also on original tracks | §19 | screenshot 👤 2026-10-22 (chat) |
+| **B22** | Tire marks partly invisible: the mark stops at a jagged edge, as if it lay under the road | no; also on original tracks | §19 | screenshot 👤 2026-10-22 (chat) |
 | **B23** | Headlight glow partly black from ~92 m to the camera | no, also in the original ✅ (the depth offset of the glow rounds to 0 far away); fix nfs5_enhanced `[Detail]` hook `LampGlowDepth` (merged upstream) | `LICHT.md` §9.7 | screenshot 👤 |
 | **B24** | Replay: rear view mirror light blue, minimap missing, ESC menu blue | no; cause LFSP `[World] GuardBand = 1` ✅, fixed with `GuardBand` 0 by default (👤 test ✅) | §20 | 👤 2026-10-24 |
 | **B25** | Light strips of the garage in the main menu flicker when the camera moves | yes (dx11z), ✅ fixed | §21 | video 👤 2026-11-01 |
@@ -60,6 +60,11 @@
 | **B48** | Grey-white spots on the rear lid and rear wing of a 356 (opponent, rain, dusk) | open: candidate dx11z drops on cars 15.3o (roughening/sparkle), not proven; roughening replaced with 15.3q, untested | §40 | screenshot 👤 2026-12-15 (`screenshots/b48/b48_356_heck_flecken_regen.png`) |
 | **B49** | Snowflakes fly through the cabin in the cockpit view (above the dashboard, in front of the footwell) | open: dx11z precipitation does not know the car ✅ code | §41 | screenshot 👤 2026-12-15 (`screenshots/fahrt4_20261215/b49_flocken_im_cockpit.webp`) |
 | **B50** | Car snow lies upside down under the car (gone on top, a lot at the bottom of the rear), seen with heavy damage | yes (dx11z car snow 15.3): sign of "up" by a global vote, flips ◐ log | §42 | screenshot 👤 2026-12-15 (`screenshots/fahrt4_20261215/b50_schnee_unten_schaden.webp`) |
+| **B51** | Reflection on the car windows as bright as the real sky (white streak on the glass roof of the 993 Targa) | partly: the game's own shine layer lies on every window (original) and dx11z added the sky on top, too strong ✅ cause; fix dx11z `[CarReflections] GlassGameShine` and new glass values, 👤 test open | §43 | screenshot 👤 2026-12-24 |
+| **B52** | Car jumps when it touches a wall, even when only rolling against it | no; original ✅ cause; fix nfs5_enhanced `[CarFixes] WallTurnSpeed`, 👤 test open | §44 | video 👤 2026-12-25 |
+| **B53** | 935/78 "Moby Dick": the rev counter needle in the cockpit starts in the red band and runs almost a full turn | no; original ✅ cause; fix nfs5_enhanced `[CarFixes] TachNeedleFix`, 👤 test open | §45 | screenshot 👤 2026-12-24, `screenshots/b53/` |
+| **B54** | Rain at night only inside a rectangle around the car ahead (cinematic camera) | yes (dx11z own rain 16.4 + particle layer `FineMix`) ✅ cause in the code; fix dx11z, 👤 test open | §46 | screenshot 👤 2026-12-25 (`screenshots/b54/b54_rain_rectangle.webp`) |
+| **B55** | Lights of far cars seen through the ground, below the guard rail | partly: `LampGlowMinBias` (nfs5_enhanced, B23) and `LampStreakLift` (dx11z) made it worse, the hanging reflection is original ✅ (code, calculated); fix dx11z `[Dx11] LampGlowDepth`, 👤 test open | §47 | screenshot 👤 2026-12-25 |
 
 **Hypotheses H2a/H2b (B1–B3):** H2a = the mod scales the view distance/far clip, but engine internals do not know the factor → fix in the mod. H2b = the engine does not support a larger view distance at all → fix in `gimme.dll` (outdated: `gimme.dll` is only the driver photo converter, the engine is fully in `Porsche.exe`, `re/README.md` §4). Finding: §2.
 
@@ -235,6 +240,22 @@ Separation by INI: `OcclusionRange = 5000` (walls off) and `TrackRange = 8`.
 3. Optional `TrackDetail = 0`: road up to the horizon, near level changes as in the game.
 4. Look at the rear view mirror briefly (no missing parts, no fps loss).
 
+#### 2.1.2 Rest of M2: road and ground on three tracks (2026-12-24) – built and installed, **NOT tested**
+
+**Finding (✅ data, all 14 tracks, `work/re/tools/track_range/gaps.py`):** the fix 3C.4 F2 divides the view distance by 600 m. Three groups of road and ground end earlier than that, so their share of the view distance stayed too short on every section:
+
+| Track | Group | Range | drawn up to, before | now |
+|---|---|---|---|---|
+| farmland | road `RD…` (239) | 500 m | 83 % of D | D |
+| foothills | ground `CNK…` (394) | 500 m | 83 % of D | D |
+| industrial | ground `CNK…` (109) | 400 m | 67 % of D | D |
+
+The original only has this gap on sections with a view distance above 500 / 400 m. With the larger draw distance and D / 600 it was on every section.
+
+**Fix (LFSP, `TrackDistScaleNow` in `lfsp/world.cpp`):** the function now also gets the head of the object (EDI in `QueueChunk`). If its last level ends at 400 m or later but before D, the factor is at least 1.01 · D / range, so road and ground reach D. Small things with 120–150 m keep the old factor. It applies with `[World] TrackRangeFollowsView = 1` (default). Installed `lfsp.asi` MD5 `2b006f31eb76bc717f3e7575ea753708`, before `8a9d004f…` in `Game CD/_backup/sonnenschatten/`.
+
+**👤 test:** farmland, foothills, industrial by day with a far view: no missing road or ground before the horizon.
+
 ### 2.2 3C.2b B1: finding (2026-12-14)
 
 Signs as in §2.1: ✅ code (or code + data) · ◐ derived · ? guess.
@@ -330,7 +351,7 @@ Sources:
 - **`SSTK`** is in `Render/particle.dat` (installed) and in `particle.dat.orig`. Otherwise it is only used in industrial (8 emitters, axis B there (0/1/0)). No new `SHIP` created, `particle.dat` stays unchanged.
 - **Unchanged:** type 3, carrier 686, axes A/B, LOD byte, all other data. So it still holds: the smoke is active as long as the water 686 is drawn, not the tanker (§2.2 path). Centre 686 (3163.4 / −7.4 / 541.4) and funnel are 233 m apart. The emission uses d² to the centre of 686, the new position does not change that.
 
-**Files (track mod, `G:\NFSP\work\track\out\3c3\`):**
+**Files (track mod):**
 
 | File | MD5 | Size |
 |---|---|---|
@@ -1265,7 +1286,7 @@ INI back to `TrackDetail = 1`, `TrackDiag = 0`.
 
 **B20 measurement LFSP v7c (`TrackDiag = 1`, key G):** in `OcclusionReject` (runs for every object after the field of view test) LFSP logs for 100 ms all objects from 200 m within ±30° of the view direction: entry, flags, id, sphere, distance, angle to the view direction, wall result and decision. Expected: the floating part passes without a wall ("drawn"), the ground around it is dropped at a wall (or does not even get here). After that the distance check follows (objects with flag `0x400000` up to 600 m, `0x20` up to 700 m, else distance − radius < view distance).
 
-## 19. B22 – tyre marks partly invisible (reported 2026-10-22)
+## 19. B22 – tire marks partly invisible (reported 2026-10-22)
 
 **Picture (👤):** behind the rear wheel the mark ends at a jagged edge made of straight pieces; above the edge it is complete, below it is missing. Also happens on original tracks.
 
@@ -1293,7 +1314,7 @@ INI back to `TrackDetail = 1`, `TrackDiag = 0`.
 
 **Ways to fix:** (a) dx11z: draw draws with the texture `SKDP` with a depth bias (simple, works for all three causes up to the bias amount); (b) LFSP: in `FUN_00479190` (Skid_AddQuad) take the height per corner from the mesh or lift it; (c) smaller mask `DAT_006197ec` (e.g. 1 or 3) → shorter pieces (more vertices).
 
-### 19.2 Fix dx11z: depth bias for tyre marks (2026-10-22)
+### 19.2 Fix dx11z: depth bias for tire marks (2026-10-22)
 
 - Draw place: table `0x5B3D28` (class from `FUN_004513d0` (RDrawLineBundle::Ctor), only created for the mark management), entry 2 `0x5B3D30` = `0x451420` → `FUN_0047a060` (RDrawLineBundle::DrawSkids) → per mark `FUN_00478aa0` (R_SkidBuildVerts). Same structure as the track draw `0x5B3CF8`.
 - dx11z replaces the entry (`SkidDrawHook`, checks the original value first) and in `PushVertex` moves the depth of all vertices in this call: `z' = z − b·(1 − z)`. With the usual projection `1 − z` ≈ near/distance, so the mark moves forward by the share `b` of its distance to the camera (b = 0.003: 10 m → 3 cm, 50 m → 15 cm). Also applies to strips/fans, which do not get the game's bias.
@@ -1349,9 +1370,18 @@ INI back to `TrackDetail = 1`, `TrackDiag = 0`.
 - **👤 test fix 4:** red (or other colour) opponent 356 with hardtop/roof from behind: rear shines again, roof stays matte, also after damage.
   - Game test 👤 2026-11-22 ✅: rear of the red 356 shines again, roof stays matte. **B28 done.**
 - **👤 test:** 356 B with cloth roof (closed), HD textures on, e.g. quick race Côte d'Azur. Get damage: scrape the guard rail/wall several times sideways (left and right) until the damage display shows both sides. Watch: roof equally matte on both sides, rear lid/wing next to it still glossy. Log `drivers/dx11z.log`: line "kept as decided first (B28)". Counter test with `MatteKeep = 0`: then one side glossy again.
+- **Matte rear again, dark 356 A Speedster with closed cloth roof (👤 2026-12-24, seen in the replay):**
+  - **Evidence (✅ Insert probe in the replay, `work/logs/mattes_heck_20261224/dx11z.log` lines 11375–11533, 10 points):** the rear is part 41/3 on texture `C4B9D3BB`, result `interior, matte (InteriorMatte)`; part 12/0 on the same texture as well. Parts 16/0 and 22/0 on it are reflected (they are not in `MatteParts`). So neither the 48 colour rule nor `MatteDarkDistance` decided here, and the paint mask (B42) was never asked.
+  - **Cause (✅ code + log):** for a part 41 this result is only possible when the texture is in the list of interior pages (B34 fix 2: one batch of an interior part with 60 or more triangles was enough, kept until the game ends). But `C4B9D3BB` is the paint page: parts 41, 12, 16, 22, 35 and 47 lie on it in `356a.crp`. The line `is the interior page` is missing because the shared limit of 400 lines was used up exactly at line 7792, in the first frames of this race.
+  - **Not proven:** which draw put the page on the list. In `356a.crp` only the rear view mirror (part 25, 34 triangles) of the interior lies on the paint page, too few for the rule. Cutting at the screen edge does not explain it either (`work/re/mattes_heck/clip_sim.py`: at most 32). By the model data the traffic cars `eas2` (76) and `eas8` (60) can reach the limit on their paint page.
+  - **Race or replay:** the code does not tell them apart and the list lasts until the game ends. Whether the rear was matte in the race already is not measured.
+  - **Fix (dx11z, 2026-12-24, `CarReflSplitMatte` in `driver_carrefl.cpp`):** the body votes against the interior. Per texture, batches of interior parts with 60 or more triangles and batches of the body (part 1) with 40 or more are counted; it is an interior page only while the interior has more votes. Basis (`work/re/mattes_heck/body_vs_interior.py`, all car models, finest level, before back faces are dropped): the body has at least 132 triangles on every paint page and at most 38 on any other page. A single wrong batch is outvoted after a few frames. Part 41 then goes through the paint mask as on other cars (B42); the rules for cloth are unchanged.
+  - **Log (own limit of 200 lines):** `texture … is the interior page` / `is a paint page (part …, … triangles; votes interior …, body …) (B34/B28)`. A line `is a paint page` with an interior part names the draw that caused it.
+  - Compiled alone with the flags of the build, no warnings. **Not built into the DLL, NOT tested in the game.**
+  - **👤 test:** race and replay with a dark 356 A Speedster/Cabriolet with closed roof: rear lid shines like the wings, cloth matte; red 356 rear still glossy; dashboard, seats and door trim still matte (B34).
 
 ### 22.3 B29 – blue spray in the rain ✅ original
-- `GameData/Render/carpart.ini`/`carpart.dat` (date 2000, unchanged), system `tag=1347638359` = **`WTSP`** (in the .ini wrongly "CAR: Skid smoke (rear tires)", 2 emitters per car, `04-FAHRZEUG.md` `R3DCarParticle`): texture `ktss` (smoke, like tyre smoke), `blendmode=0`, `color.0 = 0x38599BD0` = RGB(89,155,208) α 56, `color.1 = 0x1C5A9ABC` = RGB(90,154,188) α 28. Same bytes in `carpart.dat` (+628/+632). Tyre smoke for comparison grey (121,124,138). dx11z has no special particle handling → the same colour in the original (dx6); 35 particles overlap, so it is strong.
+- `GameData/Render/carpart.ini`/`carpart.dat` (date 2000, unchanged), system `tag=1347638359` = **`WTSP`** (in the .ini wrongly "CAR: Skid smoke (rear tires)", 2 emitters per car, `04-FAHRZEUG.md` `R3DCarParticle`): texture `ktss` (smoke, like tire smoke), `blendmode=0`, `color.0 = 0x38599BD0` = RGB(89,155,208) α 56, `color.1 = 0x1C5A9ABC` = RGB(90,154,188) α 28. Same bytes in `carpart.dat` (+628/+632). Tire smoke for comparison grey (121,124,138). dx11z has no special particle handling → the same colour in the original (dx6); 35 particles overlap, so it is strong.
 - **Fix (LFSP, done 2026-11-12):** hook on `R_LoadParticleFiles` `0x455570` (fastcall, ecx = holder of the map tag → definition; head `*ecx`, root head+4, node +8/+0xC children, +0x10 tag, +0x14 definition, colours +0x6C/+0x70). After loading, the RGB of `WTSP` is replaced, alpha stays (56/28), only while the original values are still there. Key `[Weather] SprayColour = B4BCC4` (light grey, a bit cool; empty = original). Log `Gischt: Farbe 38B4BCC4/1CB4BCC4` (now in English). **Addendum 2026-11-12:** the first version crashed while loading: holder → map `{head, count}` → head; the code read the map object as the head and the count 0x47 at +4 as the root. Corrected (head = `**ecx`, proven by the clearing at the start of `R_LoadParticleFiles`), the pointer check/`__try` stays as protection. **👤 test:** rain race, spray behind the cars grey-white instead of turquoise.
 
 ### 22.4 B30 – stereo swapped in mirror mode ✅ original, LFSP fix
@@ -1471,7 +1501,7 @@ Screenshot 👤 (tunnel at a stone wall, LFSP v8v with `FollowGap = 12`, `Heavy 
 - **Build with log line (2026-11-23):** `Game CD/_backup/b34-glas/dx11z.dll.neu-fenster` (MD5 `c7bc21a0…`), fix 6 plus the log line "is a glass texture, reflected as glass". Porsche.exe was running, not installed.
 - **If the windows stay empty after that:** hold Insert for 1 s each on windscreen, side window and rear window, then evaluate `drivers/dx11z.log` (lines "car pass … part …: reflected as glass").
 
-- **Measurement 👤 2026-11-23 (build `f9aaa5db`, `_backup/b34-glas/dx11z.log.messung-fenster`):** windows still do not shine, door handle and lamp edges keep the bright ring. Each window is drawn twice with the same corners: `DB5878E5` (glass), then `DBAE5953` (second layer).
+- **Measurement 👤 2026-11-23 (build `f9aaa5db`, `_backup/b34-glas/dx11z.log.messung-fenster`):** windows still do not shine, door handle and lamp edges keep the bright ring. Each window is drawn twice with the same corners: `DB5878E5` (glass), then `DBAE5953` (second layer). (Added 2026-12-25: this second layer is the game's own shine picture `carcmn.fsh` `SPC3`, see §43.)
 - **Finding windows (code + log):** the reflection arrives: `CarReflDrawPending` draws it at the end of the car call, so after both layers; depth `LESS_EQUAL`, later draws at the place lie behind it. It is only invisible by the numbers: opacity from the front 0.5 × 0.24 = 12 %, sky (fog colour 0.49) and bright interior window are about equally bright, the mix changes the picture by 0–15 of 255.
 - **Finding ring:** the shape of ring and bar = alpha mask of the texture `hand` (part 40 `Handle`). Part 40 and the lamps 19/21 are in no matte list and reflect like paint. Also parts without their own state were put into one batch with the neighbour and counted as its part. A probe exactly on the handle is missing in the log; the share of the original texture in the bright ring is not measured.
 - **Fix 7 (dx11z, 2026-11-23):** (1) `[CarReflections] GlassSkyBoost = 3`: sky counts brighter on glass, the excess goes into the opacity (computed +22 to +69 of 255 instead of 0 to +20). (2) Each window only reflects once (second layer off). (3) `SkipParts = 19,20,21,40`: lamps and door handle without reflection. (4) Glass and SkipParts parts get their own batches. `GlassStrength`/`GlassReflectance` unchanged. Shader checked with `fxc`. Ready: `_backup/b34-glas/dx11z.dll.neu-fenster2` (MD5 `91ba0365…`), state before `dx11z.dll.vor-fenster2` (`f9aaa5db…`). Not tested in the game.
@@ -1618,11 +1648,11 @@ Screenshot 👤 (tunnel at a stone wall, LFSP v8v with `FollowGap = 12`, `Heavy 
 - **If the steering wheel stays:** if there is no line for part 46 in the log, it carries no offset, then the cause is another one (next step: Insert distance probe on the place, draw order and depth per part).
 
 **Step 2: depth offset in the whole game (wish 👤 2026-12-06, "fix it in general"):**
-- Not one formula for all: flat overlays (car shadow, light spots, tyre marks) rather need a larger offset far away (the depth buffer inaccuracy also grows with d²; B21: the shadow flickers without offset; B22). Only parts *behind* a near face (interior) suffer. The glow already scales itself (1/d², `LampGlowMinBias`).
+- Not one formula for all: flat overlays (car shadow, light spots, tire marks) rather need a larger offset far away (the depth buffer inaccuracy also grows with d²; B21: the shadow flickers without offset; B22). Only parts *behind* a near face (interior) suffer. The glow already scales itself (1/d², `LampGlowMinBias`).
 - **Measurement (dx11z, since 2026-12-06 only with `[Dx11] DepthBiasMeasure = 1`, also the part log above):** `Depth bias shift (B39): <kind>[ part T/V] texture HHHHHHHH bias N: X m at W m (near n m), applied Y m (…; cap 0.003 would allow Z m)`. Kind = world / car part / skid / lamp glow. One line per kind, texture and value, a new one only when the shift in metres doubles (at most 800 lines). Shift = |Δz| · w/(1 − z).
 - **Glow detected:** calls of `Car_DrawLampGlow` `0x43CDD0` at `0x43DA77` and `0x43DD62` go through `LampGlowHook` (the glow draws at once through `R_DrawImmediateMesh`). Log `Lamp glow draws marked at 2 of 2 calls`.
 - **Upper limit `nfs5_enhanced.ini [Dx11] DepthBiasCap`** (share of the distance, default 0 = off, proposal 0.003): |Δz| ≤ cap · (1 − z), so at most cap · w metres, like `SkidDepthBias`. No effect from close up, at 30 m at most 9 cm. Glow excluded; car parts first `CarDepthBias`, then the upper limit.
-- Built (nmake, without warnings), installed MD5 `ed4093a1…`. Also contains the tyre smoke panel (`DrawSmokeInfo`) of a parallel session (only through `[Debug] SmokeInfoKey`).
+- Built (nmake, without warnings), installed MD5 `ed4093a1…`. Also contains the tire smoke panel (`DrawSmokeInfo`) of a parallel session (only through `[Debug] SmokeInfoKey`).
 - **👤 steps:** (1) drive a race with `DepthBiasCap = 0` (day and night, opponents near and far, shadows, headlights), then save `Game CD/drivers/dx11z.log` → evaluate which kinds/textures have large shifts far away. (2) `DepthBiasCap = 0.003`, restart: watch for flicker of shadows, light spots, decals and glows.
 
 ## 32. B40 – quick race menu: vertical line and gap in the arc (reported 2026-12-06)
@@ -1645,7 +1675,7 @@ Screenshot 👤 (tunnel at a stone wall, LFSP v8v with `FollowGap = 12`, `Heavy 
 
 **Result of the measure race (👤 2026-12-06, `DepthBiasCap = 0`, `CarDepthBias = 2`; "looks good in game", steering wheel no longer through the body):**
 - **Steering wheel proven ✅:** `Car depth bias: pass 50 part 46/1 bias -3`. This confirms the cause from the calculation.
-- **Fixed values (−10, −3, −2, −1, +1, +3, +5) only appear on car parts:** pass 50: headlights/lamps 19–22, decals 18/27/31 and part 0 each −3, part 40 −10, instruments 28 −1 / 29 −3 / 30 −2, interior 24/25 +3, boot 33 +5, door panel 44 +1, steering wheel 46/1 −3. Plus tyre marks `FDE31DC5` with −10 (own fix `SkidDepthBias`, B22). Track/world: not a single fixed value.
+- **Fixed values (−10, −3, −2, −1, +1, +3, +5) only appear on car parts:** pass 50: headlights/lamps 19–22, decals 18/27/31 and part 0 each −3, part 40 −10, instruments 28 −1 / 29 −3 / 30 −2, interior 24/25 +3, boot 33 +5, door panel 44 +1, steering wheel 46/1 −3. Plus tire marks `FDE31DC5` with −10 (own fix `SkidDepthBias`, B22). Track/world: not a single fixed value.
 - **Without the fix (raw values):** car parts up to 3–31 m shift at 120 m (bonnet camera, near plane 0.15 m); applied with `CarDepthBias` ≤ 0.78 m (lower limit ¼ unit).
 - **Variable, scaled by the game itself by distance:** glow `E1FD7F61`/`10D45A01` (−6 to −221) and **car shadow `2CE6CAD8`** (−1 to −6361, 674 values, 681 of the 800 log lines). The shadow is pushed forward by about 0.9–1.45 m at every distance, so intentionally world constant like the glow.
 - **Conclusion:** the bug "fixed offset grows with d²" only exists on car parts, and there it is fixed with `CarDepthBias`. `DepthBiasCap` would only still hit the shadow (at 5 m from 1.45 m to 1.6 cm, it would disappear into the road or flicker, see B21 `TestNoZBias`) and so stays **off (0)**.
@@ -1778,12 +1808,12 @@ Screenshot 👤 (tunnel at a stone wall, LFSP v8v with `FollowGap = 12`, `Heavy 
 
 ### 33.3 Result of measure drive B41a (👤 2026-12-11, drive 2)
 
-- **👤:** on the Moby Dick the side marker shines through the body, the **tyre** however covers it. Night race with opponents and pop-up headlights without anything odd.
+- **👤:** on the Moby Dick the side marker shines through the body, the **tire** however covers it. Night race with opponents and pop-up headlights without anything odd.
 - **Log** (`dx11z.log` 2026-12-11 21:31, 1227 lines B41a, 0 double keys, 0 untested probes): side marker of the player car = type 4 at x 0.994 y 0.148 z 0.727, offset 0.05–0.60 m, distance 3.6–4.2 m. In all four 10 s blocks: **game, lamp, 5, 15 and 40 cm each 100 % visible**.
 - **Contradiction to the observation:** at the side marker also the level "lamp" (probe exactly at the lamp depth) reports 100 %, although the marker should lie behind the wing when shining through. For the opponents the shares lie at 4–40 % (lamp) to 30–70 % (game), so the probe works there in principle. The player car (model pointer `1DB7B690`) reports 100 % in all blocks and levels. **Corrected 2026-12-12:** this does not mean that the probe never sees the player car; the log does not show where the camera was, and from the chase camera the lamps of the own car are mostly really free. Only the side marker case is open.
 - **Code checked (2026-12-12):** the probe runs in `NoteQueueList` when the queue goes back to list 0, so after all four lists (`R_RenderQueueFlush`; cars through `R_QueueAlpha`, glow in the same list). Probe depth "lamp" = z of the glow centre (`NoteLampGlowVertex`), "game" = z + offset. The game's depth clear in the middle of the frame (`R_Display_ClearDepth` `0x538CC0`, window 3) never ran in the capture (`re/symbols.csv`). A reason why the wing is missing in the probe cannot be seen in the code. Possible (not proven): the wing writes no depth there, or the marker does not really lie behind it, and only the edge of the large glow sprite covers the body.
 - **Clarification without a new build (👤):** Insert probe (`[World] DistanceKey`) with the mouse pointer on the spot where the marker shines through the wing. `dx11z.log` then shows every second all draws at this pixel in draw order with distance `d`, depth write `zw`, `z` and car part (`car pass … part …`). This answers: does the wing lie in front of the lamp there and does it write depth? Does the glow come before or after it? How far in front of the lamp does the glow lie?
-- **Reading of the observation ◐:** an offset up to 0.6 m forward is larger than the thickness of the wing between marker and camera, but smaller than the distance to the tyre further out. That fits the cause in §33 (world constant offset), but is not measured.
+- **Reading of the observation ◐:** an offset up to 0.6 m forward is larger than the thickness of the wing between marker and camera, but smaller than the distance to the tire further out. That fits the cause in §33 (world constant offset), but is not measured.
 - **Next step:** Insert probe as above; then fix after §33.1.
 
 ## 36. B44 – damage from round obstacles on the wrong corner (code finding 2026-12-11)
@@ -1897,3 +1927,70 @@ Screenshot 👤 (tunnel at a stone wall, LFSP v8v with `FollowGap = 12`, `Heavy 
   - fxc ps_4_0/vs_4_0 without errors (`g_SnowUp` offset 480). Built with `bld.cmd` without warnings (defaults check 366 keys, 0 errors). Installed `Game CD/drivers/dx11z.dll` MD5 `63bd48c01c26de362975f5ce1e3b9a0b`, before `Game CD/_backup/paketA/dx11z.dll.vor-paketA` (`964723e7…`). Same build: B42 Franky (§34) and the other, uncommitted changes in the working tree (B46 clear colour/measurement, storm/thunderstorm colours in LFSP).
   - **NOT tested.** Not proven: that world y is up in this view space. 9.14b (water, "world y up") and B36 (sky by direction) speak for it, it is not checked on the car snow. If the snow then lies at the bottom on all cars, the sign is wrong; the log shows it too: on upright cars `upright` must clearly win.
   - **👤 test:** snow race, damage the car badly (like drive 4): snow stays on top of bonnet, roof and rear lid, none at the bottom of the rear, also towards the end of the race. Front still snowy. A car on its side or roof (if it happens): snow on the side facing up. Rear view mirror: snow on top. `dx11z.log`: `car up (B50 …)` with `upright` ≫ `upside down`, `world up unknown` small. Counter test check view `[Weather] SnowDebug = 3`: red = up, blue = down.
+
+## 43. B51 – window reflections as bright as the sky (reported 2026-12-24)
+
+- **Report 👤:** the reflections in the windows do not lose any strength against what they reflect, the sky in the glass is partly as bright as the real one. Picture: red 993 Targa from behind, coastal, day, dry; near-white streak on the glass roof, rear and side windows evenly bright.
+- **Cause, three parts that add up:**
+  1. ✅ **The game's own shine layer.** The game draws every window twice with the same corners: the glass and then a fixed picture of a sky (`carcmn.fsh`, `SPC3` = `DBAE5953` in the race, `FESH` = `E70BA43F` in the garage; compared byte by byte with the file in 4444). Cover 17–44 %, white at the edge. Its coordinates come from the normal in view space (`R3DSpecularTextureLayer::Apply` `0x445520`), so a pane that faces up (glass roof) always gets the white edge with about 43 % cover, whatever the real sky looks like.
+  2. ✅ (code) `GlassSkyBoost = 2` counted the sky twice: 24 % of its light straight on, 33 % at 60°.
+  3. ✅ (code) where the reflected sky lies in the frame, `HighlightBoost` made it brighter and more opaque once more: 37 % straight on, 48 % at 60° (measured with the real shader, sky 0.80).
+- HDR plays no part (off here). Applies to all windows with the `glas` texture (42 of 44 models), not only the 993.
+- **Fix (dx11z, 2026-12-25, built, not installed, NOT tested in the game):**
+  - New key `GlassGameShine` (share of the game's shine layer that stays, default 0). Only on windows that get the own reflection, seen from outside; with `Reflections = 0` or `GlassStrength = 0` the layer stays as in the original. Paint keeps it. `Driver::CarGameShineBatch`.
+  - `GlassStrength` 0.5 → 0.85, `GlassReflectance` 0.12 → 0.08, `GlassSkyBoost` 2 → 1, Fresnel exponent on windows 3 → 3.5. The highlight on glass only counts what is brighter than the sky (lamps, sun).
+  - Windows seen from inside (cockpit) keep the old values.
+- **Share of the sky's light on the window** (real shader, sky 0.80, own reflection only, sky in the frame):
+
+  | Angle | 0° | 45° | 60° | 75° | 80° | 85° |
+  |---|---|---|---|---|---|---|
+  | before | 37 % | 43 % | 48 % | 62 % | 70 % | 80 % |
+  | after | 8 % | 9 % | 15 % | 34 % | 47 % | 63 % |
+
+- **Check picture** (`screenshots/b51/b51_glas_vorher_nachher.png`, real 993 Targa mesh, textures and shaders; sky and ground rebuilt): brightness of the window, reflected picture 0.80: rear window at 45° 0.50 → 0.26, glass roof at 67° 0.61 → 0.43, side window at 55° 0.38 → 0.27 (without any reflection 0.21 / 0.33 / 0.20). Glass roof at 83°: 0.65 → 0.47, the reflected picture there is 0.64.
+- **Unchanged, checked with the real shader:** paint and cockpit glass (difference 0). Lamps at night on the windows from 45° on (0.99 → 0.96), straight on weaker (0.10 → 0.04). Drops on wet windows keep their area, their light is 21–29 % lower by day and 7–8 % lower at night, because the pane reflects less.
+- **Side effect:** the rubber frame of the windows also loses the shine layer and is darker.
+- **👤 test:** day, coastal, 993 Targa from behind, from the side and from above; another car; garage; night with lamps; rain; cockpit. `dx11z.log`: `… is the game's shine layer on a window, 0% of it kept (GlassGameShine)`. Too dull: `GlassReflectance = 0.12`. Counter test: `GlassGameShine = 1`.
+
+## 44. B52 – car jumps when it touches a wall (reported 2026-12-25)
+
+- **Report 👤 (video):** the car "jumps" as soon as it touches a wall, even when it only rolls against it.
+- **Cause ✅ (code, and the original physics code run outside the game):** after a contact with a wall or a round obstacle `Sim_ImpactYawKick` `0x493F10` (callers `0x494348`, `0x498582`) sets the yaw rate to a fixed value that depends only on the angle to the wall, up to 64° per second, not on the speed. The tires stop that after about 5 frames, then comes the next contact. Turn per contact: video 4.15° and 3.57°, original code 3.8° and about 3.5°.
+- **Fix nfs5_enhanced** `[CarFixes] WallTurnSpeed = 2.0` (`src/subsystems/car_fixes/sim_fixes.cpp`, `wall_turn_math.h`, check `tools/test_wall_turn.cpp`): the turn grows with the root of the speed into the wall and is full from 2 m/s on. 0 = original, up to 10 = softer. Only cars of players, off in network games.
+- **Outside the game (996 coupe):** turn per slow contact 3.5° → 0.3°. Free at full throttle at 35° to the wall 1.4 → 1.6 s, nearly head-on (85°) 3.5 → 7.6 s (356: 4.6 → 13.6 s).
+- **Side effect:** replays store only the controls. A replay with a slow wall contact runs right only with the value it was recorded with.
+- **Hit box (measured, not changed):** one box around the whole car including the mirrors. The rounded corners are missing, so at an angle 20 cm (356 A) to 39 cm (996 Turbo, Boxster) of air stay between body and wall. With cut corners it would be 7–8 cm.
+- Installed 2026-12-25 (nfs5_enhanced `2da36d47…`), **NOT tested in the game**.
+- **👤 test:** roll slowly against a wall at an angle (calm), full throttle at the wall at an angle and head-on (comes free), brush a guard rail fast (as before), then `WallTurnSpeed = 0`.
+
+## 45. B53 – rev counter needle of the 935 starts in the red band (reported 2026-12-24)
+
+- **Report 👤:** in the cockpit of the 935/78 "Moby Dick" the needle starts in the red band and turns clockwise from there.
+- **Cause ✅ (code and files):** `R3DCar::Update` `0x438534` turns every needle with a straight line, angle = `TACH0RPM` + `TACH1000RPM` · rpm / 1000 (`nfs5.car` record +0x2F0/+0x2F4, for the 935 −0.12 / 0.11 turns). The dial (`gal1` in `935.crp`) has two scales: 18° per 1000 rpm up to the 5, 45° from there on. The line gives 78.2° + 39.6° per 1000 rpm (clockwise from the top): it fits near 7000, but 0 rpm lies at the start of the red band. Screenshot: 78.1°.
+- **Other cars:** 25 more pairs of model and values drawn, none starts in the red band (959 not judged, dial hidden in the check picture).
+- Two numbers cannot describe this dial, so `nfs5.car` alone is not enough.
+- **Fix nfs5_enhanced** `[CarFixes] TachNeedleFix = 1` (`src/subsystems/car_fixes/tach_needle.cpp`): hook at `0x43855C`, the line is bent at 5000 rpm. Only for the pair −0.12 / 0.11, which only the 935 has.
+- **Assumption:** the dots below the 5 have no numbers, the lowest one is taken as 0 (five dots 18° apart).
+- **Checked outside the game** with the original code bytes. Built 2026-12-25, **NOT installed, NOT tested in the game**.
+- **👤 test:** 935, cockpit view: standing, the needle points straight down; at 5000, 7000 and 8000 rpm it points at the numbers. Another car: as before.
+
+## 46. B54 – rain only inside a rectangle (reported 2026-12-25)
+
+- **Report 👤:** night, rain, cinematic camera: at times the rain is only seen in a rectangle around the car, with sharp edges.
+- **Cause ✅ (code):** `Driver::PrecipDrawOwn` draws with the clip rectangle (scissor) switched on but never set one, it took what the draw before had left. Just before it, `OnPrecipDraw` ends the particle layer (`EndParticleLayer`, `[Particles] FineMix`), which is laid over the frame only in the rectangle around all smoke and spray of the view (`m_LayerArea`). The rain was cut to that rectangle. Without smoke in the picture the clip was the whole view, so it only happened at times. Not tied to night or to the cinematic camera: there the smoke is small in the picture, so the edge shows.
+- **Fix (dx11z, `driver_weather.cpp`):** the rain and snow set their own viewport and clip (`ScaledClip`, the view of the game), as the cloud layers do. The rear view mirror keeps its own clip.
+- Full build without warnings. Installed 2026-12-25 `Game CD/drivers/dx11z.dll` MD5 `53501d37…`, before `Game CD/_backup/b54-regen-rechteck/`. **NOT tested in the game**.
+- **👤 test:** rain, night, cinematic camera with spray or smoke of a car in the picture: rain over the whole picture. Also snow, and the rear view mirror in the cockpit view. Counter test for the cause with the old DLL: `[Particles] FineMix = 0`, no rectangle.
+
+## 47. B55 – lights of far cars through the ground (reported 2026-12-25)
+
+- **Report 👤:** night, a car far away on a road above a cliff: weaker points of light below the guard rail, on the slope. The upper points at the rail are right.
+- **Cause ✅ (code, calculated), two sources.** Which of them made the points in the screenshot is not measured.
+  - **Glow of the lamp:** `LampGlowMinBias = 6` (B23) is a fixed step in z = 1 − n/w. In metres it grows with w²: at n = 0.5 m 3 m at 92 m, 14 m at 200 m, 51 m at 400 m; at n = 0.15 m 9, 39 and 131 m. Everything thinner than that in front of the lamp did not hide it. The original offset rounds to 0 there.
+  - **Reflection on the wet road** (`R_DrawGlowSprite` `0x451D60`, only in rain): one flat quad from the road at the car towards the camera. With the camera below the lamp the code (`0x451DCA`–`0x451DEB`) leads it straight to the camera, 1.6 × lamp size of the whole way, so past the edge of the road it hangs in the air below the lamp (also in the original). In addition `LampStreakLift` pulled it forward by up to 30 % of the distance, always the full 30 % with the camera below the road at the car.
+- **Fix (dx11z):**
+  - `nfs5_enhanced.ini [Dx11] LampGlowDepth = 1.5` (m, 0 = no limit): the glow lies at most this far in front of the lamp, plus the quarter unit that the glass of the car keeps (`CarDepthBias`, B39). Now at n = 0.5 m 1.6 m at 92 m, 2.1 m at 200 m; at n = 0.15 m 1.9 and 3.5 m; always more than the glass. Off without `CarDepthBias`.
+  - The reflection only lands on pixels marked as wet road (stencil value 8, as `DrawWetRoad`). Without the wet road pass (`[Wet] Reflectivity = 0`) it stays as before. Log once: `Lamp reflections on the road: only on marked road pixels (B55)`.
+  - The pull of `LampStreakLift` also counts the height of the camera above its own road (`0x61BCBC`), so it is smaller from below.
+- Full build without warnings. Installed 2026-12-25 `Game CD/drivers/dx11z.dll` MD5 `6e26b469…`, before `Game CD/_backup/b55-lampen-boden/`. **NOT tested in the game**.
+- **👤 test:** (1) same place, night, rain and dry: no points below the rail. (2) Headlights at 90–200 m: no black squares (B23). (3) Rain, opponent from the front at 20–80 m, also uphill: the reflections on the road are still there.

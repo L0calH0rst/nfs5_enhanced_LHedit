@@ -4,6 +4,7 @@
 #pragma once
 
 #include <d3d11.h>
+#include <d3d11_1.h>
 
 #include <algorithm>
 #include <array>
@@ -49,6 +50,9 @@ namespace dx11z
         void Reset()
         {
             Forget();
+            if (m_Raw1 != nullptr)
+                m_Raw1->Release();
+            m_Raw1 = nullptr;
             if (m_Raw != nullptr)
                 m_Raw->Release();
             m_Raw = nullptr;
@@ -115,13 +119,40 @@ namespace dx11z
             if (!Skip( kPixelShader, Change( m_Known.m_PixelShader, m_PixelShader, shader ) && count == 0 ))
                 m_Raw->PSSetShader( shader, instances, count );
         }
+        // Direct3D 11.1 there? SetConstantRange needs it.
+        bool HasRanges()
+        {
+            if (m_Raw1 == nullptr && m_Raw != nullptr)
+                m_Raw->QueryInterface( __uuidof(ID3D11DeviceContext1), reinterpret_cast<void **>(&m_Raw1) );
+            return m_Raw1 != nullptr;
+        }
+        // A part of a constant buffer at slot 0 of both shader stages, in constants of 16 bytes (multiples of 16 of them).
+        void SetConstantRange( ID3D11Buffer * buffer, UINT first, UINT count )
+        {
+            ++m_Calls;
+            const Range range = { buffer, first, count };
+            if (Change( m_Known.m_Range, m_Range, range ))
+            {
+                ++m_Same;
+                if (m_Mode == kOn)
+                    return;
+            }
+            m_Raw1->VSSetConstantBuffers1( 0, 1, &buffer, &first, &count );
+            m_Raw1->PSSetConstantBuffers1( 0, 1, &buffer, &first, &count );
+            m_Known.m_VertexConstants &= ~1u;
+            m_Known.m_PixelConstants &= ~1u;
+        }
         void VSSetConstantBuffers( UINT slot, UINT count, ID3D11Buffer * const * buffers )
         {
+            if (slot == 0)
+                m_Known.m_Range = false;
             if (!Skip( kVertexConstants, ChangeSlots( m_Known.m_VertexConstants, m_VertexConstants, slot, count, buffers ), slot, count ))
                 m_Raw->VSSetConstantBuffers( slot, count, buffers );
         }
         void PSSetConstantBuffers( UINT slot, UINT count, ID3D11Buffer * const * buffers )
         {
+            if (slot == 0)
+                m_Known.m_Range = false;
             if (!Skip( kPixelConstants, ChangeSlots( m_Known.m_PixelConstants, m_PixelConstants, slot, count, buffers ), slot, count ))
                 m_Raw->PSSetConstantBuffers( slot, count, buffers );
         }
@@ -227,6 +258,12 @@ namespace dx11z
             UINT m_Layout; // vertex stride or index format
             UINT m_Offset;
         };
+        struct Range
+        {
+            ID3D11Buffer * m_Buffer;
+            UINT m_First;
+            UINT m_Count;
+        };
         struct Blend
         {
             ID3D11BlendState * m_State;
@@ -247,7 +284,7 @@ namespace dx11z
         struct Known
         {
             bool m_Layout, m_Topology, m_VertexBuffer, m_IndexBuffer, m_VertexShader, m_PixelShader, m_Raster, m_Viewport, m_Scissor, m_Blend,
-                m_Depth, m_Targets;
+                m_Depth, m_Targets, m_Range;
             std::uint32_t m_VertexConstants, m_PixelConstants, m_PixelTextures, m_PixelSamplers; // one bit per slot
         };
 
@@ -295,6 +332,7 @@ namespace dx11z
         void Check( Kind kind, UINT slot, UINT count );
 
         ID3D11DeviceContext * m_Raw = nullptr;
+        ID3D11DeviceContext1 * m_Raw1 = nullptr;
         Mode m_Mode = kOn;
         std::uint32_t m_Calls = 0;
         std::uint32_t m_Same = 0;
@@ -307,6 +345,7 @@ namespace dx11z
         D3D11_PRIMITIVE_TOPOLOGY m_Topology = D3D11_PRIMITIVE_TOPOLOGY_UNDEFINED;
         BufferRange m_VertexBuffer = {};
         BufferRange m_IndexBuffer = {};
+        Range m_Range = {};
         ID3D11VertexShader * m_VertexShader = nullptr;
         ID3D11PixelShader * m_PixelShader = nullptr;
         std::array<ID3D11Buffer *, SLOTS> m_VertexConstants = {};

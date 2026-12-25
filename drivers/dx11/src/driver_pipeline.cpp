@@ -2,6 +2,7 @@
 // Part of the Driver class (driver.h); shared helpers are in driver_internal.h.
 
 #include "driver_internal.h"
+#include "particle_layer.h"
 
 namespace dx11z
 {
@@ -273,6 +274,14 @@ namespace dx11z
                 constants.m_Night[3] = static_cast<float>(mode);
                 if (mode == 1 && !bright)
                     m_CarWeatherLightNext = (rgb[0] + rgb[1] + rgb[2]) / 3.0f; // light of the snow on the cars, next frame
+                // Lamps of the track on a car: they come on top of the dark world, as on the road. Not on the fog in front of it.
+                if (mode == 1 && !bright && m_NightGradeSeen && m_CarDepthDraw)
+                    for (int c = 0; c < 3; ++c)
+                        if (m_CarLamps[c] > 0.0f)
+                        {
+                            constants.m_Night[c] = rgb[c] + m_CarLamps[c];
+                            constants.m_FogColor[c] *= rgb[c] / constants.m_Night[c];
+                        }
             }
             // Snow white: track draws (track chunk draw, not a car part), not the water.
             m_SnowDraw = weather_snow && mode == 1 && m_TrackDrawDepth > 0 && m_CarLodMask == 0 && !IsWaterTexture();
@@ -424,7 +433,7 @@ namespace dx11z
         // Fog of the main view's world draws for the ambient occlusion ('[AmbientOcclusion] FogFade'): the first fogged draw
         // of the run (the track fog is the same for all of them). Mode 0 without the game's table is vertex fog the game
         // computed itself, it cannot be followed over the depth.
-        if (m_ConfigAo && m_ConfigAoFogFade && m_AoFogMode < 0 && m_QueueList > 0 && m_ReflViewIsMain && constants.m_Flags[0] != 0 &&
+        if (((m_ConfigAo && m_ConfigAoFogFade) || m_ConfigSun != 0 || WaterTrackOn()) && m_AoFogMode < 0 && m_QueueList > 0 && m_ReflViewIsMain && constants.m_Flags[0] != 0 &&
             !flat_draw && !m_BackPass)
         {
             const int mode = static_cast<int>(constants.m_FogParams[3]);
@@ -451,6 +460,29 @@ namespace dx11z
             m_SoftThisDraw = true;
             ++m_SoftDraws;
         }
+        if (m_ParticleDraw && m_SpriteLightWanted)
+            SetSpriteLight( constants );
+
+        // Projected headlight overlays share depth with the underlying road geometry (upstream caaa305).
+        // Not on car parts: their 64x64 window textures matched too, the bias put them in front of the car reflection (B34).
+        const bool projected_candidate = !m_BackPass && m_CarLodMask == 0 && render[rs::ZENABLE] != 0 &&
+            render[rs::ZWRITEENABLE] != 0 && render[rs::ALPHABLENDENABLE] != 0 &&
+            render[rs::ZFUNC] == 4 && render[rs::STENCILENABLE] == 0 &&
+            m_Bound[0] != nullptr && m_Bound[1] == nullptr &&
+            m_Bound[0]->m_Width == 64 && m_Bound[0]->m_Height == 64;
+        // The depth for the vertex shader (SceneDepth). A float depth buffer takes the bias of the rasterizer as a share of the
+        // depth, so the fixed shifts (in steps of 24 bit) go in here: overlays 8 steps nearer, added back faces 64 behind.
+        constants.m_Extra[3] = static_cast<std::int32_t>(AsBits( m_ReversedZ ? m_DepthScale : 0.0f ));
+        constants.m_Rear[3] = static_cast<std::int32_t>(AsBits( m_ReversedZ ? m_DepthOffset : 0.0f ));
+        constants.m_Rear[2] = static_cast<std::int32_t>(AsBits( m_BackPass ? -64.0f / 16777216.0f : projected_candidate ? 8.0f / 16777216.0f : 0.0f ));
+
+        // '[SunShadows] NewLight': draws of the track take the light drawn for the view (TrackSun). Lamps, the water and additive
+        // things keep their own; the painted shadows fade.
+        const bool track_light = m_TrackLitBatch != 0 && TrackLightReady() && m_CarLodMask == 0 && !flat_draw && !m_ParticleDraw && !m_SkidDraw &&
+            render[rs::ZENABLE] != 0 && !IsWaterTexture() &&
+            (render[rs::ALPHABLENDENABLE] == 0 || (render[rs::SRCBLEND] == 5 && render[rs::DESTBLEND] == 6));
+        constants.m_HeadHigh[3] = !track_light ? 0.0f : m_NightWhole ? (m_TrackLitBatch == 1 ? 3.0f : -m_NightWholeShare) :
+            m_NightLamps ? (m_TrackLitBatch == 1 ? 2.0f : 0.0f) : m_TrackLitBatch == 1 ? 1.0f : -m_ConfigSunNewLight;
 
         UploadDrawConstants( &constants, sizeof( constants ) );
 
@@ -461,6 +493,8 @@ namespace dx11z
             kept.m_Head[0] = 0.0f;
             kept.m_Extra[1] = 0; // no soft particles: the packed depth is of the frame, not of the reflection
             kept.m_Extra[2] = 0;
+            kept.m_HeadHigh[3] = 0.0f; // the light of the track is drawn for the frame, not for the reflection
+            kept.m_Weather[0] = std::max( kept.m_Weather[0], 0.0f ); // the mirrored vertices bring no light of the track
             kept.m_Debug[1] = 0.0f;
             const auto * bytes = reinterpret_cast<const std::uint8_t *>(&kept);
             m_ReflConstants.assign( bytes, bytes + sizeof( kept ) );
@@ -484,7 +518,8 @@ namespace dx11z
         const std::uint64_t blend_key = static_cast<std::uint64_t>(render[rs::ALPHABLENDENABLE] != 0) | (static_cast<std::uint64_t>(m_EdgePass == 3) << 32) |
             (static_cast<std::uint64_t>(render[rs::SRCBLEND] & 0xFF) << 8) |
             (static_cast<std::uint64_t>(render[rs::DESTBLEND] & 0xFF) << 16) | (static_cast<std::uint64_t>(m_SkyEdgeDraw) << 40) |
-            (static_cast<std::uint64_t>(m_SkyEdgeDraw && m_SkyEdgeFlatDraw) << 41) | (static_cast<std::uint64_t>(streak_add) << 42);
+            (static_cast<std::uint64_t>(m_SkyEdgeDraw && m_SkyEdgeFlatDraw) << 41) | (static_cast<std::uint64_t>(streak_add) << 42) |
+            (static_cast<std::uint64_t>(m_LayerThisDraw) << 43);
 
         auto & blend = m_Blends[blend_key];
 
@@ -542,11 +577,13 @@ namespace dx11z
                     target.DestBlendAlpha = D3D11_BLEND_ZERO;
                 }
             }
+            if (m_LayerThisDraw)
+                ParticleLayer::LayerAlpha( target, destination_blend == 2 );
             m_Device->CreateBlendState( &desc, blend.Put() );
         }
 
         const float factor[4] = {};
-        m_Context->OMSetBlendState( blend.Get(), factor, 0xFFFFFFFF );
+        m_Context->OMSetBlendState( blend.Get(), factor, PartSampleMask() );
 
         // Shore pass (B15): stencil only, no colour.
         if (m_ShorePass)
@@ -605,11 +642,15 @@ namespace dx11z
             }
         }
 
+        // The depth packed for the particles is old now.
+        if (depth_enable && depth_write && !m_ParticleDraw)
+            m_SoftPackFlip = 0xFFFFFFFFu;
+
         // Water reflections (B15): inside the render queue the water writes stencil bit 1, every solid draw in front
         // of it clears it again, so the reflection only lands on visible water.
         // Wet road (16.2b/c): road draws also set the value 8; opaque draws, car parts and water clear it. Blended things of the
         // track (markings, head light overlays) keep it, the pass itself leaves out what does not lie flat.
-        // 1 solid, 2 water, 3 wet road, 4 solid that keeps the road mark.
+        // 1 solid, 2 water, 3 wet road, 4 solid that keeps the road mark, 5 only on marked road (lamp reflection).
         int water_stencil = 0;
         if ((m_ConfigReflections || m_WetReflectOn) && m_QueueList > 0 && m_MirrorVs && m_ReflCompositePs && render[rs::STENCILENABLE] == 0 && depth_enable &&
             m_BatchPrimitive == Primitive::TRIANGLES)
@@ -633,6 +674,18 @@ namespace dx11z
             }
         }
 
+        // B55: the reflection of a lamp on the wet road is one flat quad towards the camera. Past the edge of the road it hangs in
+        // the air or in front of a slope, seen from far below the lamp. It only belongs on the road.
+        if (m_LampStreakDraw && !m_ConfigLampStreakTest && m_WetReflectOn && m_WetRoadDraws > 0 && m_QueueList > 0 && render[rs::STENCILENABLE] == 0)
+        {
+            water_stencil = 5;
+            if (!m_LampStreakRoadLogged)
+            {
+                m_LampStreakRoadLogged = true;
+                Log( "Lamp reflections on the road: only on marked road pixels (B55)" );
+            }
+        }
+
         const std::uint64_t depth_key = (static_cast<std::uint64_t>(water_stencil) << 40) |
             static_cast<std::uint64_t>(depth_enable) | (static_cast<std::uint64_t>(depth_write) << 1) |
             (static_cast<std::uint64_t>(depth_func & 15) << 2) |
@@ -651,7 +704,7 @@ namespace dx11z
             D3D11_DEPTH_STENCIL_DESC desc = {};
             desc.DepthEnable = depth_enable;
             desc.DepthWriteMask = depth_enable && depth_write ? D3D11_DEPTH_WRITE_MASK_ALL : D3D11_DEPTH_WRITE_MASK_ZERO;
-            desc.DepthFunc = ToCompare( depth_func );
+            desc.DepthFunc = BufferCompare( ToCompare( depth_func ) );
             desc.StencilEnable = render[rs::STENCILENABLE] != 0;
             desc.StencilReadMask = static_cast<UINT8>(render[rs::STENCILMASK] & 0xFF);
             desc.StencilWriteMask = static_cast<UINT8>(render[rs::STENCILWRITEMASK] & 0xFF);
@@ -659,7 +712,17 @@ namespace dx11z
             desc.FrontFace.StencilFailOp = ToStencilOp( render[rs::STENCILFAIL] );
             desc.FrontFace.StencilDepthFailOp = ToStencilOp( render[rs::STENCILZFAIL] );
             desc.FrontFace.StencilPassOp = ToStencilOp( render[rs::STENCILPASS] );
-            if (water_stencil != 0)
+            if (water_stencil == 5)
+            {
+                desc.StencilEnable = TRUE;
+                desc.StencilReadMask = 8;
+                desc.StencilWriteMask = 0;
+                desc.FrontFace.StencilFunc = D3D11_COMPARISON_EQUAL;
+                desc.FrontFace.StencilFailOp = D3D11_STENCIL_OP_KEEP;
+                desc.FrontFace.StencilDepthFailOp = D3D11_STENCIL_OP_KEEP;
+                desc.FrontFace.StencilPassOp = D3D11_STENCIL_OP_KEEP;
+            }
+            else if (water_stencil != 0)
             {
                 // Water sets bit 1; solid draws clear it and set bit 2, so stencil 0 stays where only the sky is.
                 // Solid draws without depth writing (B21) also set bit 3: the depth there is of what lies behind.
@@ -675,16 +738,9 @@ namespace dx11z
             m_Device->CreateDepthStencilState( &desc, depth.Put() );
         }
 
-        m_Context->OMSetDepthStencilState( depth.Get(), water_stencil != 0 ? (water_stencil == 2 ? 1u : (depth_write ? 2u : 6u) | (water_stencil == 3 ? 8u : 0u)) : render[rs::STENCILREF] & 0xFF );
+        m_Context->OMSetDepthStencilState( depth.Get(), water_stencil == 5 ? 8u : water_stencil != 0 ? (water_stencil == 2 ? 1u : (depth_write ? 2u : 6u) | (water_stencil == 3 ? 8u : 0u)) : render[rs::STENCILREF] & 0xFF );
 
         // Rasterizer, D3D7 culls by screen winding like D3D11 with clockwise front faces.
-        // Projected headlight overlays share depth with the underlying road geometry (upstream caaa305).
-        // Not on car parts: their 64x64 window textures matched too, the bias put them in front of the car reflection (B34).
-        const bool projected_candidate = !m_BackPass && m_CarLodMask == 0 && render[rs::ZENABLE] != 0 &&
-            render[rs::ZWRITEENABLE] != 0 && render[rs::ALPHABLENDENABLE] != 0 &&
-            render[rs::ZFUNC] == 4 && render[rs::STENCILENABLE] == 0 &&
-            m_Bound[0] != nullptr && m_Bound[1] == nullptr &&
-            m_Bound[0]->m_Width == 64 && m_Bound[0]->m_Height == 64;
         std::uint32_t cull_mode = render[rs::CULLMODE];
 
         if (m_BackPass)
@@ -708,14 +764,14 @@ namespace dx11z
             desc.CullMode = cull == 2 ? D3D11_CULL_FRONT : (cull == 3 ? D3D11_CULL_BACK : D3D11_CULL_NONE);
             desc.FrontCounterClockwise = FALSE;
             desc.DepthClipEnable = TRUE;
-            desc.DepthBias = projected_candidate ? -8 : 0;
+            desc.DepthBias = projected_candidate && !m_ReversedZ ? -8 : 0;
             desc.ScissorEnable = TRUE;
 
             if (m_BackPass)
             {
                 // Behind a coplanar front face of the same depth, about 4e-6 plus the slope.
-                desc.DepthBias = 64;
-                desc.SlopeScaledDepthBias = 1.0f;
+                desc.DepthBias = m_ReversedZ ? 0 : 64;
+                desc.SlopeScaledDepthBias = m_ReversedZ ? -1.0f : 1.0f;
             }
 
             m_Device->CreateRasterizerState( &desc, raster.Put() );
@@ -725,12 +781,17 @@ namespace dx11z
         m_Context->RSSetState( raster.Get() );
 
         D3D11_VIEWPORT viewport = { 0, 0, static_cast<float>(m_RenderWidth), static_cast<float>(m_RenderHeight), 0, 1 };
+        D3D11_RECT scissor = ScaledClip();
+        if (m_LayerThisDraw)
+        {
+            viewport = m_ParticleLayer.m_Layer->Viewport();
+            scissor = m_ParticleLayer.m_Layer->Rect( scissor );
+        }
         m_Context->RSSetViewports( 1, &viewport );
-        const D3D11_RECT scissor = ScaledClip();
         m_Context->RSSetScissorRects( 1, &scissor );
 
-        ID3D11RenderTargetView * target = m_FrameView.Get();
-        m_Context->OMSetRenderTargets( 1, &target, m_DepthView.Get() );
+        ID3D11RenderTargetView * target = m_LayerThisDraw ? m_ParticleLayer.m_Layer->Target() : m_FrameView.Get();
+        m_Context->OMSetRenderTargets( 1, &target, m_LayerThisDraw ? m_ParticleLayer.m_Layer->DepthTarget() : m_DepthView.Get() );
 
         m_Context->IASetInputLayout( m_SceneLayout.Get() );
         UINT stride = sizeof( TlVertex );
@@ -741,10 +802,9 @@ namespace dx11z
         m_Context->VSSetShader( m_SceneVs.Get(), nullptr, 0 );
         // No alpha test and no edge pass: nothing in the shader can discard this draw, so the depth test may run before it.
         const bool early_depth = m_ScenePsEarly && m_ConfigEarlyZ != 0 && m_EdgePass == 0 && !m_ShorePass && CannotDiscard( constants );
-        m_Context->PSSetShader( early_depth ? m_ScenePsEarly.Get() : m_ScenePs.Get(), nullptr, 0 );
-        ID3D11Buffer * constant_buffer = m_DrawConstants.Get();
-        m_Context->VSSetConstantBuffers( 0, 1, &constant_buffer );
-        m_Context->PSSetConstantBuffers( 0, 1, &constant_buffer );
+        const bool only_sprite = m_LayerThisDraw && m_ScenePsSprite && OnlySprite( constants );
+        m_Context->PSSetShader( only_sprite ? m_ScenePsSprite.Get() : early_depth ? m_ScenePsEarly.Get() : m_ScenePs.Get(), nullptr, 0 );
+        BindDrawConstants();
 
         ID3D11ShaderResourceView * views[MAX_STAGES] = {};
         ID3D11SamplerState * samplers[MAX_STAGES] = {};
@@ -770,7 +830,14 @@ namespace dx11z
 
         // Soft particles: the packed depth at t3, only while a particle draw reads it (PackStencil writes the target).
         ID3D11ShaderResourceView * soft_view = m_SoftThisDraw ? m_ReflMaskDepthSrv.Get() : nullptr;
+        if (m_SoftThisDraw && m_LayerThisDraw && m_ParticleLayer.m_Layer->Half())
+            soft_view = m_ParticleLayer.m_Layer->HalfScene();
         m_Context->PSSetShaderResources( 3, 1, &soft_view );
+
+        // The new light of the track at t5.
+        ID3D11ShaderResourceView * track_view = constants.m_HeadHigh[3] > 0.0f ? m_TrackLight : nullptr;
+        m_Context->PSSetShaderResources( 5, 1, &track_view );
+        BindLooseLight( constants.m_HeadHigh[3] > 0.0f );
 
         bind_timer.Stop();
         frame_timer.Stop();

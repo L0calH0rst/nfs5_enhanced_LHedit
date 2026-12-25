@@ -10,6 +10,7 @@ namespace lfsp
     int g_windowKey   = 'F';
     int g_roofKey     = 'V';
     int g_roofTimeMs  = 2200;
+    int g_panelTimeMs = 250; // roof panel of a Targa: fading out and in
     int g_applyTo     = 0; // 0 = in the race only the player car, 1 = all cars
     // Sounds through MCI (WAV and MP3, several at the same time); files relative to the plugin folder
     std::string g_soundDir;
@@ -25,7 +26,7 @@ namespace lfsp
     int g_oppRoofsOpen = 80;       // OpponentRoofs 1: share of open roofs when dry by day (%)
     int g_reloadKey = VK_END;      // reload lfsp.ini, 0 = no key (F5 hides the HUD in the game)
     bool g_reloadKeyDown = false;
-    int g_smokeInfoKey = 0;        // [Debug] SmokeInfoKey: tyre smoke panel in dx11z, 0 = no key
+    int g_smokeInfoKey = 0;        // [Debug] SmokeInfoKey: tire smoke panel in dx11z, 0 = no key
     bool g_smokeInfoKeyDown = false;
     int g_configGeneration = 0;    // counter of the reloads (export LfspConfigGeneration for dx11z)
     std::string g_iniPath;
@@ -63,6 +64,10 @@ namespace lfsp
     float g_cullRadiusScale = 2.0f; // [World] CullRadiusScale (B15): sphere test of the object choice with a larger radius
 
     std::vector< YearColour > g_yearColours;
+    // [Lights] traffic cars without an own .sim (LICHT.md §8.3): model year of their light, spread per car, colour of the lamps
+    int g_trafficLightYear = 1987;
+    int g_trafficLightSpread = 5;
+    std::uint32_t g_trafficLampColour = 0xFFF2A8;
 
     // [Lights] high beam (9.10, doc/LICHT.md §8.4): hold the key; in the game L is the light switch.
     int g_highKey = 'K';
@@ -272,6 +277,7 @@ namespace lfsp
         g_measure = lfsp_ini::IntMoved("Debug", "Measure", "General", "Measure", 0, ini);
         g_applyTo = IniInt("General", "ApplyTo", 0, ini);
         g_roofTimeMs = IniInt("General", "RoofTime", 2200, ini);
+        g_panelTimeMs = std::clamp(static_cast<int>(IniInt("General", "RoofPanelTime", 250, ini)), 0, 5000);
         char file[MAX_PATH] = {};
         IniString("General", "RoofSoundOpen", g_roofOpenSound.c_str(), file, sizeof(file), ini);
         g_roofOpenSound = file;
@@ -327,6 +333,8 @@ namespace lfsp
         g_trackRange = IniFloat("World", "TrackRange", "1.6", 1.0f, 8.0f, ini);
         g_trackDistScale = 1.0f / (g_trackRange * g_trackRange);
         g_trackFollowView = IniInt("World", "TrackRangeFollowsView", 1, ini) != 0 ? 1 : 0;
+        g_skidMarks = std::clamp(static_cast<int>(IniInt("World", "SkidMarks", 120, ini)), 20, 127);
+        g_skidRange = IniFloat("World", "SkidMarkRange", "200", 100.0f, 400.0f, ini);
         g_trackDiag =lfsp_ini::IntMoved("Debug", "TrackDiag", "World", "TrackDiag", 0, ini);
         {
             const char * sec = lfsp_ini::Has("Debug", "TrackDiagKey", ini) || !lfsp_ini::Has("World", "TrackDiagKey", ini)
@@ -491,6 +499,15 @@ namespace lfsp
         }
         Log("Lights: HeadlightsColourByYear=%d, %u points", g_colourByYear,
             static_cast<unsigned>(g_yearColours.size()));
+        g_trafficLightYear = IniInt("Lights", "TrafficLightYear", 1987, ini);
+        g_trafficLightSpread = IniInt("Lights", "TrafficLightYearSpread", 5, ini);
+        {
+            char colour[32] = {};
+            IniString("Lights", "TrafficLampColour", "FFF2A8", colour, sizeof(colour), ini);
+            g_trafficLampColour = static_cast<std::uint32_t>(std::strtoul(colour, nullptr, 16)) & 0xFFFFFFu;
+        }
+        Log("Lights: traffic cars without an own model year: light as of %d +/- %d%s, lamps %06X", g_trafficLightYear,
+            g_trafficLightSpread, g_trafficLightYear > 0 ? "" : " (off, year of default.sim)", g_trafficLampColour);
 
         // Window table built in (windows_table.h); [Windows] in the INI replaces or adds entries
         g_openValues.clear();
@@ -645,8 +662,8 @@ namespace lfsp
             g_exhaustBack, g_exhaustSide, g_exhaustHeight, g_exhaustIdle, g_exhaustRain, g_exhaustSnow, g_exhaustPipes,
             g_exhaustSpeed, g_exhaustRise, g_exhaustLifetime, g_exhaustStartSize, g_exhaustEndSize);
         lfsp_smoke::Configure(ini, &Log, reload);
-        Log("Config: Measure=%d WindowKey=0x%02X RoofKey=0x%02X RoofTime=%d ApplyTo=%d, %u window entries",
-            g_measure, g_windowKey, g_roofKey, g_roofTimeMs, g_applyTo,
+        Log("Config: Measure=%d WindowKey=0x%02X RoofKey=0x%02X RoofTime=%d RoofPanelTime=%d ApplyTo=%d, %u window entries",
+            g_measure, g_windowKey, g_roofKey, g_roofTimeMs, g_panelTimeMs, g_applyTo,
             static_cast<unsigned>(g_openValues.size()));
         Log("Config: ReloadKey 0x%02X, OpponentRoofs %d (open %d %%), SoundFollowGame %d, SoundDistance %.1f m",
             g_reloadKey, g_oppRoofs, g_oppRoofsOpen, g_soundFollowGame ? 1 : 0, g_soundDistance);

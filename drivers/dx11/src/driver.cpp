@@ -484,6 +484,7 @@ namespace dx11z
         }
         Log( "D3D11 device created, feature level %04X", static_cast<unsigned>(obtained) );
 
+        DecideHdr();
         if (!CreateShaders())
             return false;
 
@@ -491,13 +492,11 @@ namespace dx11z
         desc.Usage = D3D11_USAGE_DYNAMIC;
         desc.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
 
-        desc.ByteWidth = static_cast<UINT>(RAW_VERTICES * sizeof( TlVertex ));
-        desc.BindFlags = D3D11_BIND_VERTEX_BUFFER;
+        // One buffer for both, see UploadRing.
+        desc.ByteWidth = static_cast<UINT>(RING_BYTES);
+        desc.BindFlags = D3D11_BIND_VERTEX_BUFFER | D3D11_BIND_INDEX_BUFFER;
         m_Device->CreateBuffer( &desc, nullptr, m_VertexBuffer.Put() );
-
-        desc.ByteWidth = static_cast<UINT>(RAW_INDICES * sizeof( std::uint16_t ));
-        desc.BindFlags = D3D11_BIND_INDEX_BUFFER;
-        m_Device->CreateBuffer( &desc, nullptr, m_IndexBuffer.Put() );
+        m_IndexBuffer = m_VertexBuffer;
 
         desc.ByteWidth = static_cast<UINT>(CAR_REFL_VERTICES * sizeof( CarReflVertex ));
         desc.BindFlags = D3D11_BIND_VERTEX_BUFFER;
@@ -510,15 +509,18 @@ namespace dx11z
         desc.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
         desc.ByteWidth = sizeof( DrawConstants );
         m_Device->CreateBuffer( &desc, nullptr, m_DrawConstants.Put() );
+        CreateConstantRing();
         desc.ByteWidth = sizeof( PresentConstants );
         m_Device->CreateBuffer( &desc, nullptr, m_PresentConstants.Put() );
         desc.ByteWidth = sizeof( ClearConstants );
         m_Device->CreateBuffer( &desc, nullptr, m_ClearConstants.Put() );
-        desc.ByteWidth = 368; // MirrorConstants of the scene shader, also the constants of the reflection composite (9.14b: 368)
+        desc.ByteWidth = 528; // MirrorConstants of the scene shader, also the constants of the reflection composite (9.14b: 368, any angle: 432, sea waves: 528)
         m_Device->CreateBuffer( &desc, nullptr, m_MirrorConstants.Put() );
         desc.ByteWidth = 512; // CarReflectConstants (Paket B2: + g_CarDrop2, B50: + world up, B43: + front of the car, 15.3: + weather on the car, w5: + flow of the drops, 9.15b: + highlight, clearcoat, B36: + sky by direction, 15.3k: + least drop size, 15.3m: + far drops)
         m_Device->CreateBuffer( &desc, nullptr, m_CarReflConstants.Put() );
-        desc.ByteWidth = 1296; // AoConstants (shaders::AO; 9zd: + method, apply, fog, last camera, fog table)
+        desc.ByteWidth = 400; // CarLamps
+        m_Device->CreateBuffer( &desc, nullptr, m_CarLampConstants.Put() );
+        desc.ByteWidth = 1728; // AoConstants (shaders::AO; 9zd: + method, apply, fog, last camera, fog table; cars near the camera)
         m_Device->CreateBuffer( &desc, nullptr, m_AoConstants.Put() );
 
         D3D11_SAMPLER_DESC sampler = {};
@@ -565,12 +567,32 @@ namespace dx11z
         m_BatchIndices.reserve( BATCH_INDICES );
 
         // Full, so the first batch maps the new buffers with a discard.
-        m_VertexCursor = RAW_VERTICES;
-        m_IndexCursor = RAW_INDICES;
+        m_RingCursor = RING_BYTES;
         m_CarReflVertexCursor = CAR_REFL_VERTICES;
         m_CarReflIndexCursor = CAR_REFL_INDICES;
         InvalidatePipeline();
         return true;
+    }
+
+    // The ring for the draw constants needs constant buffers bound by range and appended to (Direct3D 11.1, Windows 8 and up);
+    // without them every change goes into the one small buffer.
+    void Driver::CreateConstantRing()
+    {
+        D3D11_FEATURE_DATA_D3D11_OPTIONS options = {};
+        const bool able = SUCCEEDED( m_Device->CheckFeatureSupport( D3D11_FEATURE_D3D11_OPTIONS, &options, sizeof( options ) ) ) &&
+            options.ConstantBufferOffsetting && options.MapNoOverwriteOnDynamicConstantBuffer && m_Context.HasRanges();
+        m_ConstantCursor = CONSTANT_RING_BYTES;
+        m_ConstantFirst = 0;
+        if (able && m_ConfigConstantRing != 0)
+        {
+            D3D11_BUFFER_DESC desc = {};
+            desc.Usage = D3D11_USAGE_DYNAMIC;
+            desc.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
+            desc.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
+            desc.ByteWidth = static_cast<UINT>(CONSTANT_RING_BYTES);
+            m_Device->CreateBuffer( &desc, nullptr, m_ConstantRing.Put() );
+        }
+        Log( "Draw constants: %s", m_ConstantRing ? "ring" : able ? "one buffer (ConstantRing 0)" : "one buffer (no Direct3D 11.1 ranges)" );
     }
 
     bool Driver::CreateShaders()
@@ -593,8 +615,16 @@ namespace dx11z
         auto build = [&] ( const char * source, std::size_t length, const char * entry, const char * profile, ComPtr<ID3DBlob> & blob,
             const D3D_SHADER_MACRO * defines = nullptr )
         {
+            std::vector<D3D_SHADER_MACRO> macros;
+            for (; defines != nullptr && defines->Name != nullptr; ++defines)
+                macros.push_back( *defines );
+            if (m_ReversedZ)
+                macros.push_back( { "REVERSED_Z", "1" } );
+            if (m_HdrActive)
+                macros.push_back( { "HDR_FRAME", "1" } );
+            macros.push_back( { nullptr, nullptr } );
             ComPtr<ID3DBlob> errors;
-            const HRESULT hr = compile( source, length, nullptr, defines, nullptr, entry, profile, D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, blob.Put(),
+            const HRESULT hr = compile( source, length, nullptr, macros.data(), nullptr, entry, profile, D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, blob.Put(),
                 errors.Put() );
 
             if (FAILED( hr ))
@@ -606,11 +636,17 @@ namespace dx11z
             return true;
         };
 
+        const std::string scene = std::string( shaders::DEPTH_COMMON ) + shaders::TRACK_SUN + shaders::SCENE;
+        const D3D_SHADER_MACRO loose[] = { { "LOOSE", "1" }, { nullptr, nullptr } }; // with the light for signs, crates, animals (loose_light.h)
+        const std::string car_reflect = std::string( shaders::DEPTH_COMMON ) + shaders::CAR_REFLECT;
+        const std::string present = std::string( shaders::DISPLAY_COMMON ) + shaders::PRESENT;
+        const std::string movie = std::string( shaders::DISPLAY_COMMON ) + shaders::MOVIE;
         ComPtr<ID3DBlob> vs;
         ComPtr<ID3DBlob> ps;
 
-        if (!build( shaders::SCENE, sizeof( shaders::SCENE ) - 1, "MainVS", "vs_4_0", vs ) ||
-            !build( shaders::SCENE, sizeof( shaders::SCENE ) - 1, "MainPS", "ps_4_0", ps ))
+        if (!build( scene.c_str(), scene.size(), "MainVS", "vs_4_0", vs ) ||
+            !(m_Device->GetFeatureLevel() >= D3D_FEATURE_LEVEL_11_0 ? build( scene.c_str(), scene.size(), "MainPS", "ps_5_0", ps, loose ) :
+                build( scene.c_str(), scene.size(), "MainPS", "ps_4_0", ps )))
         {
             return false;
         }
@@ -618,13 +654,21 @@ namespace dx11z
         m_Device->CreateVertexShader( vs->GetBufferPointer(), vs->GetBufferSize(), nullptr, m_SceneVs.Put() );
         m_Device->CreatePixelShader( ps->GetBufferPointer(), ps->GetBufferSize(), nullptr, m_ScenePs.Put() );
 
+        // Variant for smoke, dust and spray in the particle layer, without what they never use (OnlySprite): a quarter faster.
+        {
+            const D3D_SHADER_MACRO sprite[] = { { "SPRITE_PASS", "1" }, { nullptr, nullptr } };
+            ComPtr<ID3DBlob> ps_sprite;
+            if (build( scene.c_str(), scene.size(), "MainPS", "ps_4_0", ps_sprite, sprite ))
+                m_Device->CreatePixelShader( ps_sprite->GetBufferPointer(), ps_sprite->GetBufferSize(), nullptr, m_ScenePsSprite.Put() );
+        }
+
         // Variant for draws that cannot discard (no alpha test, no edge pass): forced early depth and stencil test, which the
         // discard in the shader otherwise holds back on some hardware. Needs shader model 5 (feature level 11).
         if (m_Device->GetFeatureLevel() >= D3D_FEATURE_LEVEL_11_0 && m_ConfigEarlyZ != 0)
         {
-            const D3D_SHADER_MACRO early[] = { { "EARLYZ", "1" }, { nullptr, nullptr } };
+            const D3D_SHADER_MACRO early[] = { { "EARLYZ", "1" }, { "LOOSE", "1" }, { nullptr, nullptr } };
             ComPtr<ID3DBlob> ps_early;
-            if (build( shaders::SCENE, sizeof( shaders::SCENE ) - 1, "MainPS", "ps_5_0", ps_early, early ))
+            if (build( scene.c_str(), scene.size(), "MainPS", "ps_5_0", ps_early, early ))
                 m_Device->CreatePixelShader( ps_early->GetBufferPointer(), ps_early->GetBufferSize(), nullptr, m_ScenePsEarly.Put() );
             Log( "Scene pixel shader with early depth test: %s", m_ScenePsEarly ? "built" : "not available" );
         }
@@ -640,8 +684,8 @@ namespace dx11z
 
         m_Device->CreateInputLayout( layout, static_cast<UINT>(std::size( layout )), vs->GetBufferPointer(), vs->GetBufferSize(), m_SceneLayout.Put() );
 
-        if (!build( shaders::PRESENT, sizeof( shaders::PRESENT ) - 1, "MainVS", "vs_4_0", vs ) ||
-            !build( shaders::PRESENT, sizeof( shaders::PRESENT ) - 1, "MainPS", "ps_4_0", ps ))
+        if (!build( present.c_str(), present.size(), "MainVS", "vs_4_0", vs ) ||
+            !build( present.c_str(), present.size(), "MainPS", "ps_4_0", ps ))
         {
             return false;
         }
@@ -650,9 +694,21 @@ namespace dx11z
         m_Device->CreatePixelShader( ps->GetBufferPointer(), ps->GetBufferSize(), nullptr, m_PresentPs.Put() );
 
         // Movies fall back to the game's own scaling when this one does not build.
-        if (build( shaders::MOVIE, sizeof( shaders::MOVIE ) - 1, "MainPS", "ps_4_0", ps ))
+        if (build( movie.c_str(), movie.size(), "MainPS", "ps_4_0", ps ))
         {
             m_Device->CreatePixelShader( ps->GetBufferPointer(), ps->GetBufferSize(), nullptr, m_MoviePs.Put() );
+        }
+
+        // HDR: the same two into the back buffer, for the display.
+        if (m_HdrActive)
+        {
+            const D3D_SHADER_MACRO display[] = { { "TO_HDR10", "1" }, { nullptr, nullptr } };
+            if (!build( present.c_str(), present.size(), "MainPS", "ps_4_0", ps, display ))
+                return false;
+            m_Device->CreatePixelShader( ps->GetBufferPointer(), ps->GetBufferSize(), nullptr, m_PresentHdrPs.Put() );
+            if (!build( movie.c_str(), movie.size(), "MainPS", "ps_4_0", ps, display ))
+                return false;
+            m_Device->CreatePixelShader( ps->GetBufferPointer(), ps->GetBufferSize(), nullptr, m_MovieHdrPs.Put() );
         }
 
         if (!build( shaders::CLEAR, sizeof( shaders::CLEAR ) - 1, "MainVS", "vs_4_0", vs ) ||
@@ -665,22 +721,40 @@ namespace dx11z
         m_Device->CreatePixelShader( ps->GetBufferPointer(), ps->GetBufferSize(), nullptr, m_ClearPs.Put() );
 
         // Water reflections (B15), optional: without them the game runs as before.
-        if (build( shaders::SCENE, sizeof( shaders::SCENE ) - 1, "MirrorVS", "vs_4_0", vs ))
+        if (build( scene.c_str(), scene.size(), "MirrorVS", "vs_4_0", vs ))
         {
             m_Device->CreateVertexShader( vs->GetBufferPointer(), vs->GetBufferSize(), nullptr, m_MirrorVs.Put() );
         }
         // '[Water] ReflectionSimpleShader' (9.13d): the scene shader without its light loops for the mirrored draws.
         const D3D_SHADER_MACRO mirror_pass[] = { { "MIRROR_PASS", "1" }, { nullptr, nullptr } };
-        if (build( shaders::SCENE, sizeof( shaders::SCENE ) - 1, "MainPS", "ps_4_0", ps, mirror_pass ))
+        if (build( scene.c_str(), scene.size(), "MainPS", "ps_4_0", ps, mirror_pass ))
         {
             m_Device->CreatePixelShader( ps->GetBufferPointer(), ps->GetBufferSize(), nullptr, m_MirrorPs.Put() );
         }
+        const D3D_SHADER_MACRO mirror_solid[] = { { "MIRROR_PASS", "1" }, { "MIRROR_SOLID", "1" }, { nullptr, nullptr } };
+        if (build( scene.c_str(), scene.size(), "MainPS", "ps_4_0", ps, mirror_solid ))
+        {
+            m_Device->CreatePixelShader( ps->GetBufferPointer(), ps->GetBufferSize(), nullptr, m_MirrorSolidPs.Put() );
+        }
+        CreateWaterTrack( [&build]( const char * source, std::size_t length, const char * entry, const char * profile, ComPtr<ID3DBlob> & blob )
+        {
+            return build( source, length, entry, profile, blob );
+        } );
         if (build( shaders::REFLECT, sizeof( shaders::REFLECT ) - 1, "MainVS", "vs_4_0", vs ) &&
             build( shaders::REFLECT, sizeof( shaders::REFLECT ) - 1, "MainPS", "ps_4_0", ps ))
         {
             m_Device->CreateVertexShader( vs->GetBufferPointer(), vs->GetBufferSize(), nullptr, m_ReflCompositeVs.Put() );
             m_Device->CreatePixelShader( ps->GetBufferPointer(), ps->GetBufferSize(), nullptr, m_ReflCompositePs.Put() );
         }
+        const D3D_SHADER_MACRO sea_waves[] = { { "SEA_WAVES", "1" }, { nullptr, nullptr } };
+        if (build( shaders::REFLECT, sizeof( shaders::REFLECT ) - 1, "MainPS", "ps_4_0", ps, sea_waves ))
+        {
+            m_Device->CreatePixelShader( ps->GetBufferPointer(), ps->GetBufferSize(), nullptr, m_ReflSeaPs.Put() );
+        }
+        CreateSeaWaves( [&build]( const char * source, std::size_t length, const char * entry, const char * profile, ComPtr<ID3DBlob> & blob )
+        {
+            return build( source, length, entry, profile, blob );
+        } );
         if (build( shaders::REFLECT_PACK, sizeof( shaders::REFLECT_PACK ) - 1, "MainPS", "ps_4_0", ps ))
         {
             m_Device->CreatePixelShader( ps->GetBufferPointer(), ps->GetBufferSize(), nullptr, m_ReflPackPs.Put() );
@@ -692,8 +766,8 @@ namespace dx11z
         }
 
         // Car reflections (PLAN.md 9.12b), optional as well.
-        if (build( shaders::CAR_REFLECT, sizeof( shaders::CAR_REFLECT ) - 1, "MainVS", "vs_4_0", vs ) &&
-            build( shaders::CAR_REFLECT, sizeof( shaders::CAR_REFLECT ) - 1, "MainPS", "ps_4_0", ps ))
+        if (build( car_reflect.c_str(), car_reflect.size(), "MainVS", "vs_4_0", vs ) &&
+            build( car_reflect.c_str(), car_reflect.size(), "MainPS", "ps_4_0", ps ))
         {
             m_Device->CreateVertexShader( vs->GetBufferPointer(), vs->GetBufferSize(), nullptr, m_CarReflVs.Put() );
             m_Device->CreatePixelShader( ps->GetBufferPointer(), ps->GetBufferSize(), nullptr, m_CarReflPs.Put() );
@@ -765,6 +839,23 @@ namespace dx11z
             m_Device->CreatePixelShader( ps->GetBufferPointer(), ps->GetBufferSize(), nullptr, m_AoDepthMipPs.Put() );
         if (build( shaders::AO, sizeof( shaders::AO ) - 1, "UpsamplePS", "ps_5_0", ps ))
             m_Device->CreatePixelShader( ps->GetBufferPointer(), ps->GetBufferSize(), nullptr, m_AoUpsamplePs.Put() );
+        // Shadows of the sun ('[SunShadows]').
+        CreateSunShadows( [&build]( const char * source, std::size_t length, const char * entry, const char * profile, ComPtr<ID3DBlob> & blob )
+        {
+            return build( source, length, entry, profile, blob );
+        } );
+        CreateLeaves( [&build]( const char * source, std::size_t length, const char * entry, const char * profile, ComPtr<ID3DBlob> & blob )
+        {
+            return build( source, length, entry, profile, blob );
+        } );
+        CreateSunDisc( [&build]( const char * source, std::size_t length, const char * entry, const char * profile, ComPtr<ID3DBlob> & blob )
+        {
+            return build( source, length, entry, profile, blob );
+        } );
+        CreateParticleLayer( [&build]( const char * source, std::size_t length, const char * entry, const char * profile, ComPtr<ID3DBlob> & blob )
+        {
+            return build( source, length, entry, profile, blob );
+        } );
         // '[Dx11] SkyEdgeFill' (B32).
         if (build( shaders::SKY_EDGE, sizeof( shaders::SKY_EDGE ) - 1, "ColumnPS", "ps_4_0", ps ))
             m_Device->CreatePixelShader( ps->GetBufferPointer(), ps->GetBufferSize(), nullptr, m_SkyEdgeColumnPs.Put() );
@@ -851,6 +942,8 @@ namespace dx11z
 
         ReleaseFrame();
         m_BackBufferView.Reset();
+        m_PresentHdrPs.Reset();
+        m_MovieHdrPs.Reset();
 
         if (m_SwapChain)
         {
@@ -869,6 +962,7 @@ namespace dx11z
         m_SceneVs.Reset();
         m_ScenePs.Reset();
         m_ScenePsEarly.Reset();
+        m_ScenePsSprite.Reset();
         m_SceneLayout.Reset();
         m_PresentVs.Reset();
         m_PresentPs.Reset();
@@ -886,6 +980,8 @@ namespace dx11z
         m_ClearPs.Reset();
         m_MirrorVs.Reset();
         m_MirrorPs.Reset();
+        m_MirrorSolidPs.Reset();
+        ReleaseWaterTrack( true );
         m_CarReflDownPs.Reset();
         m_CarReflResolveView.Reset();
         m_CarReflResolve.Reset();
@@ -925,6 +1021,7 @@ namespace dx11z
         m_SkyEdgeRaster.Reset();
         m_SkyEdgeState = 0;
         m_ReflCompositePs.Reset();
+        ReleaseSeaWaves();
         m_ReflPackPs.Reset();
         m_ReflPackMsPs.Reset();
         m_ReflMaskRtv.Reset();
@@ -996,10 +1093,16 @@ namespace dx11z
         m_ReflWater.clear();
         m_ReflWaterHash.clear();
         m_DrawConstants.Reset();
+        m_ConstantRing.Reset();
         m_PresentConstants.Reset();
         m_ClearConstants.Reset();
         m_VertexBuffer.Reset();
         m_IndexBuffer.Reset();
+        ReleaseSunShadows();
+        m_SunDisc = {};
+        ReleaseSpriteLight();
+        ReleaseLeaves();
+        ReleaseParticleLayer();
         m_CarReflVertexBuffer.Reset();
         m_CarReflIndexBuffer.Reset();
         m_CarReflPending.clear();

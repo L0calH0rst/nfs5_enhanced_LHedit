@@ -120,6 +120,13 @@ namespace nfs5::game
         inline constexpr std::size_t OBJECT_HIT_ZONE_FRONT = 0x0A;
         inline constexpr std::size_t OBJECT_HIT_ZONE_REAR = 0x1F;
 
+        // Sim_ImpactYawKick( car, speed into the wall, normal ): sets the yaw rate of the car after a contact with a wall
+        // or a round obstacle.
+        inline constexpr Site IMPACT_YAW_KICK =
+        {
+            0x00493F10, "D9 44 24 08 D8 1D 3C 24 5B 00 56 8B 74 24 08 C7 86 34 04 00 00 00 00 00 00"
+        };
+
         // 'THRASH_opendll' returns nonzero on success.
         inline constexpr Site THRASH_OPEN_DLL =
         {
@@ -334,6 +341,102 @@ namespace nfs5::game
         // EA file layer handle table, 32 byte entries, count at 'FILE_TABLE_COUNT'.
         inline constexpr GameAddr FILE_TABLE = 0x006AF084;
         inline constexpr GameAddr FILE_TABLE_COUNT = 0x006AF080;
+    }
+
+    // Race camera turned with the right stick.
+    namespace camera
+    {
+        // The only call of 'Game_CamView' [464F80], cdecl with the player, the view and '1' for the mirror.
+        inline constexpr Site VIEW_CALL =
+        {
+            0x004611AF, "E8 CC 3D 00 00 83 C4 0C C3"
+        };
+
+        // The only call of 'Game_CamCycle' [465A60], cdecl with the player. The race loop makes it for a new press of
+        // action 23, the camera key of the keyboard and of the pad, not in a replay.
+        inline constexpr Site CYCLE_CALL =
+        {
+            0x00415AF2, "E8 69 FF 04 00 83 C4 04 53 6A 16"
+        };
+
+        // The only call of 'Game_CamListener' [4654A0], cdecl with the player, the listener [655E50] and the address of the
+        // pointer to its velocity. 'Snd_RaceTick' makes it before all sounds of the race, the pushes are part of the check.
+        inline constexpr Site LISTENER_SITE =
+        {
+            0x004A8144, "68 44 5E 65 00 68 50 5E 65 00 6A 00 E8 ? ? ? ? A1 98 7C 65 00"
+        };
+
+        inline constexpr std::size_t LISTENER_CALL = 0x0C;
+
+        // Wall checks of 'Game_CamView', cdecl with the player and the position. 'Game_CamCollideEdges'
+        // tests the edge lines of the track, 'Game_CamCollideWorld' the walls.
+        inline constexpr Site COLLIDE_EDGES =
+        {
+            0x004649E0, "83 EC 4C 53 55 57 8B 7C 24 60"
+        };
+
+        inline constexpr Site COLLIDE_WORLD =
+        {
+            0x00464500, "81 EC 98 00 00 00 8B 84 24 9C 00 00 00"
+        };
+
+        // 'Trk_GetGroundHeight', cdecl, height of the surface nearest to a point, '0' when there is none.
+        inline constexpr Site GROUND_HEIGHT =
+        {
+            0x00474540, "83 EC 30 53 57 8B 7C 24 3C 33 DB"
+        };
+
+        // 3x3 transpose, cdecl source and target.
+        inline constexpr Site TRANSPOSE =
+        {
+            0x00532A00, "8B 44 24 04 8B 4C 24 08 8B 10 D9 40 04"
+        };
+
+        // Vectors times a 3x3 matrix, cdecl count, vectors, matrix and target.
+        inline constexpr Site TRANSFORM =
+        {
+            0x00532A40, "8B 44 24 0C 56 57 50 E8"
+        };
+
+        // Rotation and position of a 4x4 matrix object, thiscall.
+        inline constexpr Site MATRIX_SET_ROTATION =
+        {
+            0x00466280, "83 EC 0C 53 8B D9 56 8B 74 24 18"
+        };
+
+        inline constexpr Site MATRIX_SET_POSITION =
+        {
+            0x00466220, "83 EC 0C 8B 54 24 10 8D 41 54"
+        };
+
+        // 'R3DObject::Draw', thiscall with one argument. Leaves out the driver in the inside view while a
+        // look key is held.
+        inline constexpr Site OBJECT_DRAW =
+        {
+            0x00444E00, "A1 28 B9 65 00 53 32 DB 56 85 C0 57 8B F1"
+        };
+
+        inline constexpr GameAddr LOOK_KEY_HELD = 0x005E99B0;
+
+        // Camera block [CAMERA_BLOCKS], position before the wall checks and camera type, a 'short'.
+        inline constexpr std::size_t BLOCK_POSITION = 0x24;
+        inline constexpr std::size_t BLOCK_TYPE = 0xBC;
+
+        // Below '2' in a race, from '2' on in a replay.
+        inline constexpr GameAddr REPLAY_STATE = 0x005E99F4;
+
+        // '1' with two players on one computer.
+        inline constexpr GameAddr COMM_MODE = 0x00657404;
+
+        // Binding words of the driving controls and of the other actions.
+        inline constexpr GameAddr PLAYER_BINDINGS = 0x005E9668;
+        inline constexpr std::size_t PLAYER_BINDING_COUNT = 0x50;
+        inline constexpr GameAddr ACTION_BINDINGS = 0x005E98E8;
+        inline constexpr std::size_t ACTION_BINDING_COUNT = 32;
+
+        // Inside the action table, in this order: look behind, left, right and forward.
+        inline constexpr std::size_t LOOK_BINDING_FIRST = 19;
+        inline constexpr std::size_t LOOK_BINDING_COUNT = 4;
     }
 
     // DirectInput controller layer, 'input.c' of the game.

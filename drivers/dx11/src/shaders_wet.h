@@ -23,7 +23,7 @@ cbuffer WetConstants : register( b0 )
     float4 g_Size; // xy render size, z near plane n of z = 1 - n / w, w pixels per 1080 lines
     float4 g_Up; // xyz up of the world in view space, w strength
     float4 g_Ssr; // x 1 = march the ray, y steps, z longest ray (m), w blur
-    float4 g_Debug; // x test view (3 reflection alone, 4 hits green, sky blue, 5 puddles), y radius of the normal average (m, 0 = off)
+    float4 g_Debug; // x test view (3 reflection alone, 4 hits green, sky blue, 5 puddles), y radius of the normal average (m, 0 = off), z darkness (0 = day, 1 = night)
     float4 g_CamRight; // xyz right of the camera in the world, w puddle cover (0 = none, 1 = nearly all)
     float4 g_CamUp; // xyz up of the camera in the world, w size of the puddles (m)
     float4 g_CamFwd; // xyz forward of the camera in the world, w strength of the light streaks
@@ -44,8 +44,8 @@ SamplerState g_Sampler : register( s0 );
 // Distance along the view axis; the cleared depth (sky) is very far.
 float WAt( int2 p )
 {
-    float z = g_Depth.Load( int3( clamp( p, int2( 0, 0 ), int2( g_Size.xy ) - 1 ), 0 ) );
-    return z >= 0.99999 ? 1e6 : g_Size.z / max( 1.0 - z, 1e-7 );
+    float d = g_Depth.Load( int3( clamp( p, int2( 0, 0 ), int2( g_Size.xy ) - 1 ), 0 ) );
+    return d <= 1e-5 ? 1e6 : g_Size.z / max( d, 1e-7 );
 }
 
 float3 ViewFrom( float2 pixel, float w )
@@ -287,6 +287,27 @@ float4 Trace( float3 origin, float3 direction, float3 normal, float jitter )
     return result;
 }
 
+float Peak( float3 colour )
+{
+    return max( colour.r, max( colour.g, colour.b ) );
+}
+
+// 1 = a lamp: nearly full and much brighter than the picture around it. A wall in the light is as bright, but so is what lies
+// next to it: without this a bright orange house counted as a lamp and drew red streaks over the road.
+float LampShare( float3 colour, float2 uv )
+{
+    float around = Peak( g_Frame.SampleLevel( g_Sampler, uv, 5.0 + log2( max( g_Size.w, 0.5 ) ) ).rgb );
+    float peak = Peak( colour );
+    return smoothstep( 0.6, 1.0, peak ) * smoothstep( 0.25, 0.5, peak - around );
+}
+
+// What of a premultiplied colour is brighter than 'limit', in the hue of the colour (cut off per channel, orange became red).
+float3 Excess( float4 colour, float limit )
+{
+    float peak = Peak( colour.rgb );
+    return colour.rgb * ( max( peak - limit * colour.a, 0.0 ) / max( peak, 1e-4 ) );
+}
+
 struct TraceOut
 {
     float4 m_Reflection : SV_Target0;
@@ -305,11 +326,10 @@ TraceOut TracePS( float4 position : SV_Position )
     float3 normal = SmoothNormal( origin, w, normalize( ground.xyz ) );
     // Puddles lie level: their normal is the up of the world.
     float puddle = Puddle( origin, w, RoadShare( p + 1.0, w ) ) * ground.a;
-    normal = normalize( lerp( normal, g_Up.xyz, puddle ) );
     float3 eye = normalize( origin );
-    float facing = saturate( -dot( eye, normal ) );
-    // Schlick for a rough surface: it never gets as bright as a mirror along the road. Water is.
-    float fresnel = lerp( 0.04 + 0.51 * pow( saturate( 1.0 - facing ), 5.0 ), WaterFresnel( facing ), puddle );
+    // Schlick for a rough surface: it never gets as bright as a mirror along the road. Water is, MainPS adds that at full size.
+    float fresnel = 0.04 + 0.51 * pow( saturate( 1.0 + dot( eye, normal ) ), 5.0 );
+    normal = normalize( lerp( normal, g_Up.xyz, puddle ) );
 
     float3 direction = reflect( eye, normal );
     float4 reflection = FarColour( direction );
@@ -321,8 +341,8 @@ TraceOut TracePS( float4 position : SV_Position )
         if ( hit.w > 0.0 )
         {
             float3 colour = g_Frame.SampleLevel( g_Sampler, hit.xy / g_Size.xy, 1.0 ).rgb;
-            // Lamps are brighter than the frame can hold: what is nearly full counts double, so they still show after the blur.
-            colour *= 1.0 + smoothstep( 0.6, 1.0, max( colour.r, max( colour.g, colour.b ) ) );
+            // Lamps are brighter than the frame can hold: they count double, so they still show after the blur.
+            colour *= 1.0 + LampShare( colour, hit.xy / g_Size.xy );
             // Nothing far found: the hit alone, with its own share.
             reflection = float4( lerp( reflection.rgb, colour, reflection.a > 0.0 ? hit.w : 1.0 ), max( reflection.a, hit.w ) );
         }
@@ -330,6 +350,23 @@ TraceOut TracePS( float4 position : SV_Position )
     o.m_Reflection = float4( reflection.rgb * reflection.a, reflection.a );
     o.m_Info = float4( hit.z * hit.w, hit.w, fresnel, 1.0 );
     return o;
+}
+
+// The reflection blurred up and down; a = 1 where enough of it was found.
+float4 Blurred( float2 place, float radius )
+{
+    float level = clamp( log2( radius * 0.5 ), 0.0, 5.0 );
+    float4 sum = float4( 0.0, 0.0, 0.0, 0.0 );
+    [unroll] for ( int i = 0; i < 9; ++i )
+    {
+        float at = ( i - 4 ) * 0.25;
+        float weight = exp( -2.0 * at * at ) - 0.1;
+        float2 side = float2( 0.5 * radius, 0.0 );
+        float2 pixel = place + float2( 0.0, at * 3.0 * radius );
+        sum += weight * g_Reflection.SampleLevel( g_Sampler, ( pixel + side ) / g_Size.xy, level );
+        sum += weight * g_Reflection.SampleLevel( g_Sampler, ( pixel - side ) / g_Size.xy, level );
+    }
+    return float4( sum.rgb / max( sum.a, 1e-4 ), saturate( sum.a * 2.0 ) );
 }
 
 float4 MainPS( float4 position : SV_Position ) : SV_Target
@@ -343,50 +380,53 @@ float4 MainPS( float4 position : SV_Position ) : SV_Target
     float3 origin = ViewAt( int2( position.xy ) );
     // The puddle again at full size: sharp edges, the fresnel of water inside.
     float puddle = Puddle( origin, w, RoadShare( position.xy, w ) ) * level_share;
-    float fresnel = lerp( info.b / info.a, WaterFresnel( saturate( -dot( normalize( origin ), g_Up.xyz ) ) ), puddle );
+    float facing = saturate( -dot( normalize( origin ), g_Up.xyz ) );
+    float water_fresnel = WaterFresnel( facing );
+    float rough_fresnel = info.b / info.a;
     float fade = level_share * saturate( ( 400.0 - w ) / 200.0 );
-    float strength = g_Up.w * fresnel * fade;
 
     // How far the things around are from the road: also just outside of their outline, so it softens on both sides.
     float4 around = g_Info.SampleLevel( g_Sampler, uv, 4.0 ) + 0.1 * g_Info.SampleLevel( g_Sampler, uv, 6.0 );
     float metres = ( around.r + 0.0003 ) / ( around.g + 0.0003 ); // without a hit around 1 m, no step in between
-    float radius = clamp( g_Ssr.w * ( 0.02 + 0.045 * metres ) * Focal() / w * lerp( 1.0, 0.15, puddle ), 1.0, 40.0 * g_Size.w );
-    float level = clamp( log2( radius * 0.5 ), 0.0, 5.0 );
-    float4 sum = float4( 0.0, 0.0, 0.0, 0.0 );
-    [unroll] for ( int i = 0; i < 9; ++i )
-    {
-        float at = ( i - 4 ) * 0.25;
-        float weight = exp( -2.0 * at * at ) - 0.1;
-        float2 side = float2( 0.5 * radius, 0.0 );
-        float2 pixel = position.xy + float2( 0.0, at * 3.0 * radius );
-        sum += weight * g_Reflection.SampleLevel( g_Sampler, ( pixel + side ) / g_Size.xy, level );
-        sum += weight * g_Reflection.SampleLevel( g_Sampler, ( pixel - side ) / g_Size.xy, level );
-    }
-    float3 reflection = sum.rgb / max( sum.a, 1e-4 );
-    strength *= saturate( sum.a * 2.0 );
+    float wide = g_Ssr.w * ( 0.02 + 0.045 * metres ) * Focal() / w;
+    // Asphalt and water apart, blended at the end: with one picture for both, the edge of a puddle had the strength of water
+    // with the wide blur of asphalt, and the sky around dark things made a pale rim.
+    float4 rough = puddle < 0.99 ? Blurred( position.xy, clamp( wide, 1.0, 40.0 * g_Size.w ) ) : float4( 0.0, 0.0, 0.0, 0.0 );
+    float4 water = puddle > 0.01 ? Blurred( position.xy, clamp( wide * 0.15, 1.0, 40.0 * g_Size.w ) ) : float4( 0.0, 0.0, 0.0, 0.0 );
+    float3 reflection = lerp( rough.rgb, water.rgb, puddle );
 
     // The grain of the asphalt breaks the reflection: the pixel against its surroundings.
     const float3 luminance = float3( 0.299, 0.587, 0.114 );
     float here = dot( g_Full.Load( int3( int2( position.xy ), 0 ) ).rgb, luminance );
     float mean = dot( g_Frame.SampleLevel( g_Sampler, uv, 3.0 ).rgb, luminance );
-    strength *= lerp( clamp( ( here + 0.03 ) / ( mean + 0.03 ), 0.5, 1.4 ), 1.0, puddle );
+    float gloss = g_Up.w * fade;
+    float rough_strength = gloss * rough_fresnel * rough.a * clamp( ( here + 0.03 ) / ( mean + 0.03 ), 0.5, 1.4 );
+    float water_strength = gloss * water_fresnel * water.a;
+    float strength = lerp( rough_strength, water_strength, puddle );
 
     // Light streaks: only what is brighter than the frame can hold (lamps count double in TracePS), drawn out up and down
-    // the screen, longer towards the camera. Short in puddles, they are a mirror.
+    // the screen, longer towards the camera. Short in puddles, they are a mirror. By day weaker and only from what counts
+    // double: the daylight on the road outshines them, and white walls and clouds fill the frame without being lamps.
     float3 streak = float3( 0.0, 0.0, 0.0 );
     if ( g_CamFwd.w > 0.0 )
     {
         float step = 9.0 * g_Size.w * g_CamFwd.w;
+        float limit = lerp( 1.0, 0.85, g_Debug.z );
         float total = 0.0;
-        [unroll] for ( int k = 1; k <= 6; ++k )
+        // One smooth slope through the lamp itself down to nothing at both ends, the lookups closer than the texels: six on each
+        // side without the middle left a gap at the lamp, a step below it, cut ends and small lamps as rows of dots.
+        const float GAP = 0.42;
+        float level = log2( max( step * GAP * 0.8, 1.0 ) ); // the gap is 0.6 texels
+        [unroll] for ( int k = -16; k <= 16; ++k )
         {
-            float weight = exp( -0.4 * k );
-            float4 below = g_Reflection.SampleLevel( g_Sampler, ( position.xy + float2( 0.0, k * step ) ) / g_Size.xy, 2.0 );
-            float4 above = g_Reflection.SampleLevel( g_Sampler, ( position.xy - float2( 0.0, k * step ) ) / g_Size.xy, 2.0 );
-            streak += weight * ( max( below.rgb - 0.85 * below.a, 0.0 ) + 0.6 * max( above.rgb - 0.85 * above.a, 0.0 ) );
-            total += 1.6 * weight;
+            float at = k * GAP;
+            float ends = k / 17.0;
+            float weight = exp( k > 0 ? -0.4 * at : 0.667 * at );
+            float4 there = g_Reflection.SampleLevel( g_Sampler, ( position.xy + float2( 0.0, at * step ) ) / g_Size.xy, level );
+            streak += weight * ( 1.0 - ends * ends ) * Excess( there, limit );
+            total += 0.8 * weight; // as bright as before
         }
-        streak *= 2.5 * g_CamFwd.w * g_Up.w * fade * ( 1.0 - 0.7 * puddle ) / total;
+        streak *= lerp( 0.9, 2.5, g_Debug.z ) * g_CamFwd.w * g_Up.w * fade * ( 1.0 - 0.7 * puddle ) / total;
     }
 
     if ( g_Debug.x > 4.5 )
@@ -398,8 +438,9 @@ float4 MainPS( float4 position : SV_Position ) : SV_Target
     // Light on top of the road: the head lights on it keep their full strength, dark things take nothing away. Water in a
     // puddle covers the road below it a little, more where it mirrors much. Not more: at night the head lights are nearly
     // all the light on the road: 0.15 + 0.6 stood out too much, 0.03 + 0.2 was nearly invisible (tests 2026-12-20).
-    float cover = puddle * ( 0.07 + 0.35 * saturate( strength ) );
-    return float4( reflection * saturate( strength ) + streak, cover );
+    float cover = puddle * ( 0.07 + 0.35 * saturate( water_strength ) );
+    float3 light = lerp( rough.rgb * saturate( rough_strength ), water.rgb * saturate( water_strength ), puddle );
+    return float4( light + streak, cover );
 }
 )hlsl";
 }

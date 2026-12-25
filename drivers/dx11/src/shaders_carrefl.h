@@ -62,10 +62,11 @@ cbuffer CarReflectConstants : register( b0 )
     float4 g_CarFlow; // w5: xyz distance the drops of this car have crept (space of the part, m, wrapped), w speed of the car m/s
     float4 g_CarFlowDir; // xyz direction of travel in the space of the part, w brightness of the snow ('[Weather] CarSnowBright', w8)
     float4 g_CarFlowView; // xyz direction of travel in view space
-    float4 g_Highlight; // 9.15b: x boost of bright reflections ('[CarReflections] HighlightBoost', 0 = off), y brightness from which
+    float4 g_Highlight; // 9.15b: x boost of bright reflections ('[CarReflections] HighlightBoost', 0 = off), y brightness from which, w scale of the depth over rhw (SceneDepth)
+                        // z glass only: 'GlassSkyBoost' (0 = paint), below 0 = glass of the cockpit pass, the older highlight rule
     float4 g_Coat; // 9.15b clearcoat: x 1 = on, y strength of the base coat, z its extra blur levels, w how much it takes the paint colour
     float4 g_EnvX; // B36 sky by direction: view -> world x, w 1 = t3 is the sky panorama
-    float4 g_EnvY; // view -> world y (height)
+    float4 g_EnvY; // view -> world y (height), w offset of the depth over rhw (SceneDepth)
     float4 g_EnvZ; // view -> world z
     float4 g_CarFront; // xyz front of the car in view space (-z of the part), w snow on faces pointing forward ('[Weather] CarSnowFront')
     float4 g_CarDrop; // x Paket B: 2 = a glass part, + 1 = beads on glass refract ('[Weather] CarDropGlass'; was 15.3k 'CarDropMinPixels'),
@@ -76,6 +77,13 @@ cbuffer CarReflectConstants : register( b0 )
     float4 g_CarDrop2; // Paket B2: x shine of beads on paint against glass ('[Weather] CarDropPaintShine'), y contrast after the
                        // brightness of paint and surroundings ('CarDropContrast'), z dark specks far away ('CarDropSpecks'),
                        // w warp of the bead grid ('CarDropRandom'); g_CarDrop.x + 4 = glass seen from inside the car (cockpit)
+};
+
+// '[CarReflections] TrackLamps': the lamps of the track around the camera. The frame copy only has those that are in the picture.
+cbuffer CarLamps : register( b1 )
+{
+    float4 g_CarLampInfo; // x number, y strength of their mirror image, z strength of their light on the paint
+    float4 g_CarLamps[24]; // two each: place in view space, 1 / reach squared; colour
 };
 
 // Weather on the car: a hash per cell of the position in the space of the part (w3; stable on the car, not mirrored like
@@ -148,13 +156,20 @@ float DropLayer( float2 q, float aaCell, float chance, float slide, float down, 
     float2 hp = float2( DropUnit( hd4 ), DropUnit( DropNext( hd4 ) ) );
     // Streaks (w9): not every drop is drawn out the same, streaking drops are fewer.
     float own = stretch * ( h3 < 0.3 ? 0.0 : ( h3 - 0.3 ) * ( h3 - 0.3 ) * 4.0 );
-    float present = step( h, chance * ( 1.0 - 0.4 * saturate( own / 3.0 ) ) ) * smoothstep( 0.0, 0.04, life ) *
-                    ( 1.0 - smoothstep( 0.85, 1.0, life ) );
+    // Drying (2026-12-24): no hard threshold. When the density sinks (rain stops, tunnel) each bead shrinks to 55 % and
+    // fades around its own threshold, so they go one after the other in a random order; they grow in the same way. The
+    // band lies evenly around the old threshold, the number of beads in steady rain stays about the same. Over its life a
+    // bead grows in over the first 10 % (0.5 to 1.2 s) and shrinks and fades over the last 25 % (was 4 % and 15 %).
+    float limit = chance * ( 1.0 - 0.4 * saturate( own / 3.0 ) );
+    float keep = saturate( ( limit * 1.2 - h ) / max( limit * 0.4, 1e-4 ) );
+    float present = keep * smoothstep( 0.0, 0.1, life ) * ( 1.0 - smoothstep( 0.75, 1.0, life ) );
     float radius = ( rMin + ( rMax - rMin ) * h2 * h2 ) * ( 1.0 - 0.3 * slide ) / ( 1.0 + 0.3 * own );
     // Anywhere the bead fits into its cell (w11 kept the centre in the middle half: a grid to be seen with dense beads).
     float2 extent = float2( radius, radius * ( 1.0 + 0.7 * slide ) );
     float2 centre = extent + ( 1.0 - 2.0 * extent ) * hp;
     centre.y = clamp( centre.y + down * slide * ( life - 0.5 ) * 0.3, extent.y, 1.0 - extent.y );
+    // The place comes from the full radius (a shrinking bead stays where it is), the drawn size shrinks with present.
+    radius *= lerp( 0.55, 1.0, present );
     rel = ( frac( q ) - centre ) / radius;
     rel.y /= 1.0 + slide * 0.7;
     float ra = dot( rel, along );
@@ -211,7 +226,7 @@ PixelIn MainVS( VertexIn input )
     float2 ndc;
     ndc.x = ( input.m_Position.x + g_Target.x ) * g_Target.z * 2.0 - 1.0;
     ndc.y = 1.0 - ( input.m_Position.y + g_Target.y ) * g_Target.w * 2.0;
-    output.m_Position = float4( ndc * w, saturate( input.m_Position.z ) * w, w );
+    output.m_Position = float4( ndc * w, SceneDepth( input.m_Position.z, rhw, float2( g_Highlight.w, g_EnvY.w ), 0.0 ) * w, w );
     output.m_View = input.m_View;
     output.m_Normal = input.m_Normal;
     output.m_Uv = input.m_Uv;
@@ -247,7 +262,7 @@ float4 MainPS( PixelIn input ) : SV_Target
     if ( g_Forward.w >= 0.0 && !dropInside )
         clip( alpha - g_Forward.w );
     // B34: g_Glass.z above 0 = the car's glass texture on a body part (windows of most cars): its see-through texels reflect
-    // as glass (g_Glass.z strength, g_Glass.w share head on), its opaque frame not at all. On any other texture the half
+    // as glass (g_Glass.z strength, g_Glass.w share head on, g_Shape.x exponent), its opaque frame not at all. On any other texture the half
     // transparent texels stay cut: there they are only the soft rims of door handles, lamps and decals.
     bool glass_pixel = false;
     if ( g_Glass.x >= 0.0 && g_Glass.y == 0.0 )
@@ -336,7 +351,7 @@ float4 MainPS( PixelIn input ) : SV_Target
         strength *= lerp( g_Up.w, 1.0, saturate( upward * 4.0 + 1.0 ) );
     }
 
-    float fresnel = glass_pixel ? g_Glass.w + ( 1.0 - g_Glass.w ) * pow( 1.0 - facing, 3.0 )
+    float fresnel = glass_pixel ? g_Glass.w + ( 1.0 - g_Glass.w ) * pow( 1.0 - facing, g_Shape.x )
                                 : g_Params.y + ( 1.0 - g_Params.y ) * pow( 1.0 - facing, g_Shape.x );
 
     if ( g_Params.w == 1.0 )
@@ -349,9 +364,14 @@ float4 MainPS( PixelIn input ) : SV_Target
     // Highlights (9.15b, '[CarReflections] HighlightBoost'/'HighlightThreshold'): what is brighter than the threshold (lamps,
     // bright sky, the sun) is boosted and covers more of the paint; the dark ground stays as it was.
     float luma = dot( colour, float3( 0.2126, 0.7152, 0.0722 ) );
-    float highlight = max( luma - g_Highlight.y, 0.0 ) * g_Highlight.x;
-    // B34: on glass the sky has its own boost below; both together turned a bright sky into a fully covered, white window.
+    // Glass (2026-12-25): only what is brighter than the sky in that direction is a highlight (lamps, the sun). The day sky
+    // seen in the frame is above the threshold itself; boosted, a window showed it as bright as the sky beside it.
+    float highlight_from = g_Highlight.y;
     if ( g_Highlight.z > 0.0 )
+        highlight_from = max( highlight_from, dot( sky_seen, float3( 0.2126, 0.7152, 0.0722 ) ) );
+    float highlight = max( luma - highlight_from, 0.0 ) * g_Highlight.x;
+    // B34: on glass the sky has its own boost below; both together turned a bright sky into a fully covered, white window.
+    if ( g_Highlight.z != 0.0 )
         highlight *= 1.0 - sky_amount;
     colour += highlight * colour;
 
@@ -377,19 +397,54 @@ float4 MainPS( PixelIn input ) : SV_Target
         colour = ( colour * lacquer_part + base_colour * base_part ) / max( coat_a, 1e-4 );
         a = coat_a;
     }
-    a = saturate( a + saturate( highlight ) * strength );
-    // B34: g_Highlight.z = 'GlassSkyBoost' on glass. The real sky is far brighter than the inside of a car; in this 8 bit frame
-    // both are alike, and 12 % of a grey sky over a light interior changes nothing to see. The sky counts brighter; what does
-    // not fit into the colour goes into the cover, so the light still reaches the screen.
-    if ( g_Highlight.z > 0.0 )
+    // On glass at most 0.5: 'GlassStrength' is the cover at a flat angle there, the lamps in the windows stay as they were.
+    a = saturate( a + saturate( highlight ) * ( g_Highlight.z > 0.0 ? min( strength, 0.5 ) : strength ) );
+    // B34: g_Highlight.z = 'GlassSkyBoost' on glass: above 1 the sky counts brighter than it is; what does not fit into the
+    // colour goes into the cover, so the light still reaches the screen. Was 2 while the game's own shine layer lay on the
+    // windows as well ('GlassGameShine'); at 1 a window shows its share of the sky and no more.
+    if ( g_Highlight.z != 0.0 )
     {
-        colour *= lerp( 1.0, g_Highlight.z, sky_amount );
+        colour *= lerp( 1.0, abs( g_Highlight.z ), sky_amount );
         float peak = max( colour.r, max( colour.g, colour.b ) );
         if ( peak > 1.0 )
         {
             colour /= peak;
             a = saturate( a * peak );
         }
+    }
+
+    // Lamps of the track: a sharp image of the lamp in the clear coat, a soft one in the base coat, and their light on the paint from the
+    // side they are on. Laid on top like the glint of a drop, so it only brightens.
+    [branch] if ( g_CarLampInfo.x > 0.5 && !insideClear )
+    {
+        float3 sharp = 0.0, soft = 0.0, shone = 0.0;
+        int lampCount = int( g_CarLampInfo.x );
+        [loop] for ( int l = 0; l < lampCount; ++l )
+        {
+            float3 to = g_CarLamps[l * 2].xyz - input.m_View;
+            float square = max( dot( to, to ), 0.25 );
+            float3 toLamp = to * rsqrt( square );
+            float3 colourL = g_CarLamps[l * 2 + 1].rgb;
+            // A lamp of about 0.3 m. Its image stays as bright far away until it is smaller than the paint is sharp.
+            float size = 0.045 / square, wide = 0.0012 + size;
+            float off = max( 1.0 - dot( toLamp, r_true ), 0.0 ); // half the square of the angle
+            sharp += colourL * ( exp( -off / wide ) * min( 4.0 * size / wide, 1.0 ) );
+            soft += colourL * ( exp( -off / 0.04 ) / ( 1.0 + square / 80.0 ) );
+            float farPart = min( square * g_CarLamps[l * 2].w, 1.0 );
+            shone += colourL * ( saturate( dot( toLamp, n ) ) * ( 1.0 - farPart ) * ( 1.0 - farPart ) / ( 1.0 + 4.0 * farPart ) );
+        }
+        float lacquerL = 0.04 + 0.96 * pow( 1.0 - facing, 5.0 );
+        bool glassL = glass_pixel || dropFlags > 1.5;
+        float3 hueL = paint.rgb / max( max( paint.r, paint.g ), max( paint.b, 0.05 ) );
+        // The middle of the image is as bright as the lamp itself: nearly white.
+        sharp += sharp.r * sharp.r * float3( 0.0, 0.25, 0.35 );
+        float3 added = sharp * ( g_CarLampInfo.y * saturate( glassL ? lacquerL * 8.0 : 0.4 + lacquerL * 10.0 ) );
+        if ( !glassL )
+            added += soft * lerp( float3( 1.0, 1.0, 1.0 ), hueL, g_Coat.w * 0.5 ) * ( 0.3 * g_CarLampInfo.y ) + shone * paint.rgb * g_CarLampInfo.z;
+        float cover = saturate( max( added.r, max( added.g, added.b ) ) );
+        float lampA = 1.0 - ( 1.0 - a ) * ( 1.0 - cover );
+        colour = ( colour * a * ( 1.0 - cover ) + min( added, 1.0 ) ) / max( lampA, 1e-4 );
+        a = lampA;
     }
 
     // Rain on the car (LFSP CarDrops; Paket B, 15.3q, own work). The wet paint gets a little glossier and darker (V4: a

@@ -225,7 +225,12 @@ PrecipOut PrecipVS( uint vid : SV_VertexID, uint iid : SV_InstanceID )
     float2 a1 = st + dir * width * 0.5;
     float2 s = lerp( a0, a1, q.x ) + perp * q.y * width * 0.5;
     float w = lerp( ch.z, ct.z, q.x );
-    o.m_Position = float4( ( s.x * g_Target.z * 2.0 - 1.0 ) * w, ( 1.0 - s.y * g_Target.w * 2.0 ) * w, w - 0.5, w );
+#ifdef REVERSED_Z
+    float depth = 0.5; // 0.5 / w after the division
+#else
+    float depth = w - 0.5;
+#endif
+    o.m_Position = float4( ( s.x * g_Target.z * 2.0 - 1.0 ) * w, ( 1.0 - s.y * g_Target.w * 2.0 ) * w, depth, w );
     float total = axisLength + width;
     o.m_Uv = float2( q.x * total, q.y * width * 0.5 );
     // A long streak spreads the same water over more pixels: fainter.
@@ -321,6 +326,9 @@ cbuffer CloudConstants : register( b0 )
     float4 g_Flash; // xyz direction of the lightning in the world, w its reach (1 - cos of the angle)
     float4 g_Volume; // x thickness of a layer (share of its height), y step towards the sun (tiles), z scud colour (share from the underside
                      // to the lit top), w softness of the edges ('[Weather] CloudSoftness', W1)
+    float4 g_Axis[4]; // per layer the turn and stretch of its pattern: xy first row, zw second row, on world x and z
+    float4 g_Large[4]; // per layer the large pattern: xy camera and wind drift in its tiles (wrapped), z 1 / its tile size (1/m),
+                       // w '[Weather] CloudVariety' (0 = as before: even, the slab samples share one spot of the texture)
 };
 
 Texture2D g_Noise : register( t0 );
@@ -337,6 +345,21 @@ CloudOut CloudVS( uint id : SV_VertexID )
     float2 corner = float2( ( id << 1 ) & 2, id & 2 );
     output.m_Position = float4( corner.x * 2.0 - 1.0, 1.0 - corner.y * 2.0, 0.0, 1.0 );
     return output;
+}
+
+float2 OnLayer( float2 world, int layer )
+{
+    return float2( dot( g_Axis[layer].xy, world ), dot( g_Axis[layer].zw, world ) );
+}
+
+// The large pattern about 0, without its fine octaves: they would crumple what it bends.
+float4 LargeOn( float2 plane, float up, int layer )
+{
+    float lod = max( log2( length( plane ) * g_Large[layer].z * 0.4 / max( up, 0.02 ) ), 2.0 );
+    float2 texel = ( g_Large[layer].xy + plane * g_Large[layer].z ) * 64.0 - 0.5;
+    float2 part = frac( texel );
+    texel = floor( texel ) + part * part * ( 3.0 - 2.0 * part ) + 0.5;
+    return g_Noise.SampleLevel( g_NoiseSampler, texel / 64.0, lod ) - 0.5;
 }
 
 float Pattern( float4 t, float which )
@@ -372,10 +395,13 @@ float4 CloudPS( CloudOut input ) : SV_Target
     // in colour, rarer (higher threshold) and smaller (finer tile from the CPU).
     {
         float dist = min( g_Layer[0].x / safe_up, g_Fade.w );
-        float2 uv = g_Offset[0].xy + dir.xz * ( dist * g_Layer[0].z );
+        float2 plane = OnLayer( dir.xz, 0 ) * dist;
+        float4 large = LargeOn( plane, up, 0 );
+        float variety = g_Large[0].w;
+        float2 uv = g_Offset[0].xy + plane * g_Layer[0].z + large.ba * 0.3 * variety;
         float fine = g_Noise.Sample( g_NoiseSampler, uv * 3.0 + float2( 0.5, 0.25 ) ).g;
         float n = g_Noise.Sample( g_NoiseSampler, uv ).a * 0.75 + fine * 0.25;
-        float d = saturate( ( n - ( 0.78 - 0.12 * g_Layer[0].y ) ) / ( 0.06 + 0.27 * soft ) );
+        float d = saturate( ( n - ( 0.78 - 0.12 * g_Layer[0].y ) + large.r * 0.6 * variety ) / ( 0.06 + 0.27 * soft ) );
         d = d * d * ( 3.0 - 2.0 * d ) * g_Layer[0].w;
         float3 c = lerp( g_Shade.rgb, g_Lit.rgb, g_Volume.z ) + flash_colour * glow * 0.5;
         c = lerp( c, g_Horizon.rgb, g_Horizon.w * horizon * horizon );
@@ -388,27 +414,48 @@ float4 CloudPS( CloudOut input ) : SV_Target
     // Cloud layers, low to high (front to back). Each a slab of g_Volume.x times its height, sampled at three heights:
     // flat base, dense parts reach higher (column), below dark, on top and towards the sun lit. A slanted ray crosses the
     // slab over a long way, so the sides of the clouds show near the horizon.
+    // CloudVariety: straight up the three heights hit the same spot of the texture, three outlines of one pattern inside each
+    // other, and every part of the sky was alike: it looked like camouflage. Now a large pattern makes some areas dense and
+    // others open, some edges crisp and others wispy, and bends the pattern; the heights are pushed apart by the wind and take
+    // different fine detail; each layer lies turned and stretched in its own way (g_Axis).
     [unroll] for ( int i = 1; i < 4; ++i )
     {
         float h0 = g_Layer[i].x;
         float thick = h0 * g_Volume.x;
         float mid_dist = min( ( h0 + 0.5 * thick ) / safe_up, g_Fade.w );
-        float2 uv_mid = g_Offset[i].xy + dir.xz * ( mid_dist * g_Layer[i].z );
-        float detail = ( g_Noise.Sample( g_NoiseSampler, uv_mid * 4.0 + float2( 0.37, 0.61 ) * i ).g - 0.5 ) * 0.25;
+        float2 along = OnLayer( dir.xz, i );
+        float variety = g_Large[i].w;
+        float4 large = LargeOn( along * mid_dist, up, i );
+        // 1 = crisp and frayed here, 0 = smooth and wispy.
+        float crisp = saturate( 0.45 - large.g * 3.0 );
+        float2 bend = large.ba * 0.12 * variety;
+        float2 uv_mid = g_Offset[i].xy + along * ( mid_dist * g_Layer[i].z ) + bend;
+        float4 fine = g_Noise.Sample( g_NoiseSampler, uv_mid * 4.0 + float2( 0.37, 0.61 ) * i ) - 0.5;
+        float2 curl = fine.ra * 0.01 * variety;
+        uv_mid += curl;
+        float2 shear = ( float2( 0.07, 0.02 ) + large.gr * 0.15 ) * variety;
+        // Weak: this detail has one size only and drew the same small flecks wherever the pattern is near the threshold.
+        float detail = fine.g * lerp( 0.25, 0.02 + 0.06 * crisp, saturate( variety ) );
         // W1 erosion: a finer noise eats into the edge only (feathery rim, dense inside).
-        float erode = g_Noise.Sample( g_NoiseSampler, uv_mid * 13.0 + float2( 0.71, 0.13 ) * i ).g - 0.5;
+        float4 finest = g_Noise.Sample( g_NoiseSampler, uv_mid * 13.0 + float2( 0.71, 0.13 ) * i ) - 0.5;
+        float erode = finest.g;
+        erode *= lerp( 1.0, 0.1 + 0.4 * crisp, saturate( variety ) );
         float n_mid = Pattern( g_Noise.Sample( g_NoiseSampler, uv_mid ), g_Offset[i].z ) + detail;
         // Self shadow: the density one step towards the sun; where it falls that way, the cloud is lit.
-        float n_sun = Pattern( g_Noise.Sample( g_NoiseSampler, uv_mid + sun_xz * g_Volume.y ), g_Offset[i].z ) + detail;
+        float n_sun = Pattern( g_Noise.Sample( g_NoiseSampler, uv_mid + OnLayer( sun_xz, i ) * g_Volume.y ), g_Offset[i].z ) + detail;
         float toward = g_Sun.w * saturate( 0.5 + ( n_mid - n_sun ) * 4.0 );
         // Cover: share of the sky taken, more towards the horizon; above 0.8 a closed grey ground with structure.
         float cover = saturate( g_Layer[i].y + ( 1.0 - g_Layer[i].y ) * g_Fade.z * horizon );
-        float threshold = 0.78 - 0.62 * cover;
+        float threshold = 0.78 - 0.62 * cover - large.r * 0.9 * variety;
         // W1: from cover 0.6 to 0.95 more and more a closed grey deck; the pattern then shades it (soft light and dark areas)
         // instead of cutting islands out of it.
         float deck = smoothstep( 0.6, 0.95, cover );
-        float width = g_Lit.w * ( 1.0 + soft );
+        float width = g_Lit.w * ( 1.0 + soft ) * ( 1.0 + ( 1.4 - 1.3 * crisp ) * saturate( variety ) );
         float ramp = 4.0 / ( 1.0 + soft );
+        // Inside a dense cloud the cover and the light both ran into their limits: half of a rain or storm sky was one flat
+        // colour with a hard outline (feedback 2026-12-25). Billows for the inside, from the pattern and both finer sizes;
+        // some areas get more of them than others.
+        float billow = ( ( fine.g + 0.6 * fine.a ) * 0.55 + ( finest.g + 0.6 * finest.r ) * 0.25 ) * ( 0.6 + 0.8 * crisp );
         float haze = saturate( g_Horizon.w * horizon * horizon + g_Offset[i].w * haze_known );
         [unroll] for ( int k = 0; k < 3; ++k )
         {
@@ -417,8 +464,8 @@ float4 CloudPS( CloudOut input ) : SV_Target
             if ( k != 1 )
             {
                 float dist = min( ( h0 + thick * z ) / safe_up, g_Fade.w );
-                float2 uv = g_Offset[i].xy + dir.xz * ( dist * g_Layer[i].z );
-                n = Pattern( g_Noise.Sample( g_NoiseSampler, uv ), g_Offset[i].z ) + detail;
+                float2 uv = g_Offset[i].xy + along * ( dist * g_Layer[i].z ) + bend + curl + shear * ( z - 0.5 );
+                n = Pattern( g_Noise.Sample( g_NoiseSampler, uv ), g_Offset[i].z ) + lerp( detail, ( k == 0 ? fine.b : fine.r ) * ( 0.04 + 0.08 * crisp ), saturate( variety ) );
             }
             // Soft edge across the threshold (W1: width and ramp from 'CloudSoftness'), denser inside, frayed at the rim.
             float base = saturate( ( n - threshold ) / width + 0.5 );
@@ -427,6 +474,8 @@ float4 CloudPS( CloudOut input ) : SV_Target
             base = base * base * ( 3.0 - 2.0 * base );
             float column = base * 1.15; // top of the cloud in the slab
             float occupied = saturate( ( column - z * 0.8 ) * ramp );
+            // No kink where a height begins: it drew an outline into the cloud.
+            occupied = lerp( occupied, occupied * occupied * ( 3.0 - 2.0 * occupied ), saturate( variety ) );
             // The deck: the base nearly closed, the upper samples keep the shape.
             if ( k == 0 )
                 occupied = lerp( occupied, 0.8 + 0.2 * saturate( ( n - 0.3 ) * 2.0 ), deck );
@@ -434,7 +483,14 @@ float4 CloudPS( CloudOut input ) : SV_Target
             float light = 0.15 + 0.55 * z + 0.3 * ( 1.0 - saturate( column ) ) + toward * 0.4;
             // Under the deck the pattern as soft brighter (thin) and darker (thick) areas.
             light += ( threshold + 0.1 - n ) * 0.9 * deck;
-            float3 c = lerp( g_Shade.rgb, g_Lit.rgb, saturate( light ) );
+            float inside = base * saturate( variety );
+            light -= ( ( n - 0.5 ) * 1.1 * ( 1.0 - deck ) + billow ) * inside;
+            // Runs into its limits softly, so the pattern stays visible in the darkest and brightest parts.
+            float lit = 2.0 * light - 1.0;
+            lit = 0.5 + 0.5 * ( lit - 0.1 ) / sqrt( 1.0 + ( lit - 0.1 ) * ( lit - 0.1 ) );
+            float3 c = lerp( g_Shade.rgb, g_Lit.rgb, lerp( saturate( light ), lit, saturate( variety ) ) );
+            occupied *= 1.0 - 0.2 * saturate( 0.5 + ( 0.5 - n ) * 2.0 - billow ) * inside;
+            a = occupied * 0.55 * g_Layer[i].w;
             c += g_Lit.rgb * silver * ( 1.0 - saturate( column ) ) * 0.8;
             // Lightning from inside: the whole deck a little, around the flash much more.
             c += flash_colour * glow * occupied;
@@ -451,6 +507,9 @@ float4 CloudPS( CloudOut input ) : SV_Target
     // Test view: only the cloud layers, on black.
     if ( g_Scale.z > 0.5 )
         return float4( colour, 1.0 );
+    // At night all clouds lie within some 20 steps of an 8 bit picture and the steps were seen as outlines: a fine grain of one step.
+    float grain = frac( 52.9829189 * frac( dot( floor( input.m_Position.xy ), float2( 0.06711056, 0.00583715 ) ) ) ) - 0.5;
+    colour += grain * fade * saturate( g_Large[1].w ) / 255.0;
     return float4( colour, alpha );
 }
 )hlsl";

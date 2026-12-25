@@ -16,6 +16,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <initializer_list>
 #include <intrin.h>
 #include <map>
 #include <set>
@@ -46,10 +47,11 @@ namespace lfsp_coverage
     void Install(const char * ini, const char * dir, void (*log)(const char *, ...)); // coverage.cpp
 }
 
-namespace lfsp_smoke // tyresmoke.cpp, [TyreSmoke]
+namespace lfsp_smoke // tiresmoke.cpp, [TireSmoke]
 {
     void Configure(const char * ini, void (*log)(const char *, ...), bool reload);
     bool Wanted();
+    bool InCockpit();
     void AfterSetUpdate(void * set, int enable);
     void AfterTick();
     void Forget(void * set);
@@ -86,6 +88,7 @@ namespace lfsp
     constexpr std::size_t kModelCar       = 0xF4;  // -> car object
     constexpr std::size_t kModelListOn    = 0x47C; // part list active
     constexpr std::size_t kModelAnimSlots = 0x568; // 8 mesh animations of 0x14 each: frame, next frame, share, max
+    constexpr std::size_t kModelDamage    = 0x6A8; // 10 floats: damage by zone that the shape shows (compared at each update)
     constexpr std::size_t kAnimSlotSize   = 0x14;
     constexpr int kAnimSlotCount = 8;
     constexpr int kAnimSlotRoof  = 1;              // menu: FE_SetCarAnimSlot(…, 1, 0..255)
@@ -107,10 +110,23 @@ namespace lfsp
     constexpr DWORD kPopUpTimeMs          = 1000;  // time for the whole way, as in the game (0x3E8)
     constexpr std::size_t kCarSpecs       = 0x760; // -> carSpecs: copy of the .sim (0x1C4), starts with the name "1956 356 A coupe 1.6L"
     constexpr unsigned kCarFlagPlayer     = 0x100; // assumption from 8.3, see ApplyTo
+    constexpr unsigned kCarFlagTraffic    = 0x10;  // AIHigh_Traffic (doc/VERKEHR.md §1)
+    constexpr std::size_t kCarSlot        = 0x520; // number of the car in the race
+    // [car + kCarConfig] + 0x268: name of the .sim file (specname in fe_out.txt); Sim_LoadCarSpecs 0x49C6C0 takes default.sim
+    // when there is no such file (0x49C79F-0x49C7F1)
+    constexpr std::size_t kConfigSpecName = 0x268;
     constexpr int kPartWindowOuter = 35;
     constexpr int kPartWindowInner = 47;
     constexpr int kPartStaticRoof  = 41; // rigid roof (race), off in the menu
     constexpr int kGeometryParts   = 0x3C; // table: 0..0x3B geometry, from 0x3C textures
+
+    // Roof panel of the Targas (901, 964, 993; doc/FENSTER-VERDECK.md §7): "SunRoof", on the 993 also the glass seen from
+    // inside. The bar, the rear window and the frame are part 7. Layers after kPanelLastLayer have no interior below the panel
+    // (964, 993: the road would show through the car), there it stays.
+    constexpr int kPartPanel         = 8;
+    constexpr int kPartPanelInside   = 57;
+    constexpr unsigned kPanelLastLayer = 5;
+    constexpr int kNoVariant         = -1; // variant table: no part has it (the game uses it for part 41 of coupes)
     using LoadFn        = int (__thiscall *)(void * model, const char * name);
     using UpdateFn      = void (__thiscall *)(void * model);
     using SetAnimSlotFn = void (__thiscall *)(void * model, int slot, float value);
@@ -192,6 +208,12 @@ namespace lfsp
         double roofStart = 0.0;  // AnimNowMs
         float roofFrom = 0.0f;
         float roofTo = 0.0f;
+        float panelOpen = 0.0f;    // roof panel of a Targa: 0 there ... 1 gone
+        float panelFrom = 0.0f;
+        float panelTo = 0.0f;
+        double panelStart = 0.0;   // AnimNowMs
+        bool panelAnimating = false;
+        std::vector< std::pair< int, int > > panelSaved; // part, variant: panel taken out of the geometry (other driver)
         AnimSlotSnapshot slots[kAnimSlotCount];
         DWORD slotLogged[kAnimSlotCount] = {};
         int roof = 0x7FFFFFFF;
@@ -205,6 +227,8 @@ namespace lfsp
         std::vector< int > * feTable = nullptr; // entry in g_feTables (pointers into std::map stay valid)
         int year = -1;            // model year from carSpecs (0 = not readable), -1 = not read yet (9.8)
         void * yearCar = nullptr; // car object that year belongs to
+        bool yearTraffic = false; // traffic car without an own .sim: year is the one of default.sim, TrafficLightYear applies
+        int yearShift = 0;        // place of this car in TrafficLightYearSpread, -1000 ... 1000
         std::vector< float > pipes; // exhaust ends in model space, x, y, z per pipe (part 17, doc/AUSPUFF.md)
         bool pipesRead = false;     // layer 1 read (empty = model without part 17, then the [Damage] values)
     };
@@ -276,19 +300,21 @@ namespace lfsp
     constexpr std::uintptr_t kCamTick     = 0x463C30;
     constexpr std::uintptr_t kCamView     = 0x464F80; // cdecl(player, out, mirror)
     constexpr std::uintptr_t kCamCycle    = 0x465A60; // cdecl(player)
+    constexpr std::uintptr_t kCamPause    = 0x4617C0; // cdecl(player), Game_CamApplyRotation, only from Game_CamTick
     constexpr std::uintptr_t kCamState    = 0x627E80;
     constexpr std::size_t kCarPos = 0x330, kCarVel = 0x33C, kCarRight = 0x364, kCarUp = 0x370, kCarFwd = 0x37C;
 
     // config.cpp
     // Switches that decide which hooks and patches Init sets (the same conditions as there), or values that Init
     // builds in. If ReloadKey changes one of them, the change only works after a restart or only in part.
-    // LoadConfig reports MaxCars and SimTrace itself, [Weather] and [TyreSmoke] their own read sites.
+    // LoadConfig reports MaxCars and SimTrace itself, [Weather] and [TireSmoke] their own read sites.
     using HookSetting = std::pair< const char *, std::string >;
 
     // camera.cpp
     using CamTickFn  = void (__cdecl *)();
     using CamViewFn  = void (__cdecl *)(int player, float * out, int mirror);
     using CamCycleFn = void (__cdecl *)(int player);
+    using CamPauseFn = void (__cdecl *)(int player);
 
     // Engine sound (doc/FENSTER-VERDECK.md §5a): Snd_EngineVoiceOut(slot, volume, pitch, ...) plays the engine sound;
     // in the inside view of the own car LFSP raises the volume with an open roof or open windows.
@@ -363,6 +389,7 @@ namespace lfsp
     extern int g_windowKey;
     extern int g_roofKey;
     extern int g_roofTimeMs;
+    extern int g_panelTimeMs;
     extern int g_applyTo;
     extern std::string g_soundDir;
     extern std::string g_roofOpenSound;
@@ -402,6 +429,9 @@ namespace lfsp
     extern bool g_guardBand;
     extern float g_cullRadiusScale;
     extern std::vector< YearColour > g_yearColours;
+    extern int g_trafficLightYear;
+    extern int g_trafficLightSpread;
+    extern std::uint32_t g_trafficLampColour;
     extern int g_highKey;
     extern int g_highFadeMs;
     extern float g_highBeam;
@@ -539,6 +569,8 @@ namespace lfsp
     void ReplaceStartRoof(void * model, ModelState & st);
     void ToggleRoof(void * model, ModelState & st);
     void AnimateRoof(void * model, ModelState & st);
+    void AnimatePanel(void * model, ModelState & st);
+    int PartShares(const void * layer, LfspPartShare * out, int max);
     void RecordMenuTable(void * model, ModelState & st);
     const float * VertexData(unsigned char * atri, unsigned layerId, std::uint32_t & count);
     void CollectWindows(void * model, ModelState & st);
@@ -582,6 +614,7 @@ namespace lfsp
     extern CamTickFn g_origCamTick;
     extern CamViewFn g_origCamView;
     extern CamCycleFn g_origCamCycle;
+    extern CamPauseFn g_origCamPause;
     extern bool g_cineActive;
     extern DWORD g_camLogTick;
     float Dot(const float * a, const float * b);
@@ -591,6 +624,7 @@ namespace lfsp
     unsigned char * PlayerCar();
     void __cdecl HookCamCycle(int player);
     void __cdecl HookCamTick();
+    void __cdecl HookCamPause(int player);
     void Smooth(float & value, float target, float tau, float dt);
     void Yaw(float * v, float s, float c);
     void RebuildView(float * out);
@@ -602,6 +636,7 @@ namespace lfsp
     extern FeDrawFn g_origFeDraw;
     void __fastcall HookFeDraw(void * app);
     void __cdecl HookCamView(int player, float * out, int mirror);
+    bool ActionCamera(float * out, unsigned char * view, unsigned char * car, float effect);
 
     // world.cpp
     extern void * g_sphereOrig;
@@ -637,6 +672,11 @@ namespace lfsp
 
     // exhaust.cpp
     void InstallExhaustSmoke();
+
+    // skidmarks.cpp
+    extern int g_skidMarks;    // pieces per square of the track
+    extern float g_skidRange;  // metres
+    void InstallSkidMarks();
 
     // debug_model.cpp
     void LogPoses(void * model, ModelState & st, const char * why);

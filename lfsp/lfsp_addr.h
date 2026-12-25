@@ -1,5 +1,5 @@
 // lfsp_addr.h – addresses in Porsche.exe v3.5 that several files of lfsp.asi need (lfsp.cpp, weather.cpp,
-// tyresmoke.cpp, coverage.cpp). Names in brackets as in the Ghidra database. Until v9w every file had its own.
+// tiresmoke.cpp, coverage.cpp). Names in brackets as in the Ghidra database. Until v9w every file had its own.
 #pragma once
 
 #include <cstdint>

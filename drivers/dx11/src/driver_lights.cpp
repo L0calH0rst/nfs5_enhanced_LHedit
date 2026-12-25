@@ -1,6 +1,7 @@
 // driver_lights.cpp – Headlights, tail lights, high beam and the headlight map.
 // Part of the Driver class (driver.h); shared helpers are in driver_internal.h.
 
+#include "track_geometry.h"
 #include "driver_internal.h"
 
 namespace dx11z
@@ -1035,10 +1036,12 @@ namespace dx11z
     )
     {
         constexpr std::uint32_t BEAM = 0x7368746C; // 'lths', the only light shaft of the tracks (coastal)
-        const bool glow = self_lit != 0 && std::find( m_ConfigStormGlow.begin(), m_ConfigStormGlow.end(), self_lit ) != m_ConfigStormGlow.end();
+        // At night lit windows, lanterns and neon signs stay as bright as by day, like the lighthouse ('[SunShadows] LampsNight').
+        const bool night_glow = self_lit != 0 && m_NightLamps && NewTrackLightOn() && IsNightGlow( self_lit );
+        const bool glow = night_glow || (self_lit != 0 && std::find( m_ConfigStormGlow.begin(), m_ConfigStormGlow.end(), self_lit ) != m_ConfigStormGlow.end());
         constexpr std::uint32_t BEAM_LAMP = 0x6C68746C; // 'lthl', the lamp of the same lighthouse
         const bool beam = self_lit == BEAM && m_ConfigBeamSoftEdge;
-        const bool lighthouse = glow && (self_lit == BEAM || self_lit == BEAM_LAMP);
+        const bool lighthouse = night_glow || (glow && (self_lit == BEAM || self_lit == BEAM_LAMP));
         if (glow != m_TrackGlow || beam != m_TrackBeam || lighthouse != m_TrackLighthouse)
             Flush();
         m_TrackGlow = glow;
@@ -1051,10 +1054,13 @@ namespace dx11z
     void Driver::OnTrackChunk(
         bool begin,
         int surface,
-        std::uint32_t self_lit
+        std::uint32_t self_lit,
+        bool painted_shadow
     )
     {
         SetTrackGlow( begin ? self_lit : 0 );
+        m_TrackChunkTexture = nullptr;
+        m_TrackLitNext = static_cast<std::uint8_t>(!begin || !NewTrackLightOn() || self_lit != 0 ? 0 : painted_shadow ? 2 : 1);
 
         // Wet surfaces (16.2a): class of the chunk from its surface (REFLEXION-WETTER.md §6, 16.0b): road 1, 4, 7, 10, 11, 12;
         // rough 2, 3, 5, 9, 13, 15; other track 0, 6, 8, 14; not readable none.

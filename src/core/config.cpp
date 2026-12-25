@@ -267,6 +267,7 @@ namespace nfs5
         s.m_Detail.m_OcclusionRange = std::clamp( ReadFloat( L"Detail", L"OcclusionRange", 220.0f ), 0.0f, 20000.0f );
         s.m_Detail.m_OcclusionEdge = std::clamp( ReadFloat( L"Detail", L"OcclusionEdge", 1.0f ), 0.0f, 4.0f );
         s.m_Detail.m_OcclusionEdgeRange = std::clamp( ReadFloat( L"Detail", L"OcclusionEdgeRange", 300.0f ), 0.0f, 20000.0f );
+        s.m_Detail.m_KeepVisibleObjects = ReadBool( L"Detail", L"KeepVisibleObjects", true );
         s.m_Detail.m_LampGlowMinBias = std::clamp( ReadInt( L"Detail", L"LampGlowMinBias", 6 ), 1, 64 );
 
         s.m_Controller.m_Enabled = ReadBool( L"Controller", L"Enabled", true );
@@ -277,6 +278,17 @@ namespace nfs5
         s.m_Controller.m_TriggerDeadzone = std::clamp( ReadFloat( L"Controller", L"TriggerDeadzone", 0.05f ), 0.0f, 0.9f );
         s.m_Controller.m_BackgroundInput = ReadBool( L"Controller", L"BackgroundInput", false );
         s.m_Controller.m_TriggerBindings = ReadBool( L"Controller", L"TriggerBindings", true );
+
+        s.m_StickCamera.m_Enabled = ReadBool( L"StickCamera", L"Enabled", true );
+        s.m_StickCamera.m_Speed = std::clamp( ReadFloat( L"StickCamera", L"Speed", 150.0f ), 20.0f, 500.0f );
+        s.m_StickCamera.m_HeightSpeed = std::clamp( ReadFloat( L"StickCamera", L"HeightSpeed", 25.0f ), 5.0f, 100.0f );
+        s.m_StickCamera.m_HeightRange = std::clamp( ReadFloat( L"StickCamera", L"HeightRange", 25.0f ), 0.0f, 85.0f );
+        s.m_StickCamera.m_InvertY = ReadBool( L"StickCamera", L"InvertY", false );
+        const int look_behind = ReadInt( L"StickCamera", L"LookBehind", 1 );
+        s.m_StickCamera.m_LookBehind = look_behind == 0 ? 0 : (look_behind == 2 ? 1 : -1);
+        s.m_StickCamera.m_Sound = ReadBool( L"StickCamera", L"Sound", true );
+        s.m_StickCamera.m_Return = ReadBool( L"StickCamera", L"Return", true );
+        s.m_StickCamera.m_ReturnDelay = std::clamp( ReadFloat( L"StickCamera", L"ReturnDelay", 1.0f ), 0.0f, 60.0f );
 
         s.m_Menu.m_Scroll = ReadBool( L"Menu", L"Scroll", true );
         s.m_Menu.m_WheelRows = ReadInt( L"Menu", L"WheelRows", 3 );
@@ -298,6 +310,8 @@ namespace nfs5
         s.m_CarFixes.m_Gt1Camera = ReadBool( L"CarFixes", L"Gt1Camera", true );
         s.m_CarFixes.m_ObjectDamageSideFix = ReadBool( L"CarFixes", L"ObjectDamageSideFix", true );
         s.m_CarFixes.m_YawTorqueFix = ReadBool( L"CarFixes", L"YawTorqueFix", false );
+        s.m_CarFixes.m_WallTurnSpeed = std::clamp( ReadFloat( L"CarFixes", L"WallTurnSpeed", 2.0f ), 0.0f, 10.0f );
+        s.m_CarFixes.m_TachNeedleFix = ReadBool( L"CarFixes", L"TachNeedleFix", true );
         s.m_Audio.m_MirrorPanFix = ReadBool( L"Audio", L"MirrorPanFix", true );
     }
 
@@ -330,23 +344,26 @@ namespace nfs5
         LOG_INFO( "  IO Enabled={} ReadChunkKB={} CacheDiskFreeSpace={} FastCpuSpeedCheck={} GameplayRedirect={} GameplayRedirectTrace={}",
             s.m_Io.m_Enabled, s.m_Io.m_ReadChunkKB, s.m_Io.m_CacheDiskFreeSpace,
             s.m_Io.m_FastCpuSpeedCheck, s.m_Io.m_GameplayRedirect, s.m_Io.m_GameplayRedirectTrace );
-        LOG_INFO( "  Detail Enabled={} DrawDistanceScale={:.2f} MinDrawDistance={:.0f} FarClipMultiplier={:.2f} KeepDistantWheels={} FullCarDetail={} TextureDetail={} OcclusionRange={:.0f} OcclusionEdge={:.2f} OcclusionEdgeRange={:.0f} LampGlowMinBias={} LodDistanceScale={:.2f}",
+        LOG_INFO( "  Detail Enabled={} DrawDistanceScale={:.2f} MinDrawDistance={:.0f} FarClipMultiplier={:.2f} KeepDistantWheels={} FullCarDetail={} TextureDetail={} OcclusionRange={:.0f} OcclusionEdge={:.2f} OcclusionEdgeRange={:.0f} KeepVisibleObjects={} LampGlowMinBias={} LodDistanceScale={:.2f}",
             s.m_Detail.m_Enabled, s.m_Detail.m_DrawDistanceScale, s.m_Detail.m_MinDrawDistance, s.m_Detail.m_FarClipMultiplier, s.m_Detail.m_KeepDistantWheels,
             s.m_Detail.m_FullCarDetail, s.m_Detail.m_TextureDetail, s.m_Detail.m_OcclusionRange, s.m_Detail.m_OcclusionEdge, s.m_Detail.m_OcclusionEdgeRange,
-            s.m_Detail.m_LampGlowMinBias, s.m_Widescreen.m_LodDistanceScale );
+            s.m_Detail.m_KeepVisibleObjects, s.m_Detail.m_LampGlowMinBias, s.m_Widescreen.m_LodDistanceScale );
         LOG_INFO( "  Text Enabled={} Upscale={} Sharpness={:.2f}", s.m_Text.m_Enabled, s.m_Text.m_Upscale, s.m_Text.m_Sharpness );
         LOG_INFO( "  Controller Enabled={} HideHandledDevices={} Rumble={} RumbleStrength={:.2f} StickDeadzone={:.2f} TriggerDeadzone={:.2f} BackgroundInput={} TriggerBindings={}",
             s.m_Controller.m_Enabled, s.m_Controller.m_HideHandledDevices, s.m_Controller.m_Rumble, s.m_Controller.m_RumbleStrength,
             s.m_Controller.m_StickDeadzone, s.m_Controller.m_TriggerDeadzone, s.m_Controller.m_BackgroundInput,
             s.m_Controller.m_TriggerBindings );
+        LOG_INFO( "  StickCamera Enabled={} Speed={:.0f} HeightSpeed={:.0f} HeightRange={:.0f} InvertY={} LookBehind={} Sound={} Return={} ReturnDelay={:.1f}", s.m_StickCamera.m_Enabled,
+            s.m_StickCamera.m_Speed, s.m_StickCamera.m_HeightSpeed, s.m_StickCamera.m_HeightRange, s.m_StickCamera.m_InvertY, s.m_StickCamera.m_LookBehind, s.m_StickCamera.m_Sound, s.m_StickCamera.m_Return, s.m_StickCamera.m_ReturnDelay );
         LOG_INFO( "  Menu Scroll={} WheelRows={} WheelSelect={}", s.m_Menu.m_Scroll, s.m_Menu.m_WheelRows, s.m_Menu.m_WheelSelect );
         LOG_INFO( "  Movie Upscale={}", s.m_Movie.m_Upscale );
         LOG_INFO( "  CarFixes Enabled={} FixCarDatabase={} FixPartBugs={} FixPartQuirks={} FixSuperchargerFlag={} FixEngineSwaps={} FixSpringLowering={} FixWetTireTable={}",
             s.m_CarFixes.m_Enabled, s.m_CarFixes.m_FixCarDatabase, s.m_CarFixes.m_FixPartBugs,
             s.m_CarFixes.m_FixPartQuirks, s.m_CarFixes.m_FixSuperchargerFlag, s.m_CarFixes.m_FixEngineSwaps,
             s.m_CarFixes.m_FixSpringLowering, s.m_CarFixes.m_FixWetTireTable );
-        LOG_INFO( "  CarFixes DamageCullFix={} Gt1Camera={} ObjectDamageSideFix={} YawTorqueFix={}", s.m_CarFixes.m_DamageCullFix,
-            s.m_CarFixes.m_Gt1Camera, s.m_CarFixes.m_ObjectDamageSideFix, s.m_CarFixes.m_YawTorqueFix );
+        LOG_INFO( "  CarFixes DamageCullFix={} Gt1Camera={} ObjectDamageSideFix={} YawTorqueFix={} WallTurnSpeed={} TachNeedleFix={}", s.m_CarFixes.m_DamageCullFix,
+            s.m_CarFixes.m_Gt1Camera, s.m_CarFixes.m_ObjectDamageSideFix, s.m_CarFixes.m_YawTorqueFix,
+            s.m_CarFixes.m_WallTurnSpeed, s.m_CarFixes.m_TachNeedleFix );
         LOG_INFO( "  Audio MirrorPanFix={}", s.m_Audio.m_MirrorPanFix );
     }
 }

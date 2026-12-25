@@ -47,6 +47,7 @@ next to itself.
 | `log_writer.cpp` | Writes `dx11z.log` from a thread of its own, so a frame never waits for the disk |
 | `state_cache.h`, `state_cache_check.cpp` | The context with a memory: leaves out state calls that change nothing; its test mode |
 | `batch_bounds.cpp` | Smallest and largest values of a batch (SSE2) |
+| `car_refl_vertices.cpp` | Inner loops of the car reflections: corners, fingerprints of a part (SSE2) |
 | `frame_log.cpp`, `cpu_profile.cpp` | Frame log and CPU profile (`[Debug]` in `lfsp.ini`) |
 | `paint_mask.cpp`, `formats.cpp` | Paint mask of the cars, pixel formats |
 | `thrash_exports.cpp` | The exported THRASH entry points |

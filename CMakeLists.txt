@@ -33,6 +33,7 @@ add_library( nfs5_enhanced SHARED
     src/subsystems/patch_silent_compat/silent_compat.cpp
     src/subsystems/widescreen/widescreen.cpp
     src/subsystems/detail/detail.cpp
+    src/subsystems/detail/track_sight.cpp
     src/subsystems/framerate/framerate.cpp
     src/subsystems/framerate/interpolation.cpp
     src/subsystems/hud_scaling/hud_scaling.cpp
@@ -45,9 +46,11 @@ add_library( nfs5_enhanced SHARED
     src/subsystems/menu/menu_scroll.cpp
     src/subsystems/movie/movie_upscale.cpp
     src/subsystems/camera/gt1_camera.cpp
+    src/subsystems/camera/stick_camera.cpp
     src/subsystems/car_fixes/car_fixes.cpp
     src/subsystems/car_fixes/damage_cull.cpp
     src/subsystems/car_fixes/sim_fixes.cpp
+    src/subsystems/car_fixes/tach_needle.cpp
     src/resources/version.rc
 )
 

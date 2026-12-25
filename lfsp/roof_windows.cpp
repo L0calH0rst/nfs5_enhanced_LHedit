@@ -1,5 +1,5 @@
-// Side windows and roof: switching variants, the window animation (lowering the glass), the roof animation and
-// the roofs of the opponents ([General] OpponentRoofs).
+// Side windows and roof: switching variants, the window animation (lowering the glass), the roof animation, the roof
+// panel of the Targas and the roofs of the opponents ([General] OpponentRoofs).
 
 #include "lfsp_internal.h"
 
@@ -241,8 +241,130 @@ namespace lfsp
         EnableRoofParts(model, st);
     }
 
+    // ---- Roof panel of the Targas (doc/FENSTER-VERDECK.md §7) ----
+    // The panel is a part of its own without an animation. dx11z asks for its share at every draw of a car (PartShares) and
+    // fades it; the geometry stays, so damage and spoiler are not touched. With another driver nobody asks: then the
+    // panel is taken out of the geometry and put back at once.
+    bool g_driverFades = false;
+
+    bool HasPanel(void * model, const ModelState & st)
+    {
+        const auto * car = At<unsigned char *>(model, kModelCar);
+        const auto parts = g_catalog.find(st.name);
+        if (!car || parts == g_catalog.end())
+        {
+            return false;
+        }
+        if (!st.panelSaved.empty())
+        {
+            return true;
+        }
+        // Only styles that show the part: coupes name a variant that does not exist (901: 3) or none (964, 993, GT2: 0).
+        const int variant = reinterpret_cast<const int *>(car + kCarPartTable)[kPartPanel];
+        for (const auto & p : parts->second)
+        {
+            if (p.part == kPartPanel && p.variant == variant)
+            {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    // Other driver: take the panel out of the variant table or put it back, then build the geometry again.
+    void SwitchPanelParts(void * model, ModelState & st, bool open)
+    {
+        auto * table = reinterpret_cast<int *>(At<unsigned char *>(model, kModelCar) + kCarPartTable);
+        if (open)
+        {
+            for (const int part : { kPartPanel, kPartPanelInside })
+            {
+                st.panelSaved.emplace_back(part, table[part]);
+                table[part] = kNoVariant;
+            }
+        }
+        else
+        {
+            for (const auto & s : st.panelSaved)
+            {
+                table[s.first] = s.second;
+            }
+            st.panelSaved.clear();
+        }
+        RebuildGeometry(model, st);
+        // The new geometry has no dents: let the game put the damage on it again.
+        for (std::size_t zone = 0; zone < 10; ++zone)
+        {
+            At<float>(model, kModelDamage + zone * 4) = -1.0f;
+        }
+    }
+
+    void TogglePanel(void * model, ModelState & st)
+    {
+        const float target = (st.panelAnimating ? st.panelTo : st.panelOpen) > 0.5f ? 0.0f : 1.0f;
+        const bool rebuild = !g_driverFades || !st.panelSaved.empty();
+        st.panelFrom = st.panelOpen;
+        st.panelTo = target;
+        st.panelStart = AnimNowMs();
+        st.panelAnimating = !rebuild && g_panelTimeMs > 0;
+        if (!st.panelAnimating)
+        {
+            st.panelOpen = target;
+        }
+        if (rebuild)
+        {
+            SwitchPanelParts(model, st, target > 0.5f);
+        }
+        Log("Roof panel: model %p '%s': %.2f -> %.0f (%s)", model, st.name.c_str(), st.panelFrom, target,
+            rebuild ? "geometry built again, the driver does not fade" : "faded by the driver");
+    }
+
+    void AnimatePanel(void * model, ModelState & st)
+    {
+        if (!st.panelAnimating)
+        {
+            return;
+        }
+        // Reversed on the way, it takes only the share of the time that it needs back.
+        const float duration = static_cast<float>(g_panelTimeMs) * std::fabs(st.panelTo - st.panelFrom);
+        const float t = duration > 0.0f ? static_cast<float>(AnimNowMs() - st.panelStart) / duration : 1.0f;
+        st.panelAnimating = t < 1.0f;
+        st.panelOpen = st.panelAnimating ? st.panelFrom + (st.panelTo - st.panelFrom) * std::fmax(t, 0.0f) : st.panelTo;
+        if (!st.panelAnimating)
+        {
+            Log("Roof panel: model %p '%s': %s", model, st.name.c_str(), st.panelOpen > 0.5f ? "gone" : "there");
+        }
+    }
+
+    // For the export LfspPartShares (lfsp_api.h).
+    int PartShares(const void * layer, LfspPartShare * out, int max)
+    {
+        g_driverFades = true;
+        if (!layer || !out || max < 2)
+        {
+            return 0;
+        }
+        const auto * head = static_cast<const unsigned char *>(layer);
+        void * model = *reinterpret_cast<void * const *>(head + 4);
+        const auto it = g_models.find(model);
+        if (it == g_models.end() || it->second.panelOpen <= 0.0f || !it->second.panelSaved.empty()
+            || *reinterpret_cast<const unsigned *>(head + 8) > kPanelLastLayer)
+        {
+            return 0;
+        }
+        const float share = 1.0f - it->second.panelOpen;
+        out[0] = { kPartPanel, share };
+        out[1] = { kPartPanelInside, share };
+        return 2;
+    }
+
     void ToggleRoof(void * model, ModelState & st)
     {
+        if (HasPanel(model, st))
+        {
+            TogglePanel(model, st);
+            return;
+        }
         if (SlotMax(model, kAnimSlotRoof) <= 0.0f && st.roofSaved.empty())
         {
             EnableRoofParts(model, st);

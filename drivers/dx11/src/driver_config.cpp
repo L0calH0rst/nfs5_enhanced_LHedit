@@ -63,7 +63,9 @@ namespace dx11z
             m_ConfigCarDepthBias = std::clamp( static_cast<float>(std::atof( value )), 0.0f, 100.0f );
             ::GetPrivateProfileStringA( "Dx11", "DepthBiasCap", "0", value, sizeof( value ), ini.c_str() );
             m_ConfigDepthBiasCap = std::clamp( static_cast<float>(std::atof( value )), 0.0f, 0.1f );
-            Log( "Config CarDepthBias %.2f m, DepthBiasCap %.4f", m_ConfigCarDepthBias, m_ConfigDepthBiasCap );
+            ::GetPrivateProfileStringA( "Dx11", "LampGlowDepth", "1.5", value, sizeof( value ), ini.c_str() );
+            m_ConfigLampGlowDepth = std::clamp( static_cast<float>(std::atof( value )), 0.0f, 50.0f );
+            Log( "Config CarDepthBias %.2f m, DepthBiasCap %.4f, LampGlowDepth %.2f m", m_ConfigCarDepthBias, m_ConfigDepthBiasCap, m_ConfigLampGlowDepth );
             m_ConfigCarGlassLast = ::GetPrivateProfileIntA( "Dx11", "CarGlassLast", 1, ini.c_str() ) != 0;
             Log( "Config CarGlassLast %d (B42)", m_ConfigCarGlassLast ? 1 : 0 );
             m_ConfigDepthBiasMeasure = ::GetPrivateProfileIntA( "Dx11", "DepthBiasMeasure", 0, ini.c_str() ) != 0;
@@ -73,6 +75,8 @@ namespace dx11z
             if (m_ConfigLampGlowMeasure)
                 Log( "Config LampGlowMeasure 1 (B41a)" );
         }
+        m_ReversedZ = ::GetPrivateProfileIntA( "Dx11", "ReversedZ", 1, ini.c_str() ) != 0;
+        Log( "Config ReversedZ %d", m_ReversedZ ? 1 : 0 );
         m_ConfigSkyEdgeFill = std::clamp( static_cast<int>(::GetPrivateProfileIntA( "Dx11", "SkyEdgeFill", 1, ini.c_str() )), 0, 1 );
         m_ConfigSkyEdgeBlend = static_cast<float>(std::clamp( static_cast<int>(::GetPrivateProfileIntA( "Dx11", "SkyEdgeBlend", 12, ini.c_str() )), 0, 64 ));
         Log( "Config SkyEdgeFill %d SkyEdgeBlend %.0f", m_ConfigSkyEdgeFill, m_ConfigSkyEdgeBlend );
@@ -339,13 +343,14 @@ namespace dx11z
                 read_list( value, m_ConfigCloudScud, 5, 0.0f, 1.0f );
                 m_ConfigCloudThickness = ini_float( "Weather", "CloudThickness", "0.35", 0.0f, 1.0f );
                 m_ConfigCloudSoftness = ini_float( "Weather", "CloudSoftness", "1", 0.0f, 3.0f );
+                m_ConfigCloudVariety = ini_float( "Weather", "CloudVariety", "1", 0.0f, 2.0f );
                 Log( "Clouds (16.8): %d, cover %.2f %.2f %.2f %.2f %.2f, shade %.2f %.2f %.2f %.2f %.2f, colour %06X, heights %.0f %.0f %.0f m, "
-                    "speed %.2f, horizon %.1f deg, test view %d, scud %.2f %.2f %.2f %.2f %.2f, thickness %.2f, softness %.2f", m_ConfigClouds, m_ConfigCloudCover[0], m_ConfigCloudCover[1],
+                    "speed %.2f, horizon %.1f deg, test view %d, scud %.2f %.2f %.2f %.2f %.2f, thickness %.2f, softness %.2f, variety %.2f", m_ConfigClouds, m_ConfigCloudCover[0], m_ConfigCloudCover[1],
                     m_ConfigCloudCover[2], m_ConfigCloudCover[3], m_ConfigCloudCover[4], m_ConfigCloudShade[0], m_ConfigCloudShade[1],
                     m_ConfigCloudShade[2], m_ConfigCloudShade[3], m_ConfigCloudShade[4], m_ConfigCloudColour, m_ConfigCloudHeight[0],
                     m_ConfigCloudHeight[1], m_ConfigCloudHeight[2], m_ConfigCloudSpeed, m_ConfigCloudHorizon, m_ConfigCloudDebug,
                     m_ConfigCloudScud[0], m_ConfigCloudScud[1], m_ConfigCloudScud[2], m_ConfigCloudScud[3], m_ConfigCloudScud[4],
-                    m_ConfigCloudThickness, m_ConfigCloudSoftness );
+                    m_ConfigCloudThickness, m_ConfigCloudSoftness, m_ConfigCloudVariety );
             }
             m_ConfigCarSnowSoft = ini_float( "Weather", "CarSnowSoft", "1.0", 0.0f, 5.0f );
             m_ConfigCarSnowBright = ini_float( "Weather", "CarSnowBright", "0.5", 0.0f, 2.0f );
@@ -425,6 +430,11 @@ namespace dx11z
             m_ConfigReflectionGrazing = to_float( water_value( "ReflectionGrazing", "1" ), 0.0f, 1.0f );
             m_ConfigWaterEdgeFade = to_float( water_value( "EdgeFade", "120" ), 0.0f, 200.0f );
             m_ConfigReflectionSky = to_int( water_value( "ReflectionSky", "1" ), 0, 1 );
+            m_ConfigReflectionAnyAngle = to_int( water_value( "ReflectionAnyAngle", "1" ), 0, 1 );
+            m_ConfigReflectionTrack = to_int( water_value( "ReflectionTrack", "1" ), 0, 1 );
+            m_ConfigReflectionWaveShade = to_float( water_value( "ReflectionWaveShade", "0.35" ), 0.0f, 1.0f );
+            Log( "Config water: ReflectionAnyAngle %d, ReflectionTrack %d, ReflectionWaveShade %.2f", m_ConfigReflectionAnyAngle, m_ConfigReflectionTrack,
+                m_ConfigReflectionWaveShade );
             m_ConfigRemoveBaked = to_int( water_value( "RemoveBakedReflections", "1" ), 0, 1 );
             // Cheaper reflections (REFLEXION-WETTER.md 9.13d), each as before by default.
             m_ConfigReflectionSimpleShader = to_int( water_value( "ReflectionSimpleShader", "1" ), 0, 1 );
@@ -447,6 +457,16 @@ namespace dx11z
                 std::snprintf( strength, sizeof( strength ), "%.3f", m_ConfigReflectionStrength );
                 m_ConfigReflectionStrengthNight = std::clamp( static_cast<float>(std::atof( water_value( "ReflectionStrengthNight", strength ).c_str() )), 0.0f, 1.0f );
             }
+            m_ConfigSeaWaves = to_int( water_value( "SeaWaves", "1" ), 0, 1 );
+            m_ConfigSeaWaveLength = to_float( water_value( "SeaWaveLength", "22" ), 4.0f, 100.0f );
+            m_ConfigSeaSwell = to_float( water_value( "SeaSwell", "0.045" ), 0.0f, 0.3f );
+            m_ConfigSeaRipple = to_float( water_value( "SeaRipple", "0.18" ), 0.0f, 0.3f );
+            m_ConfigSeaRippleSize = to_float( water_value( "SeaRippleSize", "1" ), 0.3f, 4.0f );
+            m_ConfigSeaBlur = to_float( water_value( "SeaBlur", "1" ), 0.0f, 4.0f );
+            m_ConfigSeaCalm = to_float( water_value( "SeaCalm", "0.3" ), 0.0f, 1.0f );
+            m_ConfigSeaDark = to_float( water_value( "SeaDark", "0.5" ), 0.0f, 0.8f );
+            Log( "Config water: SeaWaves %d, SeaWaveLength %.1f, SeaSwell %.3f, SeaRipple %.3f, SeaRippleSize %.2f, SeaBlur %.2f, SeaCalm %.2f, SeaDark %.2f", m_ConfigSeaWaves, m_ConfigSeaWaveLength,
+                m_ConfigSeaSwell, m_ConfigSeaRipple, m_ConfigSeaRippleSize, m_ConfigSeaBlur, m_ConfigSeaCalm, m_ConfigSeaDark );
             Log( "Config water: ReflectionWorldWaves %d, ReflectionWaveSize %.2f, ReflectionWaveDirection %.0f, ReflectionWaveSpread %.2f, ReflectionWaveHeight %.2f, ReflectionWaveSlope %.3f, ReflectionSunGlint %.2f, ReflectionStrengthNight %.2f",
                 m_ConfigReflectionWorldWaves, m_ConfigReflectionWaveSize, m_ConfigReflectionWaveDirection, m_ConfigReflectionWaveSpread, m_ConfigReflectionWaveHeight,
                 m_ConfigReflectionWaveSlope,
@@ -485,8 +505,8 @@ namespace dx11z
         m_ConfigOpponents = to_int( light_value( "HeadlightsOpponents", "1" ), 0, 1 );
         m_ConfigOpponentsStrength = to_float( light_value( "HeadlightsOpponentsStrength", "0.8" ), 0.0f, 4.0f );
         m_ConfigTrafficGlow = to_float( light_value( "TrafficHeadlightGlow", "0.35" ), 0.0f, 4.0f );
-        m_ConfigTrafficRange = to_float( light_value( "TrafficHeadlightRange", "1.0" ), 0.1f, 2.0f );
-        m_ConfigOpponentsRange = to_float( light_value( "HeadlightsOpponentsRange", "1.5" ), 0.25f, 4.0f );
+        m_ConfigTrafficRange = to_float( light_value( "TrafficHeadlightRange", "0.75" ), 0.1f, 2.0f );
+        m_ConfigOpponentsRange = to_float( light_value( "HeadlightsOpponentsRange", "1.0" ), 0.25f, 4.0f );
         m_ConfigCarLightRadius = to_float( light_value( "CarLightRadius", "300" ), 50.0f, 1000.0f );
         m_ConfigCarLightFadeStart = to_float( light_value( "CarLightFadeStart", "150" ), 0.0f, 1000.0f );
         m_ConfigMaxCarLights = std::clamp( std::atoi( light_value( "MaxCarLights", "16" ).c_str() ), 1, MAX_CAR_LIGHTS );
@@ -543,9 +563,10 @@ namespace dx11z
                     }
                     at = end + 1;
                 }
-                m_ConfigCarReflGlassStrength = to_float( car_value( "GlassStrength", "0.5" ), 0.0f, 1.0f );
-                m_ConfigCarReflGlassF0 = to_float( car_value( "GlassReflectance", "0.12" ), 0.0f, 1.0f );
-                m_ConfigCarReflGlassSkyBoost = to_float( car_value( "GlassSkyBoost", "2" ), 1.0f, 8.0f );
+                m_ConfigCarReflGlassStrength = to_float( car_value( "GlassStrength", "0.85" ), 0.0f, 1.0f );
+                m_ConfigCarReflGlassF0 = to_float( car_value( "GlassReflectance", "0.08" ), 0.0f, 1.0f );
+                m_ConfigCarReflGlassSkyBoost = to_float( car_value( "GlassSkyBoost", "1" ), 1.0f, 8.0f );
+                m_ConfigCarReflGameShine = to_float( car_value( "GlassGameShine", "0" ), 0.0f, 1.0f );
                 const std::string skip_parts = car_value( "SkipParts", "19,20,21,40" );
                 m_ConfigCarReflSkipParts.clear();
                 for (std::size_t at = 0; at < skip_parts.size();)
@@ -559,9 +580,9 @@ namespace dx11z
                     }
                     at = end + 1;
                 }
-                Log( "Config car reflections: glass parts '%s' as glass (strength %.2f, reflectance %.2f, sky boost %.1f), SkipAlphaMid %.2f, "
+                Log( "Config car reflections: glass parts '%s' as glass (strength %.2f, reflectance %.2f, sky boost %.1f, game shine %.2f), SkipAlphaMid %.2f, "
                     "no reflection on parts '%s'", glass.c_str(), m_ConfigCarReflGlassStrength, m_ConfigCarReflGlassF0,
-                    m_ConfigCarReflGlassSkyBoost, m_ConfigCarReflSkipAlphaMid, skip_parts.c_str() );
+                    m_ConfigCarReflGlassSkyBoost, m_ConfigCarReflGameShine, m_ConfigCarReflSkipAlphaMid, skip_parts.c_str() );
             }
             // '[CarReflections] SourceScale' (9.13d): size of the frame copy, 1 = full, 0.5 = half (the blur level keeps the look).
             m_ConfigCarReflSourceScale = std::atof( car_value( "SourceScale", "0.5" ).c_str() ) < 0.75 ? 0.5f : 1.0f;
@@ -577,6 +598,8 @@ namespace dx11z
             // 9.15b: highlights, crease angle of the normals, clearcoat; all off by default.
             m_ConfigCarReflHighlightBoost = to_float( car_value( "HighlightBoost", "3.4" ), 0.0f, 16.0f );
             m_ConfigCarReflHighlightThreshold = to_float( car_value( "HighlightThreshold", "0.69" ), 0.0f, 1.0f );
+            m_ConfigCarReflTrackLamps = to_float( car_value( "TrackLamps", "1.0" ), 0.0f, 3.0f );
+            Log( "Config car reflections: TrackLamps %.2f", m_ConfigCarReflTrackLamps );
             {
                 const float crease = to_float( car_value( "CreaseAngle", "55" ), 0.0f, 180.0f );
                 m_ConfigCarReflCreaseDeg = crease;
@@ -594,6 +617,56 @@ namespace dx11z
             m_ConfigCarReflSeamFix = to_int( car_value( "SeamFix", "1" ), 0, 1 );
             Log( "Config car reflections 9.15e: ObjectNormals %d, SeamFix %d (needs ObjectNormals)", m_ConfigCarReflObjectNormals,
                 m_ConfigCarReflSeamFix );
+            // Shadows of the sun ('[SunShadows]').
+            {
+                const auto sun_value = [&]( const char * key, const char * fallback ) -> std::string
+                {
+                    char value[64] = {};
+                    ini_string( "SunShadows", key, fallback, value, sizeof( value ), lights_ini.c_str() );
+                    return value;
+                };
+                m_ConfigSun = to_int( sun_value( "Enable", "1" ), 0, 1 );
+                m_ConfigSunStrength = to_float( sun_value( "Strength", "1.0" ), 0.0f, 1.0f );
+                m_ConfigSunDistance = to_float( sun_value( "Distance", "350" ), 50.0f, 1000.0f );
+                m_ConfigSunSize = to_float( sun_value( "SunSize", "8" ), 0.0f, 15.0f );
+                m_ConfigSunTrackEdge = to_float( sun_value( "TrackEdge", "1.2" ), 0.0f, 5.0f );
+                m_ConfigSunSoftness = to_float( sun_value( "Softness", "1.6" ), 0.5f, 6.0f );
+                m_ConfigSunMapSize = std::clamp( std::atoi( sun_value( "MapSize", "2048" ).c_str() ), 512, 4096 );
+                m_ConfigSunCarBlob = to_float( sun_value( "GameCarShadow", "0.5" ), 0.0f, 1.0f );
+                m_ConfigSunDebug = to_int( sun_value( "Debug", "0" ), 0, 1 );
+                m_ConfigSunNewLight = to_float( sun_value( "NewLight", "1" ), 0.0f, 1.0f );
+                m_ConfigSunLampColour = to_float( sun_value( "LampColour", "1.25" ), 0.0f, 3.0f );
+                m_ConfigSunLampDay = to_float( sun_value( "LampsDay", "1.2" ), 0.0f, 4.0f );
+                m_ConfigSunLampNight = to_float( sun_value( "LampsNight", "1.5" ), 0.0f, 4.0f );
+                Log( "Config lamps of the track: LampColour %.2f, LampsDay %.2f, LampsNight %.2f", m_ConfigSunLampColour, m_ConfigSunLampDay, m_ConfigSunLampNight );
+                m_ConfigSunHeight = to_float( sun_value( "SunHeight", "0" ), 0.0f, 90.0f );
+                if (m_ConfigSunHeight > 0.0f)
+                    m_ConfigSunHeight = std::max( m_ConfigSunHeight, 3.0f );
+                const auto bake_value = [&]( const char * key, const char * fallback ) -> std::string
+                {
+                    char value[64] = {};
+                    ini_string( "BakedLight", key, fallback, value, sizeof( value ), lights_ini.c_str() );
+                    return value;
+                };
+                m_ConfigBake = to_int( bake_value( "Enable", "1" ), 0, 1 );
+                m_ConfigBakeShare = to_float( bake_value( "Indirect", "1" ), 0.0f, 1.0f );
+                m_ConfigBakeCorners = to_float( bake_value( "Corners", "1" ), 0.0f, 3.0f );
+                m_ConfigBakeCars = to_float( bake_value( "CarLight", "1" ), 0.0f, 1.0f );
+                m_ConfigBakeEyes = to_float( bake_value( "EyeAdaptation", "0.5" ), 0.0f, 1.0f );
+                m_ConfigBakeDetail = to_float( bake_value( "Detail", "0.7" ), 0.4f, 4.0f );
+                m_ConfigBakeThreads = to_int( bake_value( "Threads", "4" ), 1, 16 );
+                m_ConfigBakeMenu = to_int( bake_value( "InMenu", "1" ), 0, 1 );
+                m_ConfigBakeNight = to_float( bake_value( "Night", "1" ), 0.0f, 1.0f );
+                m_ConfigBakeMoon = to_float( bake_value( "NightMoon", "0.5" ), 0.0f, 1.0f );
+                Log( "Config baked light at night: Night %.2f, NightMoon %.2f", m_ConfigBakeNight, m_ConfigBakeMoon );
+                Log( "Config baked light: Enable %d, Indirect %.2f, Corners %.2f, CarLight %.2f, EyeAdaptation %.2f, Detail %.1f m, Threads %d, InMenu %d", m_ConfigBake, m_ConfigBakeShare, m_ConfigBakeCorners,
+                    m_ConfigBakeCars, m_ConfigBakeEyes, m_ConfigBakeDetail, m_ConfigBakeThreads, m_ConfigBakeMenu );
+                m_ConfigVisibleSun = to_float( sun_value( "VisibleSun", "0" ), 0.0f, 1.0f );
+                m_ConfigVisibleSunSize = to_float( sun_value( "VisibleSunSize", "1.2" ), 0.2f, 5.0f );
+                Log( "Config visible sun: VisibleSun %.2f, VisibleSunSize %.1f, SunHeight %.0f", m_ConfigVisibleSun, m_ConfigVisibleSunSize, m_ConfigSunHeight );
+                Log( "Config sun shadows: Enable %d, Strength %.2f, Distance %.0f m, SunSize %.1f, TrackEdge %.1f m, Softness %.1f, MapSize %d, GameCarShadow %.2f, Debug %d, NewLight %.2f", m_ConfigSun,
+                    m_ConfigSunStrength, m_ConfigSunDistance, m_ConfigSunSize, m_ConfigSunTrackEdge, m_ConfigSunSoftness, m_ConfigSunMapSize, m_ConfigSunCarBlob, m_ConfigSunDebug, m_ConfigSunNewLight );
+            }
             // Ambient occlusion ('[AmbientOcclusion]').
             {
                 const auto ao_value = [&]( const char * key, const char * fallback ) -> std::string
@@ -661,6 +734,31 @@ namespace dx11z
             {
                 m_ConfigSoftDistance = ini_float( "Particles", "SoftDistance", "0.2", 0.0f, 5.0f );
                 Log( "Config particles: SoftDistance %.2f m%s", m_ConfigSoftDistance, m_ConfigSoftDistance > 0.0f ? "" : " (soft particles off)" );
+                m_ConfigTrackLight = ini_float( "Particles", "TrackLight", "1.0", 0.0f, 1.0f );
+                Log( "Config particles: TrackLight %.2f%s", m_ConfigTrackLight, m_ConfigTrackLight > 0.0f ? "" : " (off)" );
+                m_ConfigFineMix = ini_float( "Particles", "FineMix", "1", 0.0f, 1.0f ) >= 0.5f ? 1 : 0;
+                Log( "Config particles: FineMix %d%s", m_ConfigFineMix, m_ConfigFineMix != 0 ? "" : " (off, mixed in the frame)" );
+                m_ConfigHalfRes = ini_float( "Particles", "HalfRes", "1", 0.0f, 1.0f ) >= 0.5f ? 1 : 0;
+                Log( "Config particles: HalfRes %d%s", m_ConfigHalfRes, m_ConfigHalfRes != 0 && m_ConfigFineMix == 0 ? " (needs FineMix = 1, off)" : "" );
+                m_ConfigLeaves = ini_float( "Leaves", "Enable", "1", 0.0f, 1.0f ) >= 0.5f ? 1 : 0;
+                m_ConfigLeavesDensity = ini_float( "Leaves", "Density", "1.0", 0.0f, 3.0f );
+                m_ConfigLeavesSize = ini_float( "Leaves", "Size", "1.0", 0.3f, 3.0f );
+                m_ConfigLeavesDistance = ini_float( "Leaves", "Distance", "90", 20.0f, 200.0f );
+                m_ConfigLeavesSwirl = ini_float( "Leaves", "Swirl", "1.0", 0.0f, 3.0f );
+                Log( "Config leaves: Enable %d, Density %.2f, Size %.2f, Distance %.0f m, Swirl %.2f", m_ConfigLeaves, m_ConfigLeavesDensity, m_ConfigLeavesSize,
+                    m_ConfigLeavesDistance, m_ConfigLeavesSwirl );
+                m_ConfigCrash = ini_float( "Crash", "Enable", "1", 0.0f, 1.0f ) >= 0.5f ? 1 : 0;
+                m_ConfigCrashAmount = ini_float( "Crash", "Amount", "1.0", 0.0f, 3.0f );
+                m_ConfigCrashSize = ini_float( "Crash", "Size", "1.0", 0.3f, 3.0f );
+                m_ConfigCrashStay = ini_float( "Crash", "Stay", "15", 1.0f, 120.0f );
+                Log( "Config crash parts: Enable %d, Amount %.2f, Size %.2f, Stay %.0f s", m_ConfigCrash, m_ConfigCrashAmount, m_ConfigCrashSize, m_ConfigCrashStay );
+                m_ConfigGrass = ini_float( "Grass", "Enable", "1", 0.0f, 1.0f ) >= 0.5f ? 1 : 0;
+                m_ConfigGrassAmount = ini_float( "Grass", "Amount", "1.0", 0.0f, 3.0f );
+                m_ConfigGrassSize = ini_float( "Grass", "Size", "1.0", 0.3f, 3.0f );
+                m_ConfigGrassDust = ini_float( "Grass", "Dust", "1.0", 0.0f, 3.0f );
+                m_ConfigGrassStay = ini_float( "Grass", "Stay", "8", 1.0f, 60.0f );
+                Log( "Config grass: Enable %d, Amount %.2f, Size %.2f, Dust %.2f, Stay %.0f s", m_ConfigGrass, m_ConfigGrassAmount, m_ConfigGrassSize, m_ConfigGrassDust,
+                    m_ConfigGrassStay );
             }
             // The game's light decal (Y2T1, Y2T2, doc/LICHT.md 12) is blended over the body with the same state as glass.
             const std::string skip = car_value( "SkipTextures", "4A522215,984E4128" );
@@ -721,7 +819,21 @@ namespace dx11z
             InstallPrecipHooks();
             InstallLampGlowHooks();
             InstallLampStreakHook();
+            InstallCarShadowHook();
+            InstallCarLightHook();
             InstallParticleHook();
+        }
+
+        // HDR output (driver_hdr.cpp): the switch at the start only, the numbers also on reload.
+        {
+            const int hdr = std::clamp( static_cast<int>(ini_int( "Hdr", "Enabled", 0, lights_ini.c_str() )), 0, 1 );
+            if (!reload)
+                m_ConfigHdr = hdr;
+            m_ConfigHdrPaperWhite = ini_float( "Hdr", "PaperWhite", "200", 80.0f, 500.0f );
+            m_ConfigHdrPeak = ini_float( "Hdr", "Peak", "0", 0.0f, 10000.0f );
+            m_ConfigHdrHighlights = ini_float( "Hdr", "Highlights", "1", 0.0f, 4.0f );
+            Log( "Config Hdr: Enabled %d, PaperWhite %.0f, Peak %.0f, Highlights %.2f", m_ConfigHdr, m_ConfigHdrPaperWhite, m_ConfigHdrPeak,
+                m_ConfigHdrHighlights );
         }
 
         // Distance probe key, names as for all LFSP keys (lfsp/lfsp_keys.h: a letter, F1..F24, INSERT, HOME, PAGEUP,
@@ -739,6 +851,11 @@ namespace dx11z
                 m_ConfigFrameLogProfile ? 1 : 0 );
             m_ConfigKeepTextures = ini_int( "Debug", "KeepTextures", 1, lights_ini.c_str() ) != 0;
             Log( "Config KeepTextures %d", m_ConfigKeepTextures ? 1 : 0 );
+            m_ConfigShareVertices = std::clamp( static_cast<int>(ini_int( "Debug", "ShareVertices", 1, lights_ini.c_str() )), 0, 1 );
+            const int constant_ring = std::clamp( static_cast<int>(ini_int( "Debug", "ConstantRing", 1, lights_ini.c_str() )), 0, 1 );
+            if (!reload)
+                m_ConfigConstantRing = constant_ring;
+            Log( "Config ShareVertices %d, ConstantRing %d", m_ConfigShareVertices, m_ConfigConstantRing );
             const int state_cache = std::clamp( static_cast<int>(ini_int( "Debug", "StateCache", 1, lights_ini.c_str() )), 0, 2 );
             m_Context.SetMode( static_cast<StateCache::Mode>(state_cache) );
             Log( "Config StateCache %d", state_cache );
@@ -787,8 +904,8 @@ namespace dx11z
         X( m_ConfigNightEdgeLight ) X( m_ConfigNightGradeBlended ) X( m_ConfigOpponents ) X( m_ConfigPrecip ) \
         X( m_ConfigPrecipRain ) X( m_ConfigPrecipSnow ) X( m_ConfigReflectionDebug ) X( m_ConfigReflectionLights ) \
         X( m_ConfigReflectionMirrorView ) X( m_ConfigReflectionSimpleShader ) X( m_ConfigReflectionSky ) \
-        X( m_ConfigReflectionTwoSided ) X( m_ConfigReflectionWorldWaves ) X( m_ConfigReflections ) X( m_ConfigRemoveBaked ) \
-        X( m_ConfigReflectionScale ) X( m_ConfigReflectionSkyScale ) X( m_ConfigSnowWhite ) X( m_ConfigTailGlow ) \
+        X( m_ConfigReflectionTrack ) X( m_ConfigReflectionTwoSided ) X( m_ConfigReflectionWorldWaves ) X( m_ConfigReflections ) X( m_ConfigRemoveBaked ) \
+        X( m_ConfigReflectionScale ) X( m_ConfigReflectionSkyScale ) X( m_ConfigSnowWhite ) X( m_ConfigSun ) X( m_ConfigSunMapSize ) X( m_ConfigTailGlow ) \
         X( m_ConfigWaterEvenColour ) X( m_ConfigAoFadeDistance ) X( m_ConfigAoFade ) X( m_ConfigAoFarPlane ) X( m_LfspIni )
         DX11Z_STRUCTURAL( DX11Z_KEEP )
         const float old_lod_bias = m_ConfigTextureLodBias;

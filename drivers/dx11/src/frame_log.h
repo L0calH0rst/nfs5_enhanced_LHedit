@@ -27,9 +27,10 @@ namespace dx11z
         kFrameAo,       // ambient occlusion
         kFrameClouds,   // cloud layer
         kFramePrecip,   // rain and snow
-        kFrameParticles,// particle systems of the game (tyre smoke, dust, spray)
+        kFrameParticles,// particle systems of the game (tire smoke, dust, spray)
         kFrameSky,      // sky edge fill, sky image
         kFrameLights,   // lamp glow tests, head light map, car light collection
+        kFrameSun,      // sun shadows: maps, light over the track
         kFramePresent,  // resolve, copy, scale into the back buffer, overlays
         kFrameSectionCount,
         kFrameUnassigned = kFrameSectionCount // GPU only: the rest of a frame after its last free timestamp

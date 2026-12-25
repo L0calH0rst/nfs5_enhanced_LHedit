@@ -244,13 +244,13 @@ namespace dx11z
         const float black[4] = { 0.0f, 0.0f, 0.0f, 1.0f };
         const float yellow[4] = { 1.0f, 0.9f, 0.2f, 1.0f };
         if (!dark.empty())
-            context->ClearView( m_BackBufferView.Get(), black, dark.data(), static_cast<UINT>(dark.size()) );
+            context->ClearView( m_BackBufferView.Get(), DisplayColour( black ).data(), dark.data(), static_cast<UINT>(dark.size()) );
         if (!light.empty())
-            context->ClearView( m_BackBufferView.Get(), yellow, light.data(), static_cast<UINT>(light.size()) );
+            context->ClearView( m_BackBufferView.Get(), DisplayColour( yellow ).data(), light.data(), static_cast<UINT>(light.size()) );
         context->Release();
     }
 
-    // Tyre smoke panel ('[Debug] SmokeInfoKey' in lfsp.ini, values from LfspSmokeInfo): per wheel of the player's car a
+    // Tire smoke panel ('[Debug] SmokeInfoKey' in lfsp.ini, values from LfspSmokeInfo): per wheel of the player's car a
     // row per value with the number, the range and a bar from minimum to maximum; red marks at the thresholds. Drawn
     // with ClearView rectangles into the back buffer like the distance probe, letters from a 5x7 pixel font.
     void Driver::DrawSmokeInfo()
@@ -422,7 +422,7 @@ namespace dx11z
         for (int c = 0; c < COUNT; ++c)
         {
             if (!rects[c].empty())
-                context->ClearView( m_BackBufferView.Get(), colours[c], rects[c].data(), static_cast<UINT>(rects[c].size()) );
+                context->ClearView( m_BackBufferView.Get(), DisplayColour( colours[c] ).data(), rects[c].data(), static_cast<UINT>(rects[c].size()) );
         }
         context->Release();
     }

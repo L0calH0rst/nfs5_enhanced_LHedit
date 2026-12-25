@@ -5,6 +5,44 @@
 
 namespace dx11z
 {
+    // Without the part hook LFSP is not asked: it then takes the parts out of the geometry itself.
+    int Driver::AskPartShares(
+        const void * layer,
+        LfspPartShare (&shares)[4]
+    )
+    {
+        static LfspExport<LfspPartSharesFn> shares_export( "LfspPartShares" );
+        LfspPartSharesFn shares_fn = nullptr;
+        if (!m_CarPartHooked || layer == nullptr)
+            return 0;
+        if (shares_export.Get( shares_fn ))
+            Log( "Car parts that fade: LFSP export LfspPartShares %s", shares_fn != nullptr ? "found" : "not available" );
+        return shares_fn != nullptr ? std::clamp( shares_fn( layer, shares, 4 ), 0, 4 ) : 0;
+    }
+
+    void Driver::SetPartShare(
+        int part
+    )
+    {
+        float share = 1.0f;
+        for (int i = 0; i < m_PartShareCount; ++i)
+            if (m_PartShares[i].part == part)
+                share = m_PartShares[i].share;
+        if (share == m_PartShare)
+            return;
+        Flush(); // the batch so far belongs to the part before
+        m_PartShare = share;
+    }
+
+    // Samples of a pixel that the part covers. Without MSAA there is one: the part is there or not.
+    UINT Driver::PartSampleMask() const
+    {
+        if (m_PartShare >= 1.0f)
+            return 0xFFFFFFFFu;
+        const float samples = std::clamp( m_PartShare, 0.0f, 1.0f ) * static_cast<float>(std::min<UINT>( m_Samples, 16 ));
+        return (1u << static_cast<unsigned>(samples + 0.5f)) - 1u;
+    }
+
     std::uint32_t Driver::BeginCarLodDraw(
         std::uint32_t mask,
         bool room,
@@ -23,6 +61,7 @@ namespace dx11z
         m_CarDepthDraw = !room;
         m_CarDepthPass = mask;
         m_CarDepthPart = -1;
+        m_PartShareCount = room ? 0 : AskPartShares( object, m_PartShares );
 
         if (m_ConfigCarRefl <= 0)
             return previous;
@@ -70,6 +109,7 @@ namespace dx11z
             float position[3] = {};
             if (ReadWorldCamera( rows, position ))
             {
+                UpdateCarLampList( rows, position );
                 const float up_world[3] = { rows[1], rows[4], -rows[7] };
                 const float length = std::sqrt( up_world[0] * up_world[0] + up_world[1] * up_world[1] + up_world[2] * up_world[2] );
                 if (length > 0.5f)
@@ -115,6 +155,8 @@ namespace dx11z
         std::uint32_t previous
     )
     {
+        SetPartShare( -1 );
+        m_PartShareCount = 0;
         // B42: the glass of this call after all its other parts (before the reflections of the call).
         if (!m_GlassMarks.empty())
         {
@@ -142,6 +184,7 @@ namespace dx11z
         int variant
     )
     {
+        SetPartShare( part );
         // B42: the batch so far belongs to the part before (glass is kept by part).
         if (m_ConfigCarGlassLast && m_CarDepthDraw)
             Flush();
@@ -202,6 +245,7 @@ namespace dx11z
         draw.m_Matte = m_CarPartMatte;
         draw.m_Body = m_CarPartBody;
         draw.m_Own = m_CarPartOwn;
+        draw.m_PartShare = m_PartShare;
         m_GlassDraws.push_back( std::move( draw ) );
         m_BatchVertices.clear();
         m_BatchIndices.clear();
@@ -212,6 +256,45 @@ namespace dx11z
         if (m_GlassLogged.size() < 40 && m_GlassLogged.insert( key ).second)
             Log( "Car glass last (B42): pass %02X part %d/%d drawn at the end of its car (texture %08X)", m_CarDepthPass & 0xFF,
                 part, m_CarDepthPart & 0xFF, m_Bound[0] != nullptr ? static_cast<unsigned>(m_Bound[0]->m_Hash) : 0u );
+        return true;
+    }
+
+    // '[CarReflections] GlassGameShine' (2026-12-25): the game draws every window twice with the same corners: the glass and
+    // then its own shine layer (carcmn.fsh SPC3, in the garage FESH; Car Chrome in the options): a fixed picture of a sky,
+    // white at the top, 17 to 44 % cover. With the own reflection on the same window the sky was there twice. True = this
+    // batch was that layer and is done: left out, or for a key between 0 and 1 drawn here with less alpha.
+    bool Driver::CarGameShineBatch()
+    {
+        if (m_CarGameShineDraw || m_ConfigCarReflGameShine >= 1.0f || m_ConfigCarRefl <= 0 || m_CarLodMask == 0 || !m_CarReflGlassQueued ||
+            m_CarReflGlassCount == 0 || m_CarReflGlassCount != m_BatchVertices.size() || m_BatchPrimitive != Primitive::TRIANGLES)
+            return false;
+        const auto & render = m_D3D.m_Render;
+        const Texture * texture = m_Bound[0];
+        if (texture == nullptr || texture->m_GlassPage || texture->m_AlphaMid < 0.95f || render[rs::ALPHABLENDENABLE] == 0 ||
+            render[rs::SRCBLEND] != 5 || render[rs::DESTBLEND] != 6)
+            return false;
+        const TlVertex & first = m_BatchVertices[0];
+        if (m_CarReflGlassFirst[0] != first.m_X || m_CarReflGlassFirst[1] != first.m_Y || m_CarReflGlassFirst[2] != first.m_Z)
+            return false;
+
+        if (m_CarGameShineLogged.size() < 16 && m_CarGameShineLogged.insert( texture->m_Hash ).second)
+            Log( "Car reflections: texture %08X %dx%d part %d/%d is the game's shine layer on a window, %.0f%% of it kept (GlassGameShine)",
+                texture->m_Hash, texture->m_Width, texture->m_Height, m_CarPart >> 8, m_CarPart & 0xFF, m_ConfigCarReflGameShine * 100.0f );
+        if (m_ConfigCarReflGameShine > 0.0f)
+        {
+            for (TlVertex & v : m_BatchVertices)
+                v.m_Diffuse = (v.m_Diffuse & 0x00FFFFFFu) |
+                    static_cast<std::uint32_t>(static_cast<float>(v.m_Diffuse >> 24) * m_ConfigCarReflGameShine + 0.5f) << 24;
+            // The alpha test of the game (reference 10) would cut the thin parts of the fainter layer.
+            const std::uint32_t alpha_ref = render[rs::ALPHAREF];
+            m_D3D.m_Render[rs::ALPHAREF] = 0;
+            InvalidatePipeline();
+            m_CarGameShineDraw = true;
+            Flush();
+            m_CarGameShineDraw = false;
+            m_D3D.m_Render[rs::ALPHAREF] = alpha_ref;
+            InvalidatePipeline();
+        }
         return true;
     }
 
@@ -234,6 +317,7 @@ namespace dx11z
         const bool matte = m_CarPartMatte;
         const bool body = m_CarPartBody;
         const bool own = m_CarPartOwn;
+        const float part_share = m_PartShare;
 
         m_GlassReplay = true;
         for (std::size_t i = from; i < m_GlassDraws.size(); ++i)
@@ -247,6 +331,7 @@ namespace dx11z
             m_CarPartMatte = draw.m_Matte;
             m_CarPartBody = draw.m_Body;
             m_CarPartOwn = draw.m_Own;
+            m_PartShare = draw.m_PartShare;
             m_BatchPrimitive = draw.m_Primitive;
             m_BatchVertices.swap( draw.m_Vertices );
             m_BatchIndices.swap( draw.m_Indices );
@@ -263,6 +348,7 @@ namespace dx11z
         m_CarPartMatte = matte;
         m_CarPartBody = body;
         m_CarPartOwn = own;
+        m_PartShare = part_share;
         InvalidatePipeline();
         m_GlassDraws.resize( from );
     }

@@ -121,6 +121,51 @@ namespace lfsp
         }
     }
 
+    // Traffic cars of the game (EAS1-11, Eden1-5) have no .sim of their own: their specname is empty (nfs5.car +0xB1), so
+    // the game loads default.sim = "1998 996 Carrera 3.4L" for them. Porsches in the traffic and the police have a name.
+    bool IsTrafficWithoutSpecs(const unsigned char * car)
+    {
+        __try
+        {
+            if ((*reinterpret_cast<const unsigned *>(car + kCarFlags) & kCarFlagTraffic) == 0)
+            {
+                return false;
+            }
+            const auto * config = *reinterpret_cast<const char * const *>(car + kCarConfig);
+            return config && config[kConfigSpecName] == 0;
+        }
+        __except (EXCEPTION_EXECUTE_HANDLER)
+        {
+            return false;
+        }
+    }
+
+    // Place of a traffic car in the spread of the years, -1000 ... 1000, from model name and number in the race: worked out once
+    // per car and the same for the whole race, so the light does not change while driving.
+    int TrafficYearShift(const std::string & name, const unsigned char * car)
+    {
+        std::uint32_t hash = 2166136261u;
+        for (const char c : name)
+        {
+            hash = (hash ^ static_cast<unsigned char>(c)) * 16777619u;
+        }
+        hash = (hash ^ *reinterpret_cast<const std::uint32_t *>(car + kCarSlot)) * 16777619u;
+        hash ^= hash >> 15;
+        hash *= 0x85EBCA6Bu;
+        hash ^= hash >> 13;
+        return static_cast<int>(hash % 2001u) - 1000;
+    }
+
+    // Model year for the light of a car: the own one, or TrafficLightYear for traffic without one (0 = off, as default.sim).
+    int LightYear(const ModelState & st)
+    {
+        if (!st.yearTraffic || g_trafficLightYear <= 0)
+        {
+            return st.year;
+        }
+        return g_trafficLightYear + static_cast<int>(std::lround(static_cast<float>(st.yearShift * g_trafficLightSpread) / 1000.0f));
+    }
+
     void UpdateYear(void * model, ModelState & st)
     {
         auto * car = At<unsigned char *>(model, kModelCar);
@@ -134,15 +179,23 @@ namespace lfsp
             char name[32] = {};
             st.yearCar = car;
             st.year = ReadSpecsName(car, name) ? ParseYear(name) : 0;
-            Log("Model year: model %p '%s' %s: carSpecs '%s' -> %d", model, st.name.c_str(), player ? "player" : "opponent",
-                name, st.year);
+            const bool traffic = (*reinterpret_cast<unsigned *>(car + kCarFlags) & kCarFlagTraffic) != 0;
+            st.yearTraffic = IsTrafficWithoutSpecs(car);
+            st.yearShift = st.yearTraffic ? TrafficYearShift(st.name, car) : 0;
+            Log("Model year: model %p '%s' %s: carSpecs '%s' -> %d%s", model, st.name.c_str(),
+                player ? "player" : traffic ? "traffic" : "opponent", name, st.year, st.yearTraffic ? " (default.sim, no own year)" : "");
             float tint[3] = {};
+            if (st.yearTraffic && g_colourByYear && YearTint(LightYear(st), tint))
+            {
+                Log("Lights: traffic car '%s' light as of %d -> tint %.2f %.2f %.2f", st.name.c_str(), LightYear(st), tint[0],
+                    tint[1], tint[2]);
+            }
             if (player && g_colourByYear && YearTint(st.year, tint))
             {
                 Log("Lights: player car %d -> tint %.2f %.2f %.2f", st.year, tint[0], tint[1], tint[2]);
             }
         }
-        g_yearByCar[car] = st.year;
+        g_yearByCar[car] = LightYear(st);
         if (player)
         {
             g_playerYear = st.year;
@@ -244,6 +297,63 @@ namespace lfsp
         g_headlightZ.erase(model);
     }
 
+    // Colour of the headlights of traffic cars. The game takes glow, light cone in the air and reflection on the wet road from
+    // lamp + 0x40 (0x43D3E0, 0x43D64D, 0x43D4AC), right after the lamp test. All Porsches have FFF2A8 there, 15 of the 16
+    // traffic models pure white. Only white lamps and lamps coloured here before are changed (EAS1 has FFF2A8 already).
+    std::map< const unsigned char *, std::uint32_t > g_trafficLampSet; // lamp -> colour written
+
+    bool SwapLampColour(unsigned char * lamp, std::uint32_t from, std::uint32_t to)
+    {
+        __try
+        {
+            auto & colour = *reinterpret_cast<std::uint32_t *>(lamp + 0x40);
+            if ((colour & 0xFFFFFFu) != from)
+            {
+                return false;
+            }
+            colour = (colour & 0xFF000000u) | to;
+            return true;
+        }
+        __except (EXCEPTION_EXECUTE_HANDLER)
+        {
+            return false;
+        }
+    }
+
+    void ColourTrafficLamp(void * model, const unsigned char * lamp)
+    {
+        const auto * car = At<unsigned char *>(model, kModelCar);
+        if (!car || !IsTrafficWithoutSpecs(car))
+        {
+            return;
+        }
+        const auto it = g_trafficLampSet.find(lamp);
+        if (it == g_trafficLampSet.end() && g_trafficLampColour == 0xFFFFFFu)
+        {
+            return; // white as in the game
+        }
+        const std::uint32_t before = it != g_trafficLampSet.end() ? it->second : 0xFFFFFFu;
+        if (it != g_trafficLampSet.end() && before == g_trafficLampColour &&
+            (*reinterpret_cast<const std::uint32_t *>(lamp + 0x40) & 0xFFFFFFu) == before)
+        {
+            return; // done
+        }
+        // A new race can load another lamp to the same place: then it is white again, not the colour written before.
+        auto * at = const_cast<unsigned char *>(lamp);
+        if (SwapLampColour(at, before, g_trafficLampColour) || SwapLampColour(at, 0xFFFFFFu, g_trafficLampColour))
+        {
+            g_trafficLampSet[lamp] = g_trafficLampColour;
+            static int logged = 0;
+            if (logged < 16)
+            {
+                ++logged;
+                Log("Lamps: traffic model %p headlight at %.2f %.2f %.2f: colour %06X -> %06X", model,
+                    reinterpret_cast<const float *>(lamp)[0], reinterpret_cast<const float *>(lamp)[1],
+                    reinterpret_cast<const float *>(lamp)[2], before, g_trafficLampColour);
+            }
+        }
+    }
+
     std::uint32_t __cdecl LampTest(int mirrored, void * model, unsigned number, const unsigned char * lamp)
     {
         RecordLamp(mirrored, model, number, lamp);
@@ -257,6 +367,10 @@ namespace lfsp
                 ins.first->second = z;
             }
             headlight = z <= ins.first->second + kHeadlightDepth;
+            if (headlight && z < -1.0f && !InFrontend())
+            {
+                ColourTrafficLamp(model, lamp);
+            }
         }
         const std::uint32_t on = reinterpret_cast<std::uint32_t (__thiscall *)(void *, unsigned)>(kLampTest)(model, number);
         // 9.10f: the glow of this lamp follows next (0x43DA77 → 0x43CDD0); headlights of the player car brighter with high beam

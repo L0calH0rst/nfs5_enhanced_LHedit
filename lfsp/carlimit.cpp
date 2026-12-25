@@ -81,7 +81,7 @@ namespace lfsp
     }
 
     // dx11z and nfs5_enhanced (interpolation) get the moved list through LfspCarList. Whoever reads the old place
-    // 0x5E8B34 (tyresmoke.cpp, dx11z and nfs5_enhanced without the export) finds the first 9 entries there.
+    // 0x5E8B34 (tiresmoke.cpp, dx11z and nfs5_enhanced without the export) finds the first 9 entries there.
     // After every entry (Sim_SortCarIntoLists, cdecl) LFSP mirrors the first 9 of the moved list back there.
     using CarAddFn = void(__cdecl *)(int);
     CarAddFn g_origCarAdd = nullptr;

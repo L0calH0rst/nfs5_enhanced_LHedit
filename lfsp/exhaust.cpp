@@ -6,7 +6,7 @@ namespace lfsp
 {
     // ---- Exhaust smoke on engine damage (doc/knowledge.md) ----
     // Every car has a particle set (R3DCarParticle__Ctor, car + 0x704) with 11 hard-wired emitters
-    // (tyre smoke, sparks, water, dust). It is filled every frame in R3DCarParticle__Update and put into a set;
+    // (tire smoke, sparks, water, dust). It is filled every frame in R3DCarParticle__Update and put into a set;
     // Car_ParticlesDrawAll draws (vtable +4), Car_ParticlesTickAll moves on (vtable +8) and empties
     // the set. LFSP makes a twelfth emitter per set with the system "VehicleExhaust" from
     // GameData/Render/particle.dat (tag VEXH) and hangs it on the same three places. Engine damage =
@@ -421,9 +421,45 @@ namespace lfsp
         }
     }
 
+    // R3DCar::Reset (0x4383C0) leaves out the particles of the car the camera sits in (camera type 0 and 1): no smoke in the
+    // mirror or behind the car, a cloud in the air vanishes at the switch and comes back later as it was, the tires do not get
+    // hot. With 0x100 the game reads "off" for all of its particles (it looks at the low byte) but moves and draws the
+    // living ones on, and the tire smoke knows that it goes on (AfterSetUpdate).
+    constexpr std::uintptr_t kCarViewCheck = 0x4383FD; // mov ax, [camera type]; esi = car model
+    constexpr std::uintptr_t kCarParticlesOn = 0x43840E;
+    constexpr std::uintptr_t kCarParticlesEnd = 0x43841B;
+
+    int __cdecl CockpitSmokeOn()
+    {
+        return lfsp_smoke::InCockpit() ? 1 : 0;
+    }
+
+    __declspec(naked) void CarParticlesInside()
+    {
+        __asm
+        {
+            mov eax, 0x627F3C
+            cmp word ptr [eax], 1
+            jbe inside
+            mov eax, kCarParticlesOn
+            jmp eax
+        inside:
+            call CockpitSmokeOn
+            test eax, eax
+            jz done
+            mov ecx, [esi + 0x704]
+            push 0x100
+            mov eax, kPartSetUpdate
+            call eax
+        done:
+            mov eax, kCarParticlesEnd
+            jmp eax
+        }
+    }
+
     void InstallExhaustSmoke()
     {
-        // The same hooks carry the tyre smoke (tyresmoke.cpp).
+        // The same hooks carry the tire smoke (tiresmoke.cpp).
         if (!g_exhaustSmoke && !lfsp_smoke::Wanted())
         {
             return;
@@ -442,6 +478,11 @@ namespace lfsp
         {
             InstallHook("particle set car", kPartSetUpdate, kUpdate, sizeof(kUpdate), reinterpret_cast<void *>(&HookPartSetUpdate),
                         reinterpret_cast<void **>(&g_origPartSetUpdate));
+            static const unsigned char kView[] = { 0x66, 0xA1, 0x3C, 0x7F, 0x62, 0x00 };
+            if (lfsp_smoke::Wanted())
+            {
+                PatchJump("tire smoke in the cockpit view", kCarViewCheck, kView, sizeof(kView), reinterpret_cast<void *>(&CarParticlesInside));
+            }
         }
     }
 }

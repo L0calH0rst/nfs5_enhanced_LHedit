@@ -154,5 +154,13 @@ namespace nfs5
         void ReadPad(
             input::PadSnapshot & out
         ) override;
+
+        // Right stick of the pad in use, '-1' to '1', right and down positive, after the dead zone.
+        // 'device' is the index in the controller list of the game or '-1'. 'false' without a pad.
+        bool ReadRightStick(
+            float & x,
+            float & y,
+            int & device
+        );
     };
 }

@@ -104,7 +104,7 @@ def code_sites():
         (r'readDamage\(\s*' + S + r',\s*' + S, lambda m: ('Damage', m[1], m[2])),
         (r'ReadKey\(ini,\s*' + S + r',\s*' + S + r'(?:,\s*' + S + r')?\)', lambda m: (m[3] or 'General', m[1], m[2])),
     ]
-    files = {f: lfsp_rules for f in lfsp_sources() if f not in ('lfsp/weather.cpp', 'lfsp/coverage.cpp', 'lfsp/tyresmoke.cpp')}
+    files = {f: lfsp_rules for f in lfsp_sources() if f not in ('lfsp/weather.cpp', 'lfsp/coverage.cpp', 'lfsp/tiresmoke.cpp')}
     files.update({
         'lfsp/weather.cpp': common + [
             (r'ReadFloat\(ini,\s*' + S + r',\s*' + S, lambda m: ('Weather', m[1], m[2])),
@@ -119,11 +119,12 @@ def code_sites():
             (r'parse_hashes\(\s*' + S + r',\s*' + S, lambda m: ('Water', m[1], m[2])),
             (r'car_value\(\s*' + S + r',\s*' + S, lambda m: ('CarReflections', m[1], m[2])),
             (r'ao_value\(\s*' + S + r',\s*' + S, lambda m: ('AmbientOcclusion', m[1], m[2])),
+            (r'sun_value\(\s*' + S + r',\s*' + S, lambda m: ('SunShadows', m[1], m[2])),
         ],
     })
     for f, rules in files.items():
         for i, line in enumerate(open(os.path.join(ROOT, f), encoding='utf-8').read().splitlines(), 1):
-            if f.endswith('driver_config.cpp') and 'lights_ini' not in line and not re.search(r'(light|water|car|ao)_value|parse_hashes|ini_float', line):
+            if f.endswith('driver_config.cpp') and 'lights_ini' not in line and not re.search(r'(light|water|car|ao|sun)_value|parse_hashes|ini_float', line):
                 continue  # nfs5_enhanced.ini [Dx11]
             for rx, fn in rules:
                 for m in re.finditer(rx, line):

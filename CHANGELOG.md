@@ -4,12 +4,44 @@
 
 LHedit build on top of upstream 1.4.0.
 
-- Exhaust (LFSP, `[Particles]` in `lfsp.ini`): the smoke of a damaged engine now comes out of the tailpipes of the
+- Exhaust (LFSP, `[Damage]` in `lfsp.ini`): the smoke of a damaged engine now comes out of the tailpipes of the
   car model, `ExhaustPipes`/`ExhaustSide` only where the model has none. LFSP drives the particle system
   `VehicleExhaust` itself: fixed rate, the damage sets the opacity; its look is set by `ExhaustSpeed`, `ExhaustRise`,
   `ExhaustLifetime`, `ExhaustStartSize` and `ExhaustEndSize`.
 - Exhaust steam without damage: a little with the car standing (`ExhaustIdle`), all the time in rain (`ExhaustRain`),
   more in snow (`ExhaustSnow`).
+- Renamed in `lfsp.ini`: the section `[TyreSmoke]` is now `[TireSmoke]`, its key `TyreWidth` is now `TireWidth`. The old names are no
+  longer read, so own values have to be moved to the new section.
+- Tire smoke builds up more slowly and is thinner and brighter, a dense cloud stays longer (`Opacity`, `RampTime`,
+  `LifetimeDense`). Your own tires also smoke in the cockpit view (`Cockpit`).
+- New light for the track by day (dx11z, `[SunShadows]`): a sun with real shadows of rocks, trees, bridges and cars
+  (`NewLight`, `Distance`), stronger lamps (`LampColour`, `LampsDay`, `LampsNight`), a visible sun if wanted
+  (`VisibleSun`). Tracks without a sun keep the light of the game. Trees are lit as round
+  crowns; signs, crates, animals and smoke get the new light too, also in mirrored races.
+- Baked light (dx11z, `[BakedLight]`): light from the sky and light thrown back by ground, walls and lamps, for the track
+  and the cars, at night with moonlight (`Night`, `NightMoon`). Worked out once per track in the background, for all
+  tracks ahead while the menu is open (`InMenu`), and kept in `drivers/dx11z_light`;
+  from then on it is there from the first picture of a race.
+- Water (dx11z, `[Water]`): it mirrors sky and scenery from every view (`ReflectionAnyAngle`, `ReflectionTrack`), and has
+  long waves with ripples like a sea (`SeaWaves` and the other `Sea...` keys).
+- Wet road (dx11z, `[Wet]`): the road gets wet, mirrors sky, cars and lamps, and dries again; puddles.
+- Fallen leaves (dx11z, `[Leaves]`): autumn leaves lie under the trees, on the road and beside it, and passing cars whirl them
+  up as in the intro of the game. Wet leaves stick to the ground.
+- Grass (dx11z, `[Grass]`): wheels on grass tear out blades, tufts and lumps of earth that fly on their own path, bounce and
+  stay on the ground for a while, with dust when it is dry. In place of the grass effect of the game.
+- Crash parts (dx11z, `[Crash]`): in a hard impact sheet metal in the colour of the car, plastic, glass of the lamps, screws
+  and rubber strips fly off, stay on the road for a while and are thrown up again by other cars.
+- Smoke, spray and dust are as bright as the place they are in (`[Particles] TrackLight`) and are mixed with finer steps, no
+  hard edges in dense smoke (`FineMix`). They are drawn at half the resolution, dense smoke costs far less (`HalfRes`).
+- Traffic cars have the warmer headlights of older cars (`[Lights] TrafficLightYear`, `TrafficLampColour`), lamps of the
+  track shine in the paint (`[CarReflections] TrackLamps`), skid marks stay longer (`[World] SkidMarks`).
+- Right stick camera (`[StickCamera]` in `nfs5_enhanced.ini`): turns the race camera, looks behind, the sound turns with it.
+- A car that touches a wall no longer jumps to the side (`[CarFixes] WallTurnSpeed`, B52).
+- The rev counter needle in the cockpit of the 935/78 follows its dial (`[CarFixes] TachNeedleFix`, B53).
+- Lights of far cars no longer shine through the ground (`[Dx11] LampGlowDepth`), the reflections of lamps in the rain only
+  lie on the road (B55).
+- Picture for HDR displays (dx11z, `[Hdr]`, off by default).
+- The texts of the INI files are shorter and in plain words.
 - Soft particles (dx11z, `[Particles] SoftDistance`): smoke, dust and spray fade out where they meet the road, a car
   or a wall, instead of a hard line.
 - Wet cars (dx11z, `[Weather]`): drops keep their real size at any distance (`CarDropMinPixels` now 0). Drops too
@@ -45,8 +77,8 @@ LHedit build on top of upstream 1.4.0.
 
 - Package: LFSP (`lfsp.asi`, `lfsp.ini`) is part of every LHedit release, `nfsp_texpool` stays an optional extra
   download. The README says so in its overview, and its installation steps now match the folders of the package.
-- Tyre smoke (LFSP, new `[TyreSmoke]` in `lfsp.ini`): smoke from tyre heat instead of the game's on/off smoke. Only a
-  hot, sliding tyre smokes; the smoke trails behind the car, rises while warm, drifts with the wind, and a spinning
+- Tire smoke (LFSP, new `[TyreSmoke]` in `lfsp.ini`): smoke from tire heat instead of the game's on/off smoke. Only a
+  hot, sliding tire smokes; the smoke trails behind the car, rises while warm, drifts with the wind, and a spinning
   wheel throws it back along the ground. `[Debug] SmokeInfoKey` shows its values in a panel.
 - Body panels of damaged cars no longer vanish depending on the camera angle (`[CarFixes] DamageCullFix`, B37).
 - The steering wheel no longer shows through roof and glass of cars far away (`[Dx11] CarDepthBias`, B39).

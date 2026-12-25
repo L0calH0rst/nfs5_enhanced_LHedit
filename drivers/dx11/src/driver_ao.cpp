@@ -13,6 +13,90 @@ namespace dx11z
     // one filter pass (with 'Temporal' also the reprojected last frame) into one of two alternating targets, the second filter
     // and the factor in the pass over the frame (multiplicative blend over the MSAA samples; the colour for the factor from the
     // resolved copy, CopyFrame). The game's next draw sets its own state again (ApplyPipeline).
+    // The three cars nearest to the camera for CalmWheels: 36 floats each (NearCar in shaders_ao.h). Without the last frame, or for
+    // a car that was not among them there, no history.
+    void Driver::FillAoCars( float * out, bool with_last )
+    {
+        constexpr float CALM_SECONDS = 0.08f; // the flat sides of a wheel pass 10 (walking pace) to 200 times a second
+        constexpr float REACH = 30.0f;
+        const std::array<AoCar, 3> last = m_AoCars;
+        m_AoCars = {};
+        LARGE_INTEGER now = {}, frequency = {};
+        ::QueryPerformanceCounter( &now );
+        ::QueryPerformanceFrequency( &frequency );
+        const float seconds = static_cast<float>(static_cast<double>(now.QuadPart - m_AoCarsTime) / static_cast<double>(frequency.QuadPart));
+        m_AoCarsTime = now.QuadPart;
+        if (!m_ReflWorldFresh || m_ReflViewport[2] == 0.0f)
+            return;
+
+        std::array<std::pair<float, std::uintptr_t>, 3> nearest;
+        nearest.fill( { REACH, 0 } );
+        for (std::uint32_t i = 0; i < 64; ++i)
+        {
+            const std::uintptr_t car = RacerCar( i );
+            float at[3] = {};
+            if (car == 0 || !SafeCopy( reinterpret_cast<const void *>(car + 0x330), at, sizeof( at ) ))
+                continue;
+            std::pair<float, std::uintptr_t> one( std::hypot( at[0] - m_ReflWorldPosition[0], at[1] - m_ReflWorldPosition[1], at[2] - m_ReflWorldPosition[2] ), car );
+            for (auto & place : nearest)
+                if (one.first < place.first)
+                    std::swap( one, place );
+        }
+
+        int filled = 0;
+        for (std::size_t i = 0; i < nearest.size() && nearest[i].second != 0; ++i)
+        {
+            const std::uintptr_t car = nearest[i].second;
+            float at[3] = {}, turn[9] = {}; // right, up, forward
+            if (!SafeCopy( reinterpret_cast<const void *>(car + 0x330), at, sizeof( at ) ) || !SafeCopy( reinterpret_cast<const void *>(car + 0x364), turn, sizeof( turn ) ))
+                continue;
+            // Car -> view (right, up, -forward), row vectors.
+            AoCar & keep = m_AoCars[i];
+            keep.m_Car = car;
+            float * m = keep.m_ViewOfCar;
+            for (int c = 0; c < 3; ++c)
+            {
+                const float * axis = m_ReflWorldRows + c * 3;
+                const float sign = c == 2 ? -1.0f : 1.0f;
+                for (int r = 0; r < 3; ++r)
+                    m[r * 4 + c] = sign * (turn[r * 3] * axis[0] + turn[r * 3 + 1] * axis[1] + turn[r * 3 + 2] * axis[2]);
+                m[12 + c] = sign * ((at[0] - m_ReflWorldPosition[0]) * axis[0] + (at[1] - m_ReflWorldPosition[1]) * axis[1] + (at[2] - m_ReflWorldPosition[2]) * axis[2]);
+            }
+            m[15] = 1.0f;
+
+            // Points of the four wheels on the ground, in the space of the car.
+            float size[3] = {};
+            bool ground = true;
+            for (int wheel = 0; wheel < 4; ++wheel)
+            {
+                float point[3] = {};
+                ground = ground && SafeCopy( reinterpret_cast<const void *>(car + 0x7F8 + static_cast<std::uintptr_t>(wheel) * 0xC4), point, sizeof( point ) );
+                for (int r = 0; r < 3; ++r)
+                {
+                    const float local = (point[0] - at[0]) * turn[r * 3] + (point[1] - at[1]) * turn[r * 3 + 1] + (point[2] - at[2]) * turn[r * 3 + 2];
+                    size[r] += (r == 1 ? local : std::abs( local )) * 0.25f;
+                }
+            }
+            const auto before = std::find_if( last.begin(), last.end(), [car]( const AoCar & one ) { return one.m_Car == car; } );
+            if (!with_last || before == last.end() || !ground || size[0] > 3.0f || size[2] > 6.0f || std::abs( size[1] ) > 3.0f)
+                continue;
+            float * o = out + filled++ * 36;
+            for (int r = 0; r < 3; ++r)
+            {
+                for (int c = 0; c < 3; ++c)
+                    o[r * 4 + c] = m[c * 4 + r];
+                o[12 + r] = -(m[12] * m[r * 4] + m[13] * m[r * 4 + 1] + m[14] * m[r * 4 + 2]);
+            }
+            o[15] = 1.0f;
+            for (int r = 0; r < 4; ++r)
+                for (int c = 0; c < 4; ++c)
+                    for (int k = 0; k < 4; ++k)
+                        o[16 + r * 4 + c] += before->m_ViewOfCar[r * 4 + k] * m_AoPrevClipOfView[k * 4 + c];
+            std::memcpy( o + 32, size, sizeof( size ) );
+            o[35] = std::exp( -std::clamp( seconds, 0.0f, 0.5f ) / CALM_SECONDS );
+        }
+    }
+
     void Driver::DrawAmbientOcclusion()
     {
         FrameLog::Scope frame_section( m_FrameLog, kFrameAo );
@@ -237,7 +321,7 @@ namespace dx11z
         if (FAILED( m_Context->Map( m_AoConstants.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped ) ))
             return;
         {
-            float constants[324] = {};
+            float constants[432] = {};
             std::memcpy( constants, m_ReflViewOfClip.data(), sizeof( float ) * 16 );
             std::memcpy( constants + 16, m_ReflViewport.data(), sizeof( float ) * 4 );
             constants[20] = static_cast<float>(m_RenderWidth);
@@ -282,6 +366,7 @@ namespace dx11z
             std::memcpy( constants + 64, m_AoPrevViewport, sizeof( m_AoPrevViewport ) );
             for (int i = 0; i < 256; ++i)
                 constants[68 + i] = static_cast<float>(m_AoFogTable[static_cast<std::size_t>(i)]) / 255.0f;
+            FillAoCars( constants + 324, filter_pass && !half_res && m_AoPrevValid && m_AoPrevFlip + 1 == m_FlipCount );
             std::memcpy( mapped.pData, constants, sizeof( constants ) );
         }
         m_Context->Unmap( m_AoConstants.Get(), 0 );
@@ -294,7 +379,7 @@ namespace dx11z
         ID3D11Buffer * constant_buffer = m_AoConstants.Get();
         m_Context->PSSetConstantBuffers( 0, 1, &constant_buffer );
         m_Context->OMSetBlendState( nullptr, nullptr, 0xFFFFFFFF );
-        ID3D11ShaderResourceView * none[6] = {};
+        ID3D11ShaderResourceView * none[8] = {};
         ID3D11ShaderResourceView * depth = m_ReflMaskDepthSrv.Get();
 
         // 0: the depth pyramid ('DepthMips'), level 0 from the depth, each further one from the level above.
@@ -380,11 +465,12 @@ namespace dx11z
         m_Context->OMSetRenderTargets( 1, &target, nullptr );
         const float factor[4] = {};
         m_Context->OMSetBlendState( m_ConfigAoDebug ? nullptr : m_AoMultiply.Get(), factor, 0xFFFFFFFF );
-        ID3D11ShaderResourceView * views[3] = { nullptr, occlusion, m_ReflFrameCopyView.Get() };
-        m_Context->PSSetShaderResources( 0, 3, views );
+        ID3D11ShaderResourceView * corners = BakedCorners(); // '[BakedLight] Corners': dark in the light of the track already
+        ID3D11ShaderResourceView * views[8] = { depth, occlusion, m_ReflFrameCopyView.Get(), nullptr, nullptr, nullptr, corners != nullptr ? m_TrackLight : nullptr, corners };
+        m_Context->PSSetShaderResources( 0, 8, views );
         m_Context->PSSetShader( m_AoApplyPs.Get(), nullptr, 0 );
         GpuContext()->Draw( 3, 0 );
-        m_Context->PSSetShaderResources( 0, 6, none );
+        m_Context->PSSetShaderResources( 0, 8, none );
 
         // The frame and its depth bound again, as after the water composite.
         m_Context->OMSetRenderTargets( 1, &target, m_DepthView.Get() );

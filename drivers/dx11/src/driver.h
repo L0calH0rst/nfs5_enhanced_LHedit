@@ -11,10 +11,12 @@
 #include <dxgi1_5.h>
 
 #include "paint_mask.h"
+#include "../../../lfsp/lfsp_api.h"
 
 #include <array>
 #include <chrono>
 #include <cstdint>
+#include <functional>
 #include <map>
 #include <memory>
 #include <set>
@@ -25,6 +27,7 @@
 
 #include "d3d7_state.h"
 #include "batch_bounds.h"
+#include "car_refl_vertices.h"
 #include "cpu_profile.h"
 #include "frame_log.h"
 #include "log_writer.h"
@@ -160,6 +163,8 @@ namespace dx11z
     };
 
     // Vertex as the game passes it, the second UV pair only with state 2A.
+    struct TrackGeometry;
+
     struct TlVertex
     {
         float m_X;
@@ -202,6 +207,7 @@ namespace dx11z
         float m_Clip[4]; // clip rectangle of the game in game pixels: left, top, right, bottom
         float m_Night[4]; // rgb: factor of the world at night (LFSP LfspNightGrade), w: 1 = on
         // Weather (LFSP LfspWeatherFx): x snow white amount (0 = off), y desaturation, z slope (0 uniform, 1 only faces up), w test view;
+        // particles in the light of the track use these places in their own way (driver_spritelight.cpp, x below 0);
         // m_Weather2: x fog exponent (storm, 1 = as the game), yzw snow colour. m_SnowToWorld: screen side (xc, yc, wc, 1) to track space.
         float m_Weather[4];
         float m_Weather2[4];
@@ -397,9 +403,9 @@ namespace dx11z
         int m_ConfigOpponents = 1;
         float m_ConfigOpponentsStrength = 1.0f;
         float m_ConfigTrafficGlow = 0.35f; // [Lights] TrafficHeadlightGlow: share of the opponents' light for traffic cars, 0 = off
-        float m_ConfigTrafficRange = 0.5f; // [Lights] TrafficHeadlightRange: reach of the traffic cars' light as a share of the opponents' (0.1-2)
+        float m_ConfigTrafficRange = 0.75f; // [Lights] TrafficHeadlightRange: reach of the traffic cars' light as a share of the opponents' (0.1-2)
         // '[Lights] HeadlightsOpponentsRange': reach of the opponents' light as a share of the game's map (1 = as the player's).
-        float m_ConfigOpponentsRange = 1.5f;
+        float m_ConfigOpponentsRange = 1.0f;
         // '[Lights] CarLightRadius': cars this close to the camera can light the road (was fixed 100).
         float m_ConfigCarLightRadius = 300.0f;
         // '[Lights] CarLightFadeStart' (9.11e): car lights fade out (smoothstep) from here to CarLightRadius instead of a hard cut;
@@ -411,11 +417,13 @@ namespace dx11z
         float m_ConfigCoverageMid = 0.12f; // [Lights] AlphaCoverageMid: textures with a larger half transparent share keep the two pass fix
         int m_ConfigEarlyZ = 2; // [Lights] EarlyZ: forced early depth test for draws that cannot discard (feature level 11)
         ComPtr<ID3D11PixelShader> m_ScenePsEarly;
+        ComPtr<ID3D11PixelShader> m_ScenePsSprite; // SPRITE_PASS, particles in the layer
+        static bool OnlySprite( const DrawConstants & constants );
         int m_ConfigLightCulling = 1; // [Lights] LightCulling: lights out of reach of a batch stay out of its constants (no visible change)
 
         int m_ConfigCarReflInterval = 1; // [CarReflections] UpdateInterval: the frame copy is renewed every N frames
         float m_ConfigCarReflMinSize = 0.0f; // [CarReflections] MinSize: parts smaller than this many pixels (of 1440 lines) get no reflection
-        std::set<std::uint64_t> m_CarReflCellsDone; // parts whose triangles have marked their texture cells already
+        std::unordered_set<std::uint64_t> m_CarReflCellsDone; // parts whose triangles have marked their texture cells already
         bool BatchViewSphere( float * centre, float & radius );
         BatchBounds m_Bounds;       // of the batch in Flush, from before its first ApplyPipeline on
         int m_BatchSphere = -1;     // BatchViewSphere of this batch: -1 not asked yet, 0 none, 1 in m_BatchSphereAt
@@ -467,14 +475,6 @@ namespace dx11z
         // Car reflections, stage 2 (PLAN.md 9.12b, '[CarReflections] Reflections'): R3DCarLOD::Draw 0x43C830 (slot 2 of
         // 0x5B36AC) is hooked, its pass mask says which parts it draws (0x50 body, 0x20 wheels, 0x30 interior). The body
         // draws are drawn once more with the frame in the reflected direction over them (CarReflBatch).
-        struct CarReflVertex
-        {
-            float m_Position[4]; // as the game's vertex: x, y in game pixels, z, 1 / w
-            float m_View[3];
-            float m_Normal[3];
-            float m_Uv[3]; // u, v, alpha of the vertex colour
-            float m_Object[3]; // position in the space of the part (rain drops and snow, w3: fixed on the car, not mirrored like the UV)
-        };
         int m_ConfigCarRefl = 0;
         float m_ConfigCarReflStrength = 0.8f;
         float m_ConfigCarReflF0 = 0.15f;
@@ -490,6 +490,9 @@ namespace dx11z
         bool m_CarPartOwn = false; // glass or 'SkipParts': the part keeps a batch of its own (B34)
         std::size_t m_CarReflGlassCount = 0; // last glass draw of this call: the game draws each window twice (B34)
         float m_CarReflGlassFirst[3] = {};
+        bool m_CarReflGlassQueued = false; // that glass draw got its own reflection ('GlassGameShine')
+        bool m_CarGameShineDraw = false; // CarGameShineBatch draws the lowered layer
+        bool CarGameShineBatch();
         // Textures of the body (part 1), the paint pages, and where on its textures any glossy part is drawn: 64 x 64 cells
         // of the texture, one bit each. In matte parts the triangles on cells of a paint page stay glossy. The tops of the
         // 356 (37, 41) hold the cloth and the painted rear deck together, on the paint page; the deck shares its cells with
@@ -534,15 +537,17 @@ namespace dx11z
         float m_ConfigCarReflSkipAlphaMid = 0.3f;
         std::set<std::uint32_t> m_CarReflAlphaSkipped;
         // '[CarReflections] GlassParts' (B34): glass parts (35/47 side windows outside/inside, 48 windscreen inside) reflect as
-        // a whole like glass: 'GlassStrength' at a flat angle, 'GlassReflectance' head on, Schlick exponent 5, no highlight
-        // boost, no clearcoat, no paint split. Glass used to be told apart per pixel by alpha; where a window lies on opaque
+        // a whole like glass: 'GlassStrength' at a flat angle, 'GlassReflectance' head on, exponent CAR_REFL_GLASS_EXPONENT,
+        // no clearcoat, no paint split. Glass used to be told apart per pixel by alpha; where a window lies on opaque
         // texels of the paint page, half of it reflected like paint (GT1 rear quarter window).
         std::vector<int> m_ConfigCarReflGlassParts;
         std::vector<int> m_ConfigCarReflSkipParts; // '[CarReflections] SkipParts' (B34): no reflection at all
-        float m_ConfigCarReflGlassSkyBoost = 2.0f; // '[CarReflections] GlassSkyBoost' (B34)
+        float m_ConfigCarReflGlassSkyBoost = 1.0f; // '[CarReflections] GlassSkyBoost' (B34)
+        float m_ConfigCarReflGameShine = 0.0f; // '[CarReflections] GlassGameShine': share of the game's own shine layer left on windows
+        std::set<std::uint32_t> m_CarGameShineLogged;
         std::set<int> m_CarReflGlassLogged;
-        float m_ConfigCarReflGlassStrength = 0.5f;
-        float m_ConfigCarReflGlassF0 = 0.12f;
+        float m_ConfigCarReflGlassStrength = 0.85f;
+        float m_ConfigCarReflGlassF0 = 0.08f;
         std::set<std::uint32_t> m_CarReflPaletteLogged;
         // 9.15e: paint colours of a texture, kept until the cells glossy parts cover change (they were counted over all 4096
         // cells with a map and a text for the log on every matte part draw, every frame).
@@ -565,8 +570,22 @@ namespace dx11z
         unsigned m_CarReflSolidLines = 0; // B38: own line limit for 'matte solid' lines (the shared 300 were used up)
         const void * m_CarLodObject = nullptr; // R3DCarLOD of the call being drawn
         int m_CarPart = -1; // part << 8 | variant being drawn
+        // Parts of a car that LFSP fades out (LfspPartShares: the roof panel of a Targa), asked at each R3DCarLOD::Draw. A part
+        // that fades is drawn into a share of the MSAA samples only (PartSampleMask), so what lies behind it needs no order and
+        // no blending; a part that is gone is not drawn.
+        bool m_CarPartHooked = false; // the game names each part (CarPartEntryHook)
+        LfspPartShare m_PartShares[4] = {};
+        int m_PartShareCount = 0;
+        float m_PartShare = 1.0f; // of the part being drawn
+        int AskPartShares( const void * layer, LfspPartShare (&shares)[4] );
+        void SetPartShare( int part );
+        UINT PartSampleMask() const;
         std::vector<std::uint16_t> m_CarReflIndices;
-        std::set<std::uint64_t> m_CarReflMatteSeen;
+        std::unordered_set<std::uint64_t> m_CarReflMatteSeen;
+        // The triangles of paint in a matte part by the game's mask, kept while page, mask, part and texture coordinates stay the
+        // same to the bit. The entry holds its mask, so the address in the key cannot become another mask.
+        struct CarReflMaskKeep { std::shared_ptr<const paint_mask::Mask> m_Mask; std::vector<std::uint16_t> m_Indices; };
+        std::unordered_map<std::uint64_t, CarReflMaskKeep> m_CarReflMaskKeep;
         std::set<std::uint32_t> m_CarReflPartsSeen;
         std::uint32_t m_CarLodMask = 0; // pass mask of the running R3DCarLOD::Draw, 0 = outside
         bool m_CarReflCamera = false;
@@ -622,6 +641,12 @@ namespace dx11z
         std::uintptr_t m_CarSkyBuiltHorizon = 0;
         bool m_CarSkyPanoValid = false;
         bool m_CarSkyRowsValid = false;
+        float m_ConfigCarReflTrackLamps = 1.0f; // '[CarReflections] TrackLamps': lamps of the track on the paint, 0 = off
+        ComPtr<ID3D11Buffer> m_CarLampConstants; // CarLamps of shaders::CAR_REFLECT
+        std::uint64_t m_CarLampFlip = ~0ull;
+        float m_CarLampEye[3] = {}, m_CarLampRows[9] = {};
+        std::size_t m_CarLampNumber = 0;
+        bool m_CarLampLogged = false;
         float m_CarSkyRows[9] = {};
         float m_CarSkyBlend = 0.0f; // share of the sky image against the fog colour, once per flip
         std::uint32_t m_CarSkyBlendFlip = 0xFFFFFFFFu;
@@ -663,7 +688,6 @@ namespace dx11z
         ComPtr<ID3D11Buffer> m_CarReflConstants;
         ComPtr<ID3D11BlendState> m_CarReflBlend;
         ComPtr<ID3D11DepthStencilState> m_CarReflDepth;
-        std::vector<CarReflVertex> m_CarReflVertices;
         // Own ring for the reflection draws (9.13b), so the ring of the game's batches is never started anew for them.
         ComPtr<ID3D11Buffer> m_CarReflVertexBuffer;
         ComPtr<ID3D11Buffer> m_CarReflIndexBuffer;
@@ -714,10 +738,12 @@ namespace dx11z
             float m_SnowUp[3] = {}; // B50: up of the world in view space (the part's own up when the world is not known)
             float m_UpSign = 1.0f; // B50: +1 = the part's up points with the world up, -1 = against it (drops run to its -y)
             int m_CarFlow = -1; // track of the car (w5: rain drops flow with its speed), -1 = none
+            bool m_GlassOutside = false; // glass seen from outside the car (pass 0x50); the cockpit pass keeps its older glass values
             bool m_Inside = false; // Paket B2: a glass part of the cockpit pass (0x10), beads seen from inside ('CarDropCockpit')
             bool m_CockpitDry = false; // Paket B2b: any other part of the cockpit pass: no drops, film, wet gloss or snow
-            std::vector<CarReflVertex> m_Vertices;
-            std::vector<std::uint16_t> m_Indices;
+            UINT m_SampleMask = 0xFFFFFFFFu; // PartSampleMask of the part
+            AppendList<CarReflVertex> m_Vertices;
+            AppendList<std::uint16_t> m_Indices;
         };
         std::vector<CarReflPending> m_CarReflPending;
         std::size_t m_CarReflPendingCount = 0;
@@ -745,7 +771,9 @@ namespace dx11z
         void InstallParticleHook();
         bool EnsureSoftDepth();
     public:
-        void OnParticleDraw( bool begin );
+        void OnParticleDraw( bool begin, const void * system );
+        // False: 'system' is not to be drawn by the game now. 'mark' false: drawn without the marks of OnParticleDraw.
+        bool WantsParticles( const void * system, bool & mark ) const;
     private:
         // B39: marks the lamp glow draws (calls of Car_DrawLampGlow) so 'DepthBiasCap' leaves them alone.
         void InstallLampGlowHooks();
@@ -846,6 +874,7 @@ namespace dx11z
         float m_ConfigCloudScud[5] = { 0.0f, 0.5f, 0.3f, 0.9f, 1.0f };
         float m_ConfigCloudThickness = 0.35f;
         float m_ConfigCloudSoftness = 1.0f; // W1: edge width and ramp (0 = hard as before W1, 1, up to 3)
+        float m_ConfigCloudVariety = 1.0f; // '[Weather] CloudVariety': uneven clouds (0 = the even pattern as before, up to 2)
         float m_ConfigCloudSpeed = 1.0f;
         float m_ConfigCloudHorizon = 2.0f;
         float m_ConfigCloudHorizonStorm = -0.5f;
@@ -891,7 +920,7 @@ namespace dx11z
         bool CarReflReady( CarReflPart & part );
         void CarReflPartSpace( CarReflPart & part );
         void CarReflNormals( CarReflPart & part );
-        void CarReflVertices( CarReflPart & part );
+        void CarReflVertices( const CarReflPart & part, CarReflVertex * out_vertices );
         void CarReflQueue( CarReflPart & part );
         const std::vector<std::uint32_t> & CarReflCellColours(
             const Texture * texture
@@ -1005,13 +1034,15 @@ namespace dx11z
         // of each depth bias per texture to dx11z.log. 0 = off.
         bool m_ConfigDepthBiasMeasure = false;
         bool m_LampGlowDraw = false; // inside Car_DrawLampGlow 0x43CDD0
+        float m_ConfigLampGlowDepth = 1.5f; // '[Dx11] LampGlowDepth' (B55): a glow lies at most this far (m) in front of its lamp, 0 = no limit
         bool m_LampStreakDraw = false; // inside R_DrawGlowSprite 0x451D60, the reflection of a lamp on the wet road (16.2d)
         bool m_LampStreakLogged = false;
         std::uint32_t m_LampStreakBlend = 0; // blend of the last reflection draw: enable << 16 | destination << 8 | source
         float m_LampStreakShiftMax = 0.0f;
         float m_LampStreakShift = 0.0f; // road under the lamp minus the height the game gave (m)
         float m_LampStreakDepth = 0.0f; // view depth of the lamp (m), 0 = not known
-        float m_LampStreakHeight = 1.0f; // camera above the road at the car (m)
+        float m_LampStreakHeight = 1.0f; // camera above the plane of the reflection (m)
+        bool m_LampStreakRoadLogged = false;
         std::uint32_t m_LampStreakVertices = 0;
         bool m_ConfigLightConeAdd = true; // '[World] LightConeAdd': the light cone of a lamp in the air (Car_DrawLampFlare) only adds light
         bool m_LightConeDraw = false; // inside the cone draw, call 0x43D7D2
@@ -1154,6 +1185,80 @@ namespace dx11z
         RECT m_SoftPackClip = {};
         std::uint64_t m_SoftPacks = 0, m_SoftDraws = 0, m_ParticleSystems = 0;
 
+        // Particles in the light of the track (lfsp.ini [Particles] TrackLight, driver_spritelight.cpp)
+        struct SpriteLightState;
+        struct SpriteLightPtr // the type is complete in its file only
+        {
+            SpriteLightPtr();
+            ~SpriteLightPtr();
+            std::unique_ptr<SpriteLightState> m_State;
+        };
+        SpriteLightPtr m_SpriteLight;
+        float m_ConfigTrackLight = 1.0f;
+        bool m_SpriteLightWanted = false; // the system drawn now is one that takes the light
+        void BeginSpriteLight( const void * system );
+        void SetSpriteLight( DrawConstants & constants );
+        // For driver_sunshadow.cpp: the sun of the track and how clear the sky is (1 ... 0 rain clouds), while it draws.
+        void NoteSpriteSun( const struct SunLight & light, float weather );
+        void ReleaseSpriteLight();
+
+        // Fallen leaves under the trees (lfsp.ini [Leaves], driver_leaves.cpp)
+        struct LeavesState;
+        struct LeavesPtr // the type is complete in its file only
+        {
+            LeavesPtr();
+            ~LeavesPtr();
+            std::unique_ptr<LeavesState> m_State;
+        };
+        LeavesPtr m_Leaves;
+        int m_ConfigLeaves = 1;
+        float m_ConfigLeavesDensity = 1.0f;
+        float m_ConfigLeavesSize = 1.0f;
+        float m_ConfigLeavesDistance = 90.0f;
+        float m_ConfigLeavesSwirl = 1.0f;
+        void CreateLeaves( const std::function<bool( const char *, std::size_t, const char *, const char *, ComPtr<ID3DBlob> & )> & build );
+        void ReleaseLeaves();
+        bool UpdateLeavesTrack();
+        void StepLeaves( bool leaves );
+        // What the wheels tear out of the grass (lfsp.ini [Grass]), drawn with the leaves in place of the grass of the game.
+        int m_ConfigGrass = 1;
+        float m_ConfigGrassAmount = 1.0f;
+        float m_ConfigGrassSize = 1.0f;
+        float m_ConfigGrassDust = 1.0f;
+        float m_ConfigGrassStay = 8.0f;
+        // Small parts that break off the cars in a crash (lfsp.ini [Crash]).
+        int m_ConfigCrash = 1;
+        float m_ConfigCrashAmount = 1.0f;
+        float m_ConfigCrashSize = 1.0f;
+        float m_ConfigCrashStay = 15.0f;
+        bool HidesGameGrass( const void * system ) const;
+        void DrawLeaves();
+        void ClipOfWorld( float out[16] ) const; // driver_sunshadow.cpp
+
+        // Particles mixed with 16 bits in a picture of their own (lfsp.ini [Particles] FineMix, particle_layer.h,
+        // driver_particlelayer.cpp). All particle systems of a view come one after the other: the first opens the layer, the next
+        // thing drawn into the frame puts it over the frame before that.
+        struct ParticleLayerPtr // the type is complete in its file only
+        {
+            ParticleLayerPtr();
+            ~ParticleLayerPtr();
+            std::unique_ptr<class ParticleLayer> m_Layer;
+        };
+        ParticleLayerPtr m_ParticleLayer;
+        int m_ConfigFineMix = 1;
+        int m_ConfigHalfRes = 1; // [Particles] HalfRes: smoke, dust and spray in a layer of half the width and height
+        bool m_ParticleSoft = false; // the system being drawn is one of these
+        bool m_LayerOpen = false; // particles wait in the layer
+        bool m_LayerThisDraw = false; // the draw being applied goes into it
+        D3D11_RECT m_LayerView = {}; // clip rectangle of the view, render pixels
+        D3D11_RECT m_LayerArea = {}; // what the particles cover
+        std::uint64_t m_LayerCount = 0;
+        void CreateParticleLayer( const std::function<bool( const char *, std::size_t, const char *, const char *, ComPtr<ID3DBlob> & )> & compile );
+        void ReleaseParticleLayer();
+        // Does the batch about to be drawn go into the layer? Opens it, or puts the open one over the frame when not.
+        bool ParticleLayerBatch();
+        void EndParticleLayer();
+
         [[nodiscard]] bool BatchTranslucent() const;
 
 
@@ -1167,12 +1272,66 @@ namespace dx11z
         ComPtr<ID3D11PixelShader> m_MoviePs;
         ComPtr<ID3D11VertexShader> m_ClearVs;
         ComPtr<ID3D11PixelShader> m_ClearPs;
+        // '[Dx11] ReversedZ' (PLAN.md 9.19): 32 bit float depth, 1 - z: 1 at the near plane, 0 far away. All depths of the
+        // game and the driver stay z up to the vertex shader; these two turn a value or a test for the buffer.
+        bool m_ReversedZ = true;
+        [[nodiscard]] float BufferDepth( float z ) const { return m_ReversedZ ? 1.0f - z : z; }
+        [[nodiscard]] D3D11_COMPARISON_FUNC BufferCompare( D3D11_COMPARISON_FUNC func ) const;
+        // Planes of the view: 1 - z = m_DepthScale / w - m_DepthOffset, scale A n and offset A - 1 with A = f / (f - n).
+        float m_DepthScale = 0.5f, m_DepthOffset = 0.0f, m_DepthFar = 0.0f;
+        // How many batches of the world follow that relation (first vertex of each), and the gaps of those that do not.
+        double m_NearGapSum = 0.0;
+        std::uint32_t m_NearFollow = 0, m_NearOther = 0;
+        int m_NearLines = 0;
+        void NoteNearPlane();
+
+        // '[Hdr]' of lfsp.ini (driver_hdr.cpp): float frame, HDR10 swap chain. Active only when the display runs in HDR.
+        int m_ConfigHdr = 0;
+        float m_ConfigHdrPaperWhite = 200.0f; // nits
+        float m_ConfigHdrPeak = 0.0f; // nits, 0 = as the display says
+        float m_ConfigHdrHighlights = 1.0f;
+        bool m_HdrActive = false;
+        float m_HdrDisplayPeak = 0.0f;
+        DXGI_FORMAT m_FrameFormat = DXGI_FORMAT_B8G8R8A8_UNORM;
+        DXGI_FORMAT m_SwapFormat = DXGI_FORMAT_B8G8R8A8_UNORM;
+        ComPtr<ID3D11PixelShader> m_PresentHdrPs;
+        ComPtr<ID3D11PixelShader> m_MovieHdrPs;
+        void DecideHdr();
+        bool SetHdrColourSpace();
+        [[nodiscard]] float HdrPeak() const;
+        // A colour for ClearView into the back buffer (panels, probe): as is, or coded for HDR10 at paper white.
+        [[nodiscard]] std::array<float, 4> DisplayColour( const float * colour ) const;
+
         ComPtr<ID3D11Buffer> m_DrawConstants;
         ComPtr<ID3D11Buffer> m_PresentConstants;
         ComPtr<ID3D11Buffer> m_ClearConstants;
+        // Blocks of draw constants one behind the other, bound by range; empty where Direct3D 11.1 is missing.
+        ComPtr<ID3D11Buffer> m_ConstantRing;
+        std::size_t m_ConstantCursor = 0;
+        UINT m_ConstantFirst = 0; // start of the block in use, in constants of 16 bytes
+        int m_ConfigConstantRing = 1;
+        void CreateConstantRing();
+        void BindDrawConstants();
+        // One buffer with vertices and indices, held by both names.
         ComPtr<ID3D11Buffer> m_VertexBuffer;
         ComPtr<ID3D11Buffer> m_IndexBuffer;
-        // Appends a batch to the vertex and index buffer ring (m_VertexCursor, m_IndexCursor); false when it does not fit.
+        // '[Debug] ShareVertices': corners of an indexed mesh go into the batch once (DrawTrianglesShared).
+        struct ShareSlot
+        {
+            std::uint32_t m_Pass = 0;
+            std::uint32_t m_Vertex = 0;
+        };
+        std::vector<ShareSlot> m_ShareSlots; // by the index of the game
+        std::vector<int> m_ShareSources;
+        std::uint32_t m_SharePass = 0;
+        int m_ConfigShareVertices = 1;
+        bool DrawTrianglesShared(
+            const std::uint8_t * vertices,
+            const int * indices,
+            int count,
+            int stride_indices
+        );
+        // Appends a batch to the vertex and index ring (m_RingCursor); false when it does not fit.
         bool UploadRing(
             const TlVertex * vertices,
             std::size_t vertex_count,
@@ -1217,6 +1376,7 @@ namespace dx11z
             bool m_Matte = false;
             bool m_Body = false;
             bool m_Own = false;
+            float m_PartShare = 1.0f;
         };
         bool m_ConfigCarGlassLast = true;
         bool m_GlassReplay = false;
@@ -1227,11 +1387,10 @@ namespace dx11z
         bool CarGlassKeep();
         void CarGlassReplay( std::size_t from );
 
-        // Write positions in the dynamic vertex and index buffers. Batches are appended with
-        // 'NO_OVERWRITE' and the buffers are only discarded when they are full, a discard per
+        // Write position in the dynamic vertex and index buffer, in bytes. Batches are appended with
+        // 'NO_OVERWRITE' and the buffer is only discarded when it is full, a discard per
         // draw made the driver rename megabytes of memory thousands of times per frame.
-        std::size_t m_VertexCursor = 0;
-        std::size_t m_IndexCursor = 0;
+        std::size_t m_RingCursor = 0;
 
         // Pipeline objects and values bound last, nothing is set again while it is unchanged.
         // Cleared by 'InvalidatePipeline' whenever another path rebinds the context.
@@ -1393,7 +1552,7 @@ namespace dx11z
         // Returns 'true' when the frame matches the game resolution and is single sampled.
         [[nodiscard]] bool IsDirect() const
         {
-            return m_RenderWidth == m_Width && m_RenderHeight == m_Height && m_Samples == 1 && !IsFrontSelected();
+            return m_RenderWidth == m_Width && m_RenderHeight == m_Height && m_Samples == 1 && !m_HdrActive && !IsFrontSelected();
         }
 
         void ComputeRenderSize();
@@ -1456,6 +1615,9 @@ namespace dx11z
             char m_CarDetail[256] = {}; // B36: normal, up, reflected direction and frame lookup at the probe
         };
         std::vector<ProbeHit> m_ProbeHits;
+        // Window glass (2026-12-25): cover = strength x (F0 + (1 - F0) x (1 - cos)^3.5), close to both faces of a pane (8 % head
+        // on, 15 % at 60 degrees, 35 % at 75 degrees with 'GlassStrength' 0.85 and 'GlassReflectance' 0.08).
+        static constexpr float CAR_REFL_GLASS_EXPONENT = 3.5f;
         static constexpr float CAR_REFL_GLASS_PAGE = 0.9f; // glass reference of a glass texture on a body part (B34)
         const char * m_CarReflOutcome = nullptr; // B36: why CarReflBatch kept or left out the batch (for the probe)
         float m_CarReflGlassRefLast = 0.0f;
@@ -1763,6 +1925,42 @@ namespace dx11z
         bool m_ReflViewIsMain = false; // the current queue run follows the sky phase (main view, not the rear view mirror)
         std::uint64_t m_ReflCulledBelow = 0, m_ReflCulledSmall = 0, m_ReflKept = 0, m_ReflMirrorViewSkipped = 0;
         ComPtr<ID3D11PixelShader> m_MirrorPs;
+        // '[Water] ReflectionAnyAngle', 'ReflectionTrack', 'ReflectionWaveShade': the water with any view (driver_watertrack.cpp).
+        int m_ConfigReflectionAnyAngle = 1; // the sky by direction, the mirrored scene fades at the edges of the frame it came from
+        int m_ConfigReflectionTrack = 1; // the scenery of the track mirrored below the kept draws
+        float m_ConfigReflectionWaveShade = 0.35f; // light and shade of the waves on the water itself, looking down
+        ComPtr<ID3D11PixelShader> m_MirrorSolidPs; // m_MirrorPs for opaque and One + One draws: colour times coverage
+        ComPtr<ID3D11VertexShader> m_WaterTrackVs;
+        ComPtr<ID3D11PixelShader> m_WaterTrackPs;
+        ComPtr<ID3D11PixelShader> m_WaterTrackHolesPs;
+        ComPtr<ID3D11InputLayout> m_WaterTrackLayout;
+        ComPtr<ID3D11Buffer> m_WaterTrackVertices;
+        ComPtr<ID3D11Buffer> m_WaterTrackConstants;
+        ComPtr<ID3D11SamplerState> m_WaterTrackSampler;
+        struct WaterTrackPart
+        {
+            std::uint32_t m_Material = 0;
+            std::uint32_t m_First = 0;
+            std::uint32_t m_Count = 0;
+            bool m_Opaque = false;
+        };
+        struct WaterTrackImage
+        {
+            ComPtr<ID3D11ShaderResourceView> m_View;
+            bool m_Skip = false; // water, baked reflections, 'ReflectionSkip'
+        };
+        std::vector<WaterTrackPart> m_WaterTrackParts;
+        std::vector<WaterTrackImage> m_WaterTrackImages; // by number of the material, seen while the game draws it
+        std::uintptr_t m_WaterTrackContainer = 0;
+        std::uint64_t m_WaterTrackRuns = 0;
+        ULONGLONG m_WaterTrackNextReport = 0;
+        [[nodiscard]] bool WaterAnyAngle() const { return m_ConfigReflectionAnyAngle != 0 && m_ConfigReflectionSky != 0 && m_MirrorPs && m_MirrorSolidPs; }
+        void CreateWaterTrack( const std::function<bool( const char *, std::size_t, const char *, const char *, ComPtr<ID3DBlob> & )> & compile );
+        void ReleaseWaterTrack( bool shaders );
+        void UpdateWaterTrack();
+        bool SetWaterTrack( const TrackGeometry & geometry );
+        // Into the bound target and depth of the reflection. 'plane' of the water and the camera in view space.
+        bool DrawWaterTrack( const float plane[4], const float clip_of_view[16], const float viewport[4] );
         int m_ConfigReflectionTwoSided = 1;
         float m_ConfigReflectionWaves = 3.0f;
         float m_ConfigReflectionBlur = 2.0f;
@@ -1804,6 +2002,30 @@ namespace dx11z
         int m_ReflHeight = 0;
         ComPtr<ID3D11VertexShader> m_MirrorVs;
         ComPtr<ID3D11VertexShader> m_ReflCompositeVs;
+        // '[Water] SeaWaves' (driver_seawaves.cpp): slopes of two sets of waves in one texture with mips, made anew each frame.
+        ComPtr<ID3D11PixelShader> m_ReflSeaPs; // the composite with them
+        ComPtr<ID3D11PixelShader> m_SeaWavesPs;
+        ComPtr<ID3D11Texture2D> m_SeaWaves;
+        ComPtr<ID3D11RenderTargetView> m_SeaWavesRtv;
+        ComPtr<ID3D11ShaderResourceView> m_SeaWavesView;
+        ComPtr<ID3D11Buffer> m_SeaWavesConstants;
+        ComPtr<ID3D11PixelShader> m_SeaNoisePs; // gone once the ripples are drawn
+        ComPtr<ID3D11Texture2D> m_SeaNoise; // the ripples, drawn once
+        ComPtr<ID3D11RenderTargetView> m_SeaNoiseRtv;
+        ComPtr<ID3D11ShaderResourceView> m_SeaNoiseView;
+        float m_ConfigSeaRippleSize = 1.0f;
+        ComPtr<ID3D11SamplerState> m_SeaWavesSampler; // repeats, anisotropic
+        ComPtr<ID3D11SamplerState> m_ReflMipSampler; // the mirrored scene with its mips, clamped
+        int m_ConfigSeaWaves = 1;
+        float m_ConfigSeaWaveLength = 22.0f; // m, the longest waves
+        float m_ConfigSeaSwell = 0.045f; // mean slope of the long waves
+        float m_ConfigSeaRipple = 0.18f; // and of the ripples
+        float m_ConfigSeaBlur = 1.0f;
+        float m_ConfigSeaCalm = 0.3f; // share of smooth water between the ripples
+        float m_ConfigSeaDark = 0.5f; // how much darker the water is from above
+        void CreateSeaWaves( const std::function<bool( const char *, std::size_t, const char *, const char *, ComPtr<ID3DBlob> & )> & compile );
+        void ReleaseSeaWaves();
+        bool DrawSeaWaves( double seconds );
         ComPtr<ID3D11PixelShader> m_ReflCompositePs;
         ComPtr<ID3D11Buffer> m_MirrorConstants;
         // Ambient occlusion ('[AmbientOcclusion]' in lfsp.ini, horizon based with a visibility bitmask; shaders::AO).
@@ -1850,6 +2072,15 @@ namespace dx11z
         float m_AoPrevClipOfView[16] = {};
         float m_AoPrevViewport[4] = {};
         float m_AoPrevRows[9] = {};
+        // Calm contact shade at the wheels (CalmWheels in shaders_ao.h): the cars near the camera in the last AO frame.
+        struct AoCar
+        {
+            std::uintptr_t m_Car = 0;
+            float m_ViewOfCar[16] = {};
+        };
+        void FillAoCars( float * out, bool with_last );
+        std::array<AoCar, 3> m_AoCars{};
+        std::int64_t m_AoCarsTime = 0;
         float m_AoPrevPosition[3] = {};
         bool m_ReflWorldFresh = false; // the world camera was read at the start of this queue run
         // Fog of the main view's world draws ('FogFade'): -1 none seen, 0 table over z, 1 exp, 2 exp2, 3 linear over z.
@@ -1863,6 +2094,110 @@ namespace dx11z
         std::uint32_t m_AoFrame = 0;
         std::uint64_t m_AoRuns = 0;
         void DrawAmbientOcclusion();
+
+        // Shadows of the sun on the track ('[SunShadows]' in lfsp.ini, driver_sunshadow.cpp).
+        struct SunState;
+        struct SunStatePtr // the type is complete in its file only
+        {
+            SunStatePtr();
+            ~SunStatePtr();
+            std::unique_ptr<SunState> m_State;
+        };
+        SunStatePtr m_Sun;
+        int m_ConfigSun = 0;
+        float m_ConfigSunStrength = 1.0f;
+        float m_ConfigSunDistance = 350.0f;
+        float m_ConfigSunSize = 8.0f;
+        float m_ConfigSunTrackEdge = 1.2f; // metres
+        float m_ConfigSunSoftness = 1.6f;
+        int m_ConfigSunMapSize = 2048;
+        float m_ConfigSunCarBlob = 0.5f; // 'GameCarShadow'
+        int m_ConfigSunDebug = 0;
+        float m_ConfigSunNewLight = 1.0f; // 'NewLight': share of the light worked out anew instead of the baked one
+        float m_SunShare = 0.0f; // strength of the real shadows in the last main view, 0 = none drawn
+        float m_CarShadowAlpha = 1.0f; // of the painted car shadow while it is drawn
+        bool m_CarShadowLogged = false;
+        std::uint64_t m_SunNextReport = 0;
+        // 'NewLight': the light of the track as the main view sees it, drawn before the world, read by the scene shader (TrackSun).
+        ID3D11ShaderResourceView * m_TrackLight = nullptr; // owned by the SunShadow
+        std::uint32_t m_TrackLightFlip = 0; // m_FlipCount it was drawn in
+        // What a track chunk is for it: 0 nothing, 1 lit by the track's light, 2 a painted shadow. Of the draws that come now, and
+        // of the batch being collected.
+        std::uint8_t m_TrackLitNext = 0, m_TrackLitBatch = 0;
+        [[nodiscard]] bool TrackLightReady() const { return m_TrackLight != nullptr && m_TrackLightFlip == m_FlipCount && m_QueueList > 0 && m_ReflViewIsMain; }
+        void NoteTrackLit(); // before a batch starts
+        const Texture * m_TrackChunkTexture = nullptr; // of the first draw inside the chunk of the track, nullptr: nothing drawn so far
+        void DrawTrackLight();
+        bool m_LooseReady = false; // light for signs, crates, animals (loose_light.h) with the last DrawTrackLight
+        void BindLooseLight( bool on );
+        [[nodiscard]] ID3D11ShaderResourceView * LooseGround() const; // the new light on the ground for the particles, nullptr = none
+        void CreateSunShadows( const std::function<bool( const char *, std::size_t, const char *, const char *, ComPtr<ID3DBlob> & )> & compile );
+        void ReleaseSunShadows();
+        void UpdateSunTrack();
+        int SunCarMesh( std::uintptr_t model );
+        void DrawSunShadows();
+        struct SunScene; // the main view and the cars that cast, for both ways to draw the sun
+        bool PrepareSunScene( SunScene & scene, bool night = false, bool cars = true );
+        [[nodiscard]] bool NightColour( float colour[3] ); // factor of LFSP's night on the world in this frame, with the weather
+        void SunReport( const SunScene & scene );
+        float m_ConfigSunLampColour = 1.25f; // 'LampColour': colour power of the lamps of the track
+        float m_ConfigSunLampDay = 1.2f; // 'LampsDay': strength of the lamps in tunnels
+        float m_ConfigSunLampNight = 1.5f; // 'LampsNight': strength of all lamps of the track at night, 0 = off
+        bool m_NightWhole = false; // and the whole light of the night ('[BakedLight] Night')
+        float m_NightWholeShare = 0.0f;
+        float m_ConfigBakeNight = 1.0f; // 'Night'
+        float m_ConfigBakeMoon = 0.5f; // 'NightMoon'
+        bool m_NightLamps = false; // m_TrackLight holds the lamps of the night (LFSP's night on a day track)
+        // '[SunShadows] SunHeight', 'VisibleSun', 'VisibleSunSize': the sun of the shadows in the sky (driver_sundisc.cpp).
+        float m_ConfigSunHeight = 0.0f; // degrees over the horizon, 0 = the value of each track
+        // Baked light of the track ('[BakedLight]', driver_bake.cpp): worked out once, on top of 'NewLight'.
+        struct BakeState;
+        struct BakeStatePtr // the type is complete in its files only
+        {
+            BakeStatePtr();
+            ~BakeStatePtr();
+            std::unique_ptr<BakeState> m_State;
+        };
+        BakeStatePtr m_Bake;
+        float m_CarLamps[3] = {}; // lamps of the track on the car being drawn, on top of the night factor
+        void ReleaseBake();
+        [[nodiscard]] bool BakeOn() const { return m_ConfigBake != 0 && m_ConfigBakeShare > 0.0f; }
+        [[nodiscard]] std::string BakeFile( const std::string & track ) const;
+        void UpdateBake( bool at_once );
+        void UpdateMenuBake();
+        ID3D11ShaderResourceView * SunCorners() const; // driver_sunshadow.cpp
+        void DrawEyes(); // 'EyeAdaptation'
+        float m_ConfigBakeEyes = 0.5f;
+        ID3D11ShaderResourceView * BakedCorners() const; // see SunShadow::CornerView, nullptr = none in this frame
+        void InstallCarLightHook();
+        int m_ConfigBake = 1;
+        float m_ConfigBakeShare = 1.0f; // 'Indirect'
+        float m_ConfigBakeCorners = 1.0f;
+        float m_ConfigBakeCars = 1.0f; // 'CarLight'
+        float m_ConfigBakeDetail = 0.7f; // metres
+        int m_ConfigBakeThreads = 4;
+        int m_ConfigBakeMenu = 1; // 'InMenu'
+        float m_ConfigVisibleSun = 0.0f;
+        float m_ConfigVisibleSunSize = 1.2f; // radius in degrees
+        struct SunDisc
+        {
+            ComPtr<ID3D11VertexShader> m_Vs;
+            ComPtr<ID3D11PixelShader> m_Ps;
+            ComPtr<ID3D11Buffer> m_Constants;
+            ComPtr<ID3D11BlendState> m_Blend;
+            ComPtr<ID3D11DepthStencilState> m_Depth;
+            ComPtr<ID3D11RasterizerState> m_Raster;
+            std::uint32_t m_Flip = 0;
+            unsigned m_Done = 0; // views drawn in this frame
+            float m_GamePlace[3] = {}, m_Turned[3] = {}; // of the game's own sun: before, and as it was left here
+            bool m_Logged = false;
+        };
+        SunDisc m_SunDisc;
+        void CreateSunDisc( const std::function<bool( const char *, std::size_t, const char *, const char *, ComPtr<ID3DBlob> & )> & compile );
+        void DrawSunDisc( bool main_view );
+        void TurnGameSun( const float * direction );
+        [[nodiscard]] bool SunOfTrack( float direction[3], float colour[3] ) const; // false: no sun, night, menus
+        [[nodiscard]] float SunWeather() const; // 1 clear, 0 under clouds
 
         std::string m_LfspIni; // path of lfsp.ini
         float m_ConfigCarReflCreaseDeg = 0.0f; // '[CarReflections] CreaseAngle' in degrees (the cosine follows)
@@ -1990,6 +2325,10 @@ namespace dx11z
 
         static Driver & GetInstance();
 
+        // '[Water] ReflectionTrack' (driver_watertrack.cpp), for the hook of the track draws.
+        [[nodiscard]] bool WaterTrackOn() const { return m_ConfigReflections != 0 && m_ConfigReflectionTrack != 0 && WaterAnyAngle(); }
+        void NoteWaterMaterial( std::uint32_t material );
+
         // Only from DllMain when the process ends.
         void DrainLog() { m_LogWriter.Drain(); }
 
@@ -2017,8 +2356,19 @@ namespace dx11z
         void OnTrackChunk(
             bool begin,
             int surface = -1,
-            std::uint32_t self_lit = 0
+            std::uint32_t self_lit = 0,
+            bool painted_shadow = false
         );
+        void NoteTrackMaterial( std::uint32_t material );
+        void OnCarShadow( bool begin );
+        [[nodiscard]] bool SunShadowsOn() const { return m_ConfigSun != 0; }
+        [[nodiscard]] bool NewTrackLightOn() const { return m_ConfigSun != 0 && m_ConfigSunNewLight > 0.0f; }
+        void InstallCarShadowHook();
+        void OnCarLight( const float place[3], float colour[4] ); // driver_bake.cpp
+        void KeepCarLamps( const float place[3], const float colour[4] ); // driver_bake.cpp
+        bool LampsAtCar( const float place[3], float light[3] ) const; // driver_sunshadow.cpp
+        void UpdateCarLampList( const float rows[9], const float eye[3] ); // driver_sunshadow.cpp
+        void SetCarLamps( const void * layer, bool inside ); // driver_bake.cpp
         bool StormGlowOn() const
         {
             return !m_ConfigStormGlow.empty() || m_ConfigBeamSoftEdge;

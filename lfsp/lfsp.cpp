@@ -177,6 +177,7 @@ namespace lfsp
         InstallHook("model update", kModelUpdate, kUpdateBytes, sizeof(kUpdateBytes),
                     reinterpret_cast<void *>(&HookUpdate), reinterpret_cast<void **>(&g_origUpdate));
         InstallExhaustSmoke();
+        InstallSkidMarks();
         static const unsigned char kBuildGeoBytes[] = { 0x83, 0xEC, 0x1C, 0x53, 0x8B, 0xD9 };
         InstallHook("geometry build", kBuildGeo, kBuildGeoBytes, sizeof(kBuildGeoBytes),
                     reinterpret_cast<void *>(&HookBuildGeo), reinterpret_cast<void **>(&g_origBuildGeo));
@@ -219,7 +220,7 @@ namespace lfsp
 
         // Engine sound with the TV camera (type 12): Snd_UpdateCarEngine only uses the far reaching damping of the
         // replay in mode [0x5E99F4] >= 2; in the race (Cinematic) the engine otherwise falls off with
-        // 2048 / (distance + 2), the tyres (Snd_PlayCollision) with 8192 / (distance + 1). Type 12 only exists in the
+        // 2048 / (distance + 2), the tires (Snd_PlayCollision) with 8192 / (distance + 1). Type 12 only exists in the
         // race through Cinematic, so the mode test (jl) is removed completely.
         if (g_engineRoofBoost > 0.0f || g_engineWindowBoost > 0.0f)
         {
@@ -281,6 +282,9 @@ namespace lfsp
                         reinterpret_cast<void *>(&HookCamView), reinterpret_cast<void **>(&g_origCamView));
             InstallHook("camera key", kCamCycle, kCamCycleBytes, sizeof(kCamCycleBytes),
                         reinterpret_cast<void *>(&HookCamCycle), reinterpret_cast<void **>(&g_origCamCycle));
+            static const unsigned char kCamPauseBytes[] = { 0x83, 0xEC, 0x30, 0xA1, 0x10, 0xF7, 0x5C, 0x00 };
+            InstallHook("camera with an open dialog", kCamPause, kCamPauseBytes, sizeof(kCamPauseBytes),
+                        reinterpret_cast<void *>(&HookCamPause), reinterpret_cast<void **>(&g_origCamPause));
         }
 
         // Menu camera: drawing of the menu (FE_DrawDebugInfo, fastcall FRONT_END)
@@ -612,12 +616,19 @@ extern "C" __declspec(dllexport) int LfspModelLamps(const void * model, LfspLamp
 
 namespace
 {
-    // B49: roof of the model for the precipitation in the cockpit, 0 closed … 1 open. Order: roof animation of LFSP
+    // B49: roof of the model for the precipitation in the cockpit, 0 closed … 1 open. Order: roof panel of a Targa
+    // (only while it is open), roof animation of LFSP
     // (slot 1, value / max as for the engine sound), noroof of the .tpg (model + 0x2BC, R3DCar::IsOpenTop, 550 Spyder),
     // rigid roof part 41 of the race variant (open = not the closed variant, like ApplyMenuParts), else closed.
     float CabinRoof(void * model, int & source)
     {
         source = 0;
+        const auto panel = g_models.find(model);
+        if (panel != g_models.end() && panel->second.panelOpen > 0.0f)
+        {
+            source = 4;
+            return panel->second.panelOpen;
+        }
         const float max = SlotMax(model, kAnimSlotRoof);
         if (max > 0.0f)
         {
@@ -712,7 +723,14 @@ extern "C" __declspec(dllexport) int LfspCabin(LfspCabinData * out)
     return out->cockpit;
 }
 
+// Parts of a car that are fading or gone (roof panel of a Targa), asked by dx11z at every draw of a car layer.
+extern "C" __declspec(dllexport) int LfspPartShares(const void * layer, LfspPartShare * out, int max)
+{
+    return PartShares(layer, out, max);
+}
+
 // The exports must match the types in lfsp_api.h that dx11z uses.
+static_assert(std::is_same_v<decltype(&LfspPartShares), LfspPartSharesFn>);
 static_assert(std::is_same_v<decltype(&LfspCabin), LfspCabinFn>);
 static_assert(std::is_same_v<decltype(&LfspCarList), LfspCarListFn>);
 static_assert(std::is_same_v<decltype(&LfspConfigGeneration), LfspConfigGenerationFn>);

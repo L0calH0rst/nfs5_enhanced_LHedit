@@ -26,6 +26,7 @@ namespace dx11z
             return;
 
         Flush();
+        EndParticleLayer();
 
         if (m_Locked)
         {
@@ -58,7 +59,7 @@ namespace dx11z
                 GpuContext()->ClearRenderTargetView( m_FrameView.Get(), color );
             }
 
-            GpuContext()->ClearDepthStencilView( m_DepthView.Get(), D3D11_CLEAR_DEPTH | D3D11_CLEAR_STENCIL, m_ClearDepthValue, 0 );
+            GpuContext()->ClearDepthStencilView( m_DepthView.Get(), D3D11_CLEAR_DEPTH | D3D11_CLEAR_STENCIL, BufferDepth( m_ClearDepthValue ), 0 );
             return;
         }
 
@@ -70,7 +71,7 @@ namespace dx11z
         constants.m_Rect[3] = static_cast<float>(clip.bottom - clip.top);
         constants.m_Target[0] = static_cast<float>(m_RenderWidth);
         constants.m_Target[1] = static_cast<float>(m_RenderHeight);
-        constants.m_Target[2] = m_ClearDepthValue;
+        constants.m_Target[2] = BufferDepth( m_ClearDepthValue );
         std::memcpy( constants.m_Color, color, sizeof( color ) );
 
         D3D11_MAPPED_SUBRESOURCE mapped = {};
@@ -129,7 +130,8 @@ namespace dx11z
     {
         ++m_FlipCount;
         // Textures kept over a reset: the game uploads its pool in one go, what is left after that frame is not coming back.
-        if (!m_KeptTextures.empty() && (m_KeptUsed || ::GetTickCount64() - m_KeptSince > 30000))
+        // Also when none is left, for its line in the log.
+        if (m_KeptCount > 0 && (m_KeptUsed || ::GetTickCount64() - m_KeptSince > 30000))
             ReleaseKeptTextures( m_KeptUsed ? "after the uploads" : "none came within 30 s" );
         PollLfspReload();
         // B36: a sky image held without water ('SkyHold' -1) belongs to its race; the menus end it.
@@ -137,20 +139,28 @@ namespace dx11z
         {
             m_SkyImageFlip = 0xFFFFFFFFu;
             m_CarSkyBlend = 0.0f;
+            ReleaseWaterTrack( false ); // the scenery in the water belongs to its race too
         }
+        UpdateMenuBake();
         m_HeadMesh = false;
         m_HeadFrameValid = false;
         m_DayMesh = false;
         Flush();
+        EndParticleLayer();
         // The queue run never went back to list 0 (no HUD after the world, the game's F5 hides it): reflections and
         // ambient occlusion here, as at the queue end in NoteQueueList.
         if (m_QueueList > 0)
         {
             TestLampGlows();
+            if (m_ConfigSun != 0)
+                DrawSunShadows();
+            DrawLeaves();
             DrawReflections();
             DrawWetRoad();
             if (m_ConfigAo && m_ReflViewIsMain)
                 DrawAmbientOcclusion();
+            if (m_ReflViewIsMain)
+                DrawEyes();
             m_QueueList = 0;
         }
         // B46: the sky factor for the clear colour is set again by the graded draws of the next frame.
@@ -238,7 +248,8 @@ namespace dx11z
 
         const float black[4] = { 0, 0, 0, 1 };
         GpuContext()->ClearRenderTargetView( target, black );
-        Blit( m_FrontView.Get(), target, m_BackBufferWidth, m_BackBufferHeight, destination, source, m_Brightness, m_PresentSampler.Get() );
+        Blit( m_FrontView.Get(), target, m_BackBufferWidth, m_BackBufferHeight, destination, source, m_Brightness, m_PresentSampler.Get(),
+            m_HdrActive ? m_PresentHdrPs.Get() : nullptr );
         PresentBackBuffer();
     }
 
@@ -270,7 +281,7 @@ namespace dx11z
                 const int u = std::max( 1, static_cast<int>(m_BackBufferHeight) / 720 );
                 const D3D11_RECT rect = { 8 * u, 8 * u, 20 * u, 20 * u };
                 const float red[4] = { 0.9f, 0.05f, 0.05f, 1.0f };
-                context->ClearView( m_BackBufferView.Get(), red, &rect, 1 );
+                context->ClearView( m_BackBufferView.Get(), DisplayColour( red ).data(), &rect, 1 );
                 context->Release();
             }
         }
@@ -322,6 +333,7 @@ namespace dx11z
         }
 
         Flush();
+        EndParticleLayer();
 
         if (m_Locked)
         {
@@ -489,7 +501,7 @@ namespace dx11z
 
             const float black[4] = { 0, 0, 0, 1 };
             GpuContext()->ClearRenderTargetView( m_BackBufferView.Get(), black );
-            Blit( m_MovieView.Get(), m_BackBufferView.Get(), m_BackBufferWidth, m_BackBufferHeight, place, region, m_Brightness, m_PointSampler.Get(), m_MoviePs.Get(),
+            Blit( m_MovieView.Get(), m_BackBufferView.Get(), m_BackBufferWidth, m_BackBufferHeight, place, region, m_Brightness, m_PointSampler.Get(), m_HdrActive ? m_MovieHdrPs.Get() : m_MoviePs.Get(),
                 m_MovieSharpness );
             PresentBackBuffer();
             return true;
@@ -576,6 +588,7 @@ namespace dx11z
         }
 
         Flush();
+        EndParticleLayer();
 
         if (m_Locked)
         {
@@ -689,7 +702,7 @@ namespace dx11z
             desc.Height = PROBE_SIZE;
             desc.MipLevels = 1;
             desc.ArraySize = 1;
-            desc.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
+            desc.Format = m_FrameFormat;
             desc.SampleDesc.Count = 1;
             desc.Usage = D3D11_USAGE_STAGING;
             desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
@@ -765,7 +778,13 @@ namespace dx11z
             {
                 const int render_column = std::clamp( static_cast<int>( (static_cast<float>(column) + 0.5f) * read.m_ScaleX ), read.m_RenderX0,
                     read.m_RenderX1 - 1 ) - read.m_RenderX0;
-                const auto * source_pixel = line_in + static_cast<std::size_t>( render_column ) * 4;
+                const auto * source_pixel = line_in + static_cast<std::size_t>( render_column ) * (m_HdrActive ? 8 : 4);
+                std::uint8_t eight_bit[4];
+                if (m_HdrActive)
+                {
+                    HalfToBgra( source_pixel, eight_bit );
+                    source_pixel = eight_bit;
+                }
                 auto * destination = line_out + static_cast<std::size_t>( column - read.m_X0 ) * pixel;
 
                 if (pixel == 2)
@@ -810,6 +829,7 @@ namespace dx11z
         }
 
         Flush();
+        EndParticleLayer();
 
         if (m_Locked)
         {

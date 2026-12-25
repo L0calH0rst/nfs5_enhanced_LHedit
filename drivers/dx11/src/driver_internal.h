@@ -92,6 +92,9 @@ namespace dx11z
     constexpr float DEPTH_BIAS_UNIT = 1.0f / 32768.0f;
     constexpr std::size_t RAW_VERTICES = 65536;
     constexpr std::size_t RAW_INDICES = RAW_VERTICES * 4;
+    constexpr std::size_t RING_BYTES = 8 * 1024 * 1024; // vertices and indices of the batches (UploadRing)
+    constexpr std::size_t CONSTANT_RING_BYTES = 2 * 1024 * 1024; // draw constants (UploadDrawConstants)
+    constexpr unsigned SHARE_INDICES = 65536; // meshes with higher indices are not shared (DrawTrianglesShared)
 
     // Ring of the car reflections (CarReflBatch), apart from the one of the game's batches.
     constexpr std::size_t CAR_REFL_VERTICES = 65536;
@@ -102,6 +105,7 @@ namespace dx11z
         float m_Rect[4];
         float m_Params[4];
         float m_Source[4];
+        float m_Hdr[4];
     };
 
     struct ClearConstants
@@ -139,6 +143,9 @@ namespace dx11z
     void * PatchImport(HMODULE module, const char * dll, const char * name, void * replacement);
     void Multiply(const float * a, const float * b, float * c);
     bool InvertAffine(const float * m, float * out);
+
+    // driver_hdr.cpp
+    void HalfToBgra(const std::uint8_t * source, std::uint8_t * out);
 
     // driver_hooks.cpp
     bool SafeCopy(const void * source, void * target, std::size_t size);

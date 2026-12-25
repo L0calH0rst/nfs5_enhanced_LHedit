@@ -172,6 +172,9 @@ namespace nfs5
         float m_OcclusionEdge = 1.0f;
         float m_OcclusionEdgeRange = 300.0f;
 
+        // Objects the walls would drop are drawn when they are really visible from the camera [track_sight.h].
+        bool m_KeepVisibleObjects = true;
+
         // Smallest depth bias step [game units, positive] of the lamp glow sprites, 1 is the minimum the glow
         // needs not to vanish in the lens, more also clears glass parts with a bias of their own (BUGS.md B23).
         int m_LampGlowMinBias = 6;
@@ -199,6 +202,34 @@ namespace nfs5
 
         // Default modern bindings of the gamepad.
         bool m_TriggerBindings = true;
+    };
+
+    // Race camera turned with the right stick of the gamepad.
+    struct StickCameraSettings
+    {
+        bool m_Enabled = true;
+
+        // Degrees per second to the side at full deflection, '20' to '500'.
+        float m_Speed = 150.0f;
+
+        // Speed up and down in percent of 'm_Speed', '5' to '100'.
+        float m_HeightSpeed = 25.0f;
+
+        // Outside views, degrees up and down from the normal height, '0' to '85'.
+        float m_HeightRange = 25.0f;
+
+        // Stick up looks down.
+        bool m_InvertY = false;
+
+        // Look behind while the stick is held: '-1' pushed forward, '1' pulled back, '0' off.
+        int m_LookBehind = -1;
+
+        // The listener of the sound turns with the view.
+        bool m_Sound = true;
+
+        // Back to the view of the game this many seconds after the stick was let go, '0' to '60'.
+        bool m_Return = true;
+        float m_ReturnDelay = 1.0f;
     };
 
     // Front end lists scrolled by the mouse wheel and the arrow keys.
@@ -265,6 +296,13 @@ namespace nfs5
         // Yaw torque of unequal longitudinal wheel forces has the wrong sign. Changes the handling,
         // off by default. Independent of 'm_Enabled'.
         bool m_YawTorqueFix = false;
+
+        // A car that touches a wall is turned away with a fixed yaw rate, even at walking speed. Speed into
+        // the wall in m/s from which on the full rate applies, 0 = original. Independent of 'm_Enabled'.
+        float m_WallTurnSpeed = 2.0f;
+
+        // Cockpit rev counter of the 935/78: the needle starts in the red band. Independent of 'm_Enabled'.
+        bool m_TachNeedleFix = true;
     };
   
     // Sound.
@@ -288,6 +326,7 @@ namespace nfs5
         DetailSettings m_Detail;
         TextSettings m_Text;
         ControllerSettings m_Controller;
+        StickCameraSettings m_StickCamera;
         MenuSettings m_Menu;
         MovieSettings m_Movie;
         CarFixesSettings m_CarFixes;

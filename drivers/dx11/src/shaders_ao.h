@@ -16,6 +16,14 @@ namespace dx11z::shaders
     // seen at a flat angle came out too dark and faces towards the camera too bright), the back face of a sample lies along
     // its own view ray.
     inline constexpr char AO[] = R"hlsl(
+// A car near the camera, for the calm shade at its wheels (CalmWheels).
+struct NearCar
+{
+    row_major float4x4 m_CarOfView; // view of this frame -> car (right, up, forward)
+    row_major float4x4 m_PrevClipOfCar; // car -> clip (x, y, w, 1) of the last frame
+    float4 m_Size; // half width, height of the ground, half length between the wheel points, w share of the history (0 = no car)
+};
+
 cbuffer AoConstants : register( b0 )
 {
     row_major float4x4 g_ViewOfClip;
@@ -31,14 +39,17 @@ cbuffer AoConstants : register( b0 )
     row_major float4x4 g_PrevClipOfView; // view of this frame -> clip (x, y, w, 1) of the last frame
     float4 g_PrevViewport; // fx, fy, cx, cy of the last frame
     float4 g_FogTable[64]; // visibility through the fog over z of the game table (index z x 255), four per register
+    NearCar g_Cars[3];
 };
 
-Texture2D<float> g_Depth : register( t0 );
+Texture2D<float> g_Depth : register( t0 ); // r = n / w (PackStencil): 1 at the near plane, 0 = sky
 Texture2D<float2> g_Ao : register( t1 ); // x occlusion (1 = open), y normalised depth d, negative where the normal is unsure
 Texture2D g_Frame : register( t2 ); // the resolved frame (ApplyPS)
 Texture2D<float> g_DepthMips : register( t3 ); // linear depth w, level 0 = half size (MainPS)
 Texture2D<float2> g_History : register( t4 ); // FilterPS's result of the last frame (FilterPS)
 Texture2D<float> g_DepthSource : register( t5 ); // one level of the pyramid (DepthMipPS)
+Texture2D g_TrackLight : register( t6 ); // light of the track ('NewLight'), a = distance along the view (ApplyPS)
+Texture2D<float> g_BakedCorners : register( t7 ); // how much darker it is through the baked shade in corners (ApplyPS)
 
 static const float PI = 3.14159265;
 
@@ -68,27 +79,26 @@ float3 RayAt( float2 pixel )
     return mul( float4( ( game.x - g_Viewport.z ) / g_Viewport.x, ( game.y - g_Viewport.w ) / g_Viewport.y, 1.0, 0.0 ), g_ViewOfClip ).xyz;
 }
 
-float DepthW( float z )
+float DepthW( float r )
 {
-    return g_Size.z / max( 1.0 - z, 1e-6 );
+    return g_Size.z / max( r, 1e-6 );
 }
 
 float3 ViewAt( int2 pixel )
 {
-    float z = g_Depth.Load( int3( clamp( pixel, int2( 0, 0 ), int2( g_Size.xy ) - 1 ), 0 ) );
-    return RayAt( pixel + 0.5 ) * DepthW( z );
+    float r = g_Depth.Load( int3( clamp( pixel, int2( 0, 0 ), int2( g_Size.xy ) - 1 ), 0 ) );
+    return RayAt( pixel + 0.5 ) * DepthW( r );
 }
 
-// Normalised depth d = z / (F - z (F - 1)), for the fade and the depth tests of the filters; and back to w.
-float NormDepth( float z )
+// Normalised depth d = z / (F - z (F - 1)) with z = 1 - r, for the fade and the depth tests of the filters; and back to w.
+float NormDepth( float r )
 {
-    return z / ( g_Params.w - z * ( g_Params.w - 1.0 ) );
+    return ( 1.0 - r ) / ( 1.0 + r * ( g_Params.w - 1.0 ) );
 }
 
 float WOfNorm( float d )
 {
-    float z = d * g_Params.w / ( 1.0 + d * ( g_Params.w - 1.0 ) );
-    return DepthW( z );
+    return DepthW( ( 1.0 - d ) / ( 1.0 + d * ( g_Params.w - 1.0 ) ) );
 }
 
 float FadeOf( float d )
@@ -98,9 +108,9 @@ float FadeOf( float d )
     return fade * saturate( exp2( -x * x ) );
 }
 
-// Share seen through the fog of the game at depth z, as the scene shader computes it (vertex table over z, exp / exp2 over w,
+// Share seen through the fog of the game at r = n / w, z = 1 - r, as the scene shader computes it (vertex table over z, exp / exp2 over w,
 // linear over z, storm exponent). 1 without fog or with 'FogFade' 0.
-float FogVisibility( float z )
+float FogVisibility( float r )
 {
     float mode = g_Apply.z;
     if ( mode < -0.5 )
@@ -108,17 +118,17 @@ float FogVisibility( float z )
     float fog;
     if ( mode < 0.5 )
     {
-        uint k = uint( clamp( round( z * 255.0 ), 0.0, 255.0 ) );
+        uint k = uint( clamp( round( ( 1.0 - r ) * 255.0 ), 0.0, 255.0 ) );
         float4 four = g_FogTable[k >> 2];
         uint part = k & 3u;
         fog = part == 0u ? four.x : ( part == 1u ? four.y : ( part == 2u ? four.z : four.w ) );
     }
     else if ( mode < 1.5 )
-        fog = exp( -g_Fog.z * DepthW( z ) );
+        fog = exp( -g_Fog.z * DepthW( r ) );
     else if ( mode < 2.5 )
-        fog = exp( -( g_Fog.z * DepthW( z ) ) * ( g_Fog.z * DepthW( z ) ) );
+        fog = exp( -( g_Fog.z * DepthW( r ) ) * ( g_Fog.z * DepthW( r ) ) );
     else
-        fog = ( g_Fog.y - z ) / max( g_Fog.y - g_Fog.x, 1e-6 );
+        fog = ( g_Fog.y - ( 1.0 - r ) ) / max( g_Fog.y - g_Fog.x, 1e-6 );
     fog = saturate( fog );
     if ( g_Apply.w > 1.0 )
         fog = pow( fog, g_Apply.w );
@@ -159,9 +169,9 @@ float DepthHalfPS( float4 position : SV_Position ) : SV_Target
 {
     int2 q = int2( position.xy ) * 2;
     int2 last = int2( g_Size.xy ) - 1;
-    float4 z = float4( g_Depth.Load( int3( min( q, last ), 0 ) ), g_Depth.Load( int3( min( q + int2( 1, 0 ), last ), 0 ) ),
+    float4 r = float4( g_Depth.Load( int3( min( q, last ), 0 ) ), g_Depth.Load( int3( min( q + int2( 1, 0 ), last ), 0 ) ),
                        g_Depth.Load( int3( min( q + int2( 0, 1 ), last ), 0 ) ), g_Depth.Load( int3( min( q + int2( 1, 1 ), last ), 0 ) ) );
-    return Reduce( g_Size.z / max( 1.0 - z, 1e-6 ) );
+    return Reduce( g_Size.z / max( r, 1e-6 ) );
 }
 
 float DepthMipPS( float4 position : SV_Position ) : SV_Target
@@ -191,13 +201,13 @@ float2 MainPS( float4 position : SV_Position ) : SV_Target
     if ( !half_size && g_Quality.z > 0.5 && ( ( uint( pixel.x + pixel.y ) & 1u ) != ( uint( g_Size.w ) & 1u ) ) )
         discard;
 
-    float z = g_Depth.Load( int3( pixel, 0 ) );
-    float d = NormDepth( z );
-    float fade = z >= 0.99999 ? 0.0 : FadeOf( d ) * FogVisibility( z );
+    float r = g_Depth.Load( int3( pixel, 0 ) );
+    float d = NormDepth( r );
+    float fade = r <= 1e-5 ? 0.0 : FadeOf( d ) * FogVisibility( r );
     if ( fade < 0.001 )
         return float2( 1.0, d );
 
-    float w_centre = DepthW( z );
+    float w_centre = DepthW( r );
     float3 ray_centre = RayAt( pixel + 0.5 );
     float3 p = ray_centre * w_centre;
     float3 p_exact = p;
@@ -216,7 +226,12 @@ float2 MainPS( float4 position : SV_Position ) : SV_Target
     if ( dot( n, -p ) < 0.0 )
         n = -n;
     sure = min( sure, sure_wide );
+    // With the reversed float depth the step is a share of w itself, 2^-23 at most.
+#ifdef REVERSED_Z
+    float quantum = w_centre * exp2( -23.0 );
+#else
     float quantum = w_centre * w_centre / max( g_Size.z, 1e-6 ) * exp2( -24.0 );
+#endif
     float3 lift = n * ( 3.0 * quantum );
     p *= 0.996;
     float3 v = normalize( -p );
@@ -353,9 +368,9 @@ float2 MainPS( float4 position : SV_Position ) : SV_Target
 float2 UpsamplePS( float4 position : SV_Position ) : SV_Target
 {
     int2 pixel = int2( position.xy );
-    float z = g_Depth.Load( int3( pixel, 0 ) );
-    float d = NormDepth( z );
-    if ( z >= 0.99999 )
+    float r = g_Depth.Load( int3( pixel, 0 ) );
+    float d = NormDepth( r );
+    if ( r <= 1e-5 )
         return float2( 1.0, d );
     int2 half_size = max( int2( g_Size.xy ) >> 1, int2( 1, 1 ) );
     int2 base = pixel >> 1;
@@ -428,11 +443,11 @@ float FilterAt( int2 pixel, float flip, float depth_here, out float lowest, out 
 
 // 'Temporal': the result of the last frame at the place this pixel had there (world camera of both frames, depth of this one),
 // bilinear over the taps whose depth matches (1.5 %), clamped to the range of this frame's taps around it, mixed in.
-float Accumulate( int2 pixel, float z, float current, float lowest, float highest )
+float Accumulate( int2 pixel, float r, float current, float lowest, float highest )
 {
-    if ( g_Method.z < 0.5 || z >= 0.99999 )
+    if ( g_Method.z < 0.5 || r <= 1e-5 )
         return current;
-    float3 p = RayAt( pixel + 0.5 ) * DepthW( z );
+    float3 p = RayAt( pixel + 0.5 ) * DepthW( r );
     float4 q = mul( float4( p, 1.0 ), g_PrevClipOfView );
     if ( q.z <= g_Size.z * 0.5 )
         return current;
@@ -461,13 +476,57 @@ float Accumulate( int2 pixel, float z, float current, float lowest, float highes
     return lerp( current, history, g_Filter.z * saturate( weight ) );
 }
 
+// The wheels are polygons of 8 to 16 corners: while they roll, the gap to the road opens and closes at every flat side, and the
+// contact shade flickered with it (measured: up to 80 % from frame to frame, with the checkerboard still 29 % on a round
+// wheel). On the ground around the wheels the shade is averaged over some frames; it moves along with the car, so nothing smears.
+float CalmWheels( int2 pixel, float r, float current )
+{
+    if ( r <= 1e-5 || g_Cars[0].m_Size.w <= 0.0 )
+        return current;
+    float3 p = RayAt( pixel + 0.5 ) * DepthW( r );
+    [loop] for ( int i = 0; i < 3; ++i )
+    {
+        float4 size = g_Cars[i].m_Size;
+        if ( size.w <= 0.0 )
+            break;
+        float3 local = mul( float4( p, 1.0 ), g_Cars[i].m_CarOfView ).xyz;
+        float2 out_by = float2( abs( local.x ) - size.x, max( abs( local.z ) - size.z, size.z * 0.25 - abs( local.z ) ) );
+        float zone = saturate( 2.0 - 4.0 * max( out_by.x, out_by.y ) ) * saturate( 3.0 - 10.0 * abs( local.y - size.y ) );
+        if ( zone <= 0.0 )
+            continue;
+        float3 q = mul( float4( local, 1.0 ), g_Cars[i].m_PrevClipOfCar ).xyz;
+        if ( q.z <= g_Size.z * 0.5 )
+            return current;
+        float2 game = q.xy / q.z * g_PrevViewport.xy + g_PrevViewport.zw;
+        float2 at = game * g_Size.xy / ( 2.0 * g_PrevViewport.zw ) - 0.5;
+        int2 base = int2( floor( at ) );
+        float2 f = at - base;
+        float sum = 0.0;
+        float weight = 0.0;
+        [unroll] for ( int k = 0; k < 4; ++k )
+        {
+            int2 o = int2( k & 1, k >> 1 );
+            int2 t = base + o;
+            if ( any( t < 0 ) || any( t >= int2( g_Size.xy ) ) )
+                continue;
+            float2 tap = g_History.Load( int3( t, 0 ) );
+            float bilinear = ( o.x ? f.x : 1.0 - f.x ) * ( o.y ? f.y : 1.0 - f.y );
+            float match = abs( WOfNorm( abs( tap.y ) ) - q.z ) < 0.01 * q.z + 0.03 ? 1.0 : 0.0;
+            sum += bilinear * match * tap.x;
+            weight += bilinear * match;
+        }
+        return weight < 0.3 ? current : lerp( current, sum / weight, size.w * zone * saturate( weight ) );
+    }
+    return current;
+}
+
 float2 FilterPS( float4 position : SV_Position ) : SV_Target
 {
     int2 pixel = int2( position.xy );
     float2 centre = g_Ao.Load( int3( pixel, 0 ) );
     // Depth of this frame (a skipped pixel of the checkerboard still holds the last frame's); the sign (unsure normal) stays.
-    float z = g_Depth.Load( int3( pixel, 0 ) );
-    float depth = NormDepth( z ) * ( centre.y < 0.0 ? -1.0 : 1.0 );
+    float r = g_Depth.Load( int3( pixel, 0 ) );
+    float depth = NormDepth( r ) * ( centre.y < 0.0 ? -1.0 : 1.0 );
     float lowest = centre.x;
     float highest = centre.x;
     float ao = centre.x;
@@ -479,7 +538,8 @@ float2 FilterPS( float4 position : SV_Position ) : SV_Target
             ao = filtered;
     }
     if ( g_Filter.z > 0.0 )
-        ao = Accumulate( pixel, z, ao, lowest, highest );
+        ao = Accumulate( pixel, r, ao, lowest, highest );
+    ao = CalmWheels( pixel, r, ao );
     return float2( ao, depth );
 }
 
@@ -507,6 +567,12 @@ float4 ApplyPS( float4 position : SV_Position ) : SV_Target
     }
     else
         ao = g_Ao.Load( int3( pixel, 0 ) ).x;
+    // The baked shade in corners is in the frame already: only what this one has more than that. Not on cars and other things before
+    // the track. Without a picture the distance is 0 and never fits.
+    float distance_there = g_TrackLight.Load( int3( pixel, 0 ) ).a;
+    float distance_here = DepthW( g_Depth.Load( int3( pixel, 0 ) ) );
+    if ( abs( distance_there - distance_here ) < 0.02 * distance_here )
+        ao = min( 1.0, ao / max( g_BakedCorners.Load( int3( pixel, 0 ) ), 0.05 ) );
     if ( g_Quality.w > 0.5 )
         return float4( ao.xxx, 1.0 );
     float3 colour = saturate( g_Frame.Load( int3( pixel, 0 ) ).rgb );

@@ -223,7 +223,7 @@ namespace dx11z
         DXGI_MODE_DESC mode = {};
         mode.Width = static_cast<UINT>(width);
         mode.Height = static_cast<UINT>(height);
-        mode.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
+        mode.Format = m_SwapFormat;
 
         const HRESULT hr = m_SwapChain->SetFullscreenState( TRUE, output.Get() );
 
@@ -296,7 +296,7 @@ namespace dx11z
             DXGI_SWAP_CHAIN_DESC1 desc = {};
             desc.Width = static_cast<UINT>(m_BackBufferWidth);
             desc.Height = static_cast<UINT>(m_BackBufferHeight);
-            desc.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
+            desc.Format = m_SwapFormat;
             desc.SampleDesc.Count = 1;
             desc.BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT;
             desc.BufferCount = 2;
@@ -335,6 +335,19 @@ namespace dx11z
                 return false;
             }
 
+            if (m_HdrActive && !SetHdrColourSpace())
+            {
+                // The display takes no HDR10 after all: the picture as always.
+                m_HdrActive = false;
+                m_FrameFormat = m_SwapFormat = desc.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
+                m_SwapChain.Reset();
+                m_Context->ClearState();
+                m_Context->Flush();
+                InvalidatePipeline();
+                if (FAILED( factory->CreateSwapChainForHwnd( m_Device.Get(), m_Window, &desc, nullptr, nullptr, m_SwapChain.Put() ) ))
+                    return false;
+            }
+
             factory->MakeWindowAssociation( m_Window, DXGI_MWA_NO_ALT_ENTER );
         }
 
@@ -359,6 +372,8 @@ namespace dx11z
 
         ComputeRenderSize();
 
+        const DXGI_FORMAT depth_format = m_ReversedZ ? DXGI_FORMAT_D32_FLOAT_S8X24_UINT : DXGI_FORMAT_D24_UNORM_S8_UINT;
+
         // Highest supported sample count of 16, 8, 4 or 2 up to the configured one, '0' (or '1') is off.
         m_Samples = 1;
         const UINT wanted = static_cast<UINT>(std::clamp( m_ConfigSamples, 1, 16 ));
@@ -369,8 +384,8 @@ namespace dx11z
 
             UINT color_levels = 0;
             UINT depth_levels = 0;
-            m_Device->CheckMultisampleQualityLevels( DXGI_FORMAT_B8G8R8A8_UNORM, samples, &color_levels );
-            m_Device->CheckMultisampleQualityLevels( DXGI_FORMAT_D24_UNORM_S8_UINT, samples, &depth_levels );
+            m_Device->CheckMultisampleQualityLevels( m_FrameFormat, samples, &color_levels );
+            m_Device->CheckMultisampleQualityLevels( depth_format, samples, &depth_levels );
 
             if (color_levels > 0 && depth_levels > 0)
             {
@@ -386,7 +401,7 @@ namespace dx11z
         desc.Height = static_cast<UINT>(m_RenderHeight);
         desc.MipLevels = 1;
         desc.ArraySize = 1;
-        desc.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
+        desc.Format = m_FrameFormat;
         desc.SampleDesc.Count = m_Samples;
         desc.Usage = D3D11_USAGE_DEFAULT;
         desc.BindFlags = D3D11_BIND_RENDER_TARGET | (m_Resolve ? 0u : static_cast<UINT>(D3D11_BIND_SHADER_RESOURCE));
@@ -417,22 +432,22 @@ namespace dx11z
         m_Device->CreateRenderTargetView( m_Front.Get(), nullptr, m_FrontTarget.Put() );
         m_Device->CreateShaderResourceView( m_Front.Get(), nullptr, m_FrontView.Put() );
 
-        // Depth, D24S8 is what every sample count above supports. Typeless with shader views where the device
+        // Depth and stencil, a float depth for 'ReversedZ'. Typeless with shader views where the device
         // allows it, so the water reflections read stencil and depth without copying the whole buffer.
-        desc.Format = DXGI_FORMAT_R24G8_TYPELESS;
+        desc.Format = m_ReversedZ ? DXGI_FORMAT_R32G8X24_TYPELESS : DXGI_FORMAT_R24G8_TYPELESS;
         desc.SampleDesc.Count = m_Samples;
         desc.BindFlags = D3D11_BIND_DEPTH_STENCIL | D3D11_BIND_SHADER_RESOURCE;
         {
             const bool multisampled = m_Samples > 1;
             D3D11_DEPTH_STENCIL_VIEW_DESC depth_view = {};
-            depth_view.Format = DXGI_FORMAT_D24_UNORM_S8_UINT;
+            depth_view.Format = depth_format;
             depth_view.ViewDimension = multisampled ? D3D11_DSV_DIMENSION_TEXTURE2DMS : D3D11_DSV_DIMENSION_TEXTURE2D;
             D3D11_SHADER_RESOURCE_VIEW_DESC stencil_view = {};
-            stencil_view.Format = DXGI_FORMAT_X24_TYPELESS_G8_UINT;
+            stencil_view.Format = m_ReversedZ ? DXGI_FORMAT_X32_TYPELESS_G8X24_UINT : DXGI_FORMAT_X24_TYPELESS_G8_UINT;
             stencil_view.ViewDimension = multisampled ? D3D11_SRV_DIMENSION_TEXTURE2DMS : D3D11_SRV_DIMENSION_TEXTURE2D;
             stencil_view.Texture2D.MipLevels = multisampled ? 0 : 1;
             D3D11_SHADER_RESOURCE_VIEW_DESC depth_srv = stencil_view;
-            depth_srv.Format = DXGI_FORMAT_R24_UNORM_X8_TYPELESS;
+            depth_srv.Format = m_ReversedZ ? DXGI_FORMAT_R32_FLOAT_X8X24_TYPELESS : DXGI_FORMAT_R24_UNORM_X8_TYPELESS;
             if (FAILED( m_Device->CreateTexture2D( &desc, nullptr, m_Depth.Put() ) ) ||
                 FAILED( m_Device->CreateDepthStencilView( m_Depth.Get(), &depth_view, m_DepthView.Put() ) ) ||
                 FAILED( m_Device->CreateShaderResourceView( m_Depth.Get(), &stencil_view, m_DepthStencilSrv.Put() ) ) ||
@@ -442,12 +457,12 @@ namespace dx11z
                 m_DepthSrv.Reset();
                 m_DepthView.Reset();
                 m_Depth.Reset();
-                desc.Format = DXGI_FORMAT_D24_UNORM_S8_UINT;
+                desc.Format = depth_format;
                 desc.BindFlags = D3D11_BIND_DEPTH_STENCIL;
                 m_Device->CreateTexture2D( &desc, nullptr, m_Depth.Put() );
                 m_Device->CreateDepthStencilView( m_Depth.Get(), nullptr, m_DepthView.Put() );
             }
-            Log( "Depth %s", m_DepthSrv ? "readable as texture" : "not readable as texture, the water reflections copy it" );
+            Log( "Depth %s, %s", m_ReversedZ ? "32 bit float reversed" : "24 bit", m_DepthSrv ? "readable as texture" : "not readable as texture, the water reflections copy it" );
         }
 
         // Game sized copies for locks and rectangle copies.
@@ -474,7 +489,7 @@ namespace dx11z
         const float black[4] = { 0, 0, 0, 1 };
         GpuContext()->ClearRenderTargetView( m_FrameView.Get(), black );
         GpuContext()->ClearRenderTargetView( m_FrontTarget.Get(), black );
-        GpuContext()->ClearDepthStencilView( m_DepthView.Get(), D3D11_CLEAR_DEPTH | D3D11_CLEAR_STENCIL, 1.0f, 0 );
+        GpuContext()->ClearDepthStencilView( m_DepthView.Get(), D3D11_CLEAR_DEPTH | D3D11_CLEAR_STENCIL, BufferDepth( 1.0f ), 0 );
 
         Log( "Frame %dx%d rendered at %dx%d with %u samples", width, height, m_RenderWidth, m_RenderHeight, m_Samples );
         return m_FrameView && m_DepthView && m_ResolvedView && m_FrontView && m_GameFrameView && m_UploadView && m_Staging;
@@ -489,6 +504,7 @@ namespace dx11z
             m_Context->PSSetShaderResources( 0, MAX_STAGES, none );
         }
 
+        m_LayerOpen = false; // the particles in it belong to the old frame
         m_Frame.Reset();
         m_FrameView.Reset();
         m_Resolved.Reset();
@@ -559,7 +575,7 @@ namespace dx11z
     {
         if (m_Resolve && m_Frame && m_Resolved)
         {
-            GpuContext()->ResolveSubresource( m_Resolved.Get(), 0, m_Frame.Get(), 0, DXGI_FORMAT_B8G8R8A8_UNORM );
+            GpuContext()->ResolveSubresource( m_Resolved.Get(), 0, m_Frame.Get(), 0, m_FrameFormat );
         }
     }
 
@@ -601,6 +617,9 @@ namespace dx11z
         constants.m_Params[1] = static_cast<float>(target_width);
         constants.m_Params[2] = static_cast<float>(target_height);
         constants.m_Params[3] = shape;
+        constants.m_Hdr[0] = m_ConfigHdrPaperWhite;
+        constants.m_Hdr[1] = HdrPeak();
+        constants.m_Hdr[2] = m_ConfigHdrHighlights;
 
         D3D11_MAPPED_SUBRESOURCE mapped = {};
         if (SUCCEEDED( m_Context->Map( m_PresentConstants.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped ) ))

@@ -20,6 +20,7 @@ namespace dx11z
 
         PrepareDayPending();
         NoteQueueList();
+        NoteTrackLit();
 
         if (m_BatchPrimitive != primitive || m_BatchVertices.size() + vertices > BATCH_VERTICES ||
             m_BatchIndices.size() + indices > BATCH_INDICES)
@@ -72,6 +73,13 @@ namespace dx11z
             for (std::size_t i = 0; i < count; ++i)
                 BiasVertex( vertices[i] );
 
+        if (m_CarShadowAlpha < 1.0f)
+            for (std::size_t i = 0; i < count; ++i)
+            {
+                const auto alpha = static_cast<std::uint32_t>(static_cast<float>(vertices[i].m_Diffuse >> 24) * m_CarShadowAlpha + 0.5f);
+                vertices[i].m_Diffuse = (vertices[i].m_Diffuse & 0xFFFFFFu) | alpha << 24;
+            }
+
         if (m_WhiteDiffuse)
             for (std::size_t i = 0; i < count; ++i)
                 vertices[i].m_Diffuse = 0xFFFFFFFF;
@@ -114,6 +122,15 @@ namespace dx11z
                     }
                 }
             }
+            // B55: the glow comes with a fixed least shift ('LampGlowMinBias', B23). In metres that grows with w²: 3 m at 90 m, but
+            // 14 to 39 m at 200 m, and lamps shone through hills. At most 'LampGlowDepth' metres, plus the quarter unit the glass of
+            // the car keeps above. Without 'CarDepthBias' the glass has the whole shift of the game, then no limit.
+            if (kind == 3 && bias < 0.0f && m_ConfigLampGlowDepth > 0.0f && m_ConfigCarDepthBias > 0.0f && vertex.m_Rhw > 0.0f && vertex.m_Rhw < 1e30f)
+            {
+                const float share = std::min( m_ConfigLampGlowDepth * vertex.m_Rhw, 0.5f );
+                const float limit = m_DepthScale * vertex.m_Rhw * share / (1.0f - share) + DEPTH_BIAS_UNIT * 0.25f;
+                bias = std::max( bias, -limit );
+            }
             // A shift of bias * w / (1 - z) metres, at most 'DepthBiasCap' * w: |bias| <= cap * (1 - z). Up close (1 - z large)
             // nothing changes, far away enough is left against flicker (24 bit depth steps are far smaller).
             if (kind != 3 && m_ConfigDepthBiasCap > 0.0f)
@@ -147,6 +164,9 @@ namespace dx11z
         if (vertices == nullptr || count <= 0)
             return;
 
+        if (indices != nullptr && count > 1 && DrawTrianglesShared( vertices, indices, count, stride_indices ))
+            return;
+
         // As many triangles at once as the batch has room for. BeginBatch makes room for one, and what it looks after (lock,
         // head light mesh, queue list) does not change while the game waits in here.
         for (int done = 0; done < count;)
@@ -174,6 +194,53 @@ namespace dx11z
                 out[i] = static_cast<std::uint16_t>(base + i);
             done += triangles;
         }
+    }
+
+    // An indexed mesh with each of its corners once in the batch, instead of three corners of its own per triangle: fewer
+    // vertices to copy, to measure and to transform. Not for cars: the car reflections find creases by the corners of the
+    // single triangles (CarReflBatch). False when the mesh has to go the long way.
+    bool Driver::DrawTrianglesShared(
+        const std::uint8_t * vertices,
+        const int * indices,
+        int count,
+        int stride_indices
+    )
+    {
+        if (m_ConfigShareVertices == 0 || m_CarLodMask != 0 || m_LampGlowDraw || m_ConfigMenuSpriteMeasure)
+            return false;
+        for (int t = 0; t < count; ++t)
+            for (int c = 0; c < 3; ++c)
+                if (static_cast<unsigned>(indices[t * stride_indices + c]) >= SHARE_INDICES)
+                    return false;
+
+        m_ShareSlots.resize( SHARE_INDICES );
+        for (int t = 0; t < count;)
+        {
+            BeginBatch( Primitive::TRIANGLES, 3, 3 );
+            // A slot is valid while it carries the number of this pass: the source or the batch is another one next time.
+            if (++m_SharePass == 0)
+            {
+                std::fill( m_ShareSlots.begin(), m_ShareSlots.end(), ShareSlot() );
+                m_SharePass = 1;
+            }
+            const std::size_t base = m_BatchVertices.size();
+            m_ShareSources.clear();
+            for (; t < count && base + m_ShareSources.size() + 3 <= BATCH_VERTICES && m_BatchIndices.size() + 3 <= BATCH_INDICES; ++t)
+                for (int c = 0; c < 3; ++c)
+                {
+                    const int source = indices[t * stride_indices + c];
+                    ShareSlot & slot = m_ShareSlots[static_cast<std::size_t>(source)];
+                    if (slot.m_Pass != m_SharePass)
+                    {
+                        slot.m_Pass = m_SharePass;
+                        slot.m_Vertex = static_cast<std::uint32_t>(base + m_ShareSources.size());
+                        m_ShareSources.push_back( source );
+                    }
+                    m_BatchIndices.push_back( static_cast<std::uint16_t>(slot.m_Vertex) );
+                }
+            PushVertices( vertices, m_ShareSources.size(), [from = m_ShareSources.data()]( std::size_t i ) { return from[i]; } );
+        }
+        return true;
     }
 
     void Driver::DrawPolygon(
@@ -374,6 +441,7 @@ namespace dx11z
         PrepareDayPending();
         NoteQueueList();
         Flush();
+        NoteTrackLit();
 
         if (m_Locked)
             UnlockWindow( nullptr );
@@ -574,39 +642,46 @@ namespace dx11z
         if (vertex_count == 0 || index_count == 0 || vertex_count > RAW_VERTICES || index_count > RAW_INDICES)
             return false;
 
-        // Both buffers start anew together, the draws already queued keep the old ones.
-        const bool wrap = m_VertexCursor + vertex_count > RAW_VERTICES || m_IndexCursor + index_count > RAW_INDICES;
-        if (wrap)
+        // Vertices and indices lie in one buffer, one behind the other: one Map per batch. A full buffer starts anew, the draws
+        // already queued keep the old one.
+        const std::size_t vertex_bytes = vertex_count * sizeof( TlVertex );
+        const std::size_t index_bytes = index_count * sizeof( std::uint16_t );
+        std::size_t first = (m_RingCursor + sizeof( TlVertex ) - 1) / sizeof( TlVertex );
+        D3D11_MAP map = D3D11_MAP_WRITE_NO_OVERWRITE;
+        if (first * sizeof( TlVertex ) + vertex_bytes + index_bytes > RING_BYTES)
         {
-            m_VertexCursor = 0;
-            m_IndexCursor = 0;
+            first = 0;
+            map = D3D11_MAP_WRITE_DISCARD;
         }
-        const D3D11_MAP map = wrap ? D3D11_MAP_WRITE_DISCARD : D3D11_MAP_WRITE_NO_OVERWRITE;
 
         D3D11_MAPPED_SUBRESOURCE mapped = {};
         if (FAILED( m_Context->Map( m_VertexBuffer.Get(), 0, map, 0, &mapped ) ))
         {
-            m_VertexCursor = RAW_VERTICES;
-            m_IndexCursor = RAW_INDICES;
+            m_RingCursor = RING_BYTES;
             return false;
         }
-        std::memcpy( static_cast<TlVertex *>(mapped.pData) + m_VertexCursor, vertices, vertex_count * sizeof( TlVertex ) );
+        const std::size_t index_at = first * sizeof( TlVertex ) + vertex_bytes;
+        std::memcpy( static_cast<TlVertex *>(mapped.pData) + first, vertices, vertex_bytes );
+        std::memcpy( static_cast<std::uint8_t *>(mapped.pData) + index_at, indices, index_bytes );
         m_Context->Unmap( m_VertexBuffer.Get(), 0 );
 
-        if (FAILED( m_Context->Map( m_IndexBuffer.Get(), 0, map, 0, &mapped ) ))
-        {
-            m_VertexCursor = RAW_VERTICES;
-            m_IndexCursor = RAW_INDICES;
-            return false;
-        }
-        std::memcpy( static_cast<std::uint16_t *>(mapped.pData) + m_IndexCursor, indices, index_count * sizeof( std::uint16_t ) );
-        m_Context->Unmap( m_IndexBuffer.Get(), 0 );
-
-        base_vertex = static_cast<UINT>(m_VertexCursor);
-        first_index = static_cast<UINT>(m_IndexCursor);
-        m_VertexCursor += vertex_count;
-        m_IndexCursor += index_count;
+        base_vertex = static_cast<UINT>(first);
+        first_index = static_cast<UINT>(index_at / sizeof( std::uint16_t ));
+        m_RingCursor = index_at + index_bytes;
         return true;
+    }
+
+    // The draw constants at slot 0 of both shader stages.
+    void Driver::BindDrawConstants()
+    {
+        if (m_ConstantRing)
+        {
+            m_Context->SetConstantRange( m_ConstantRing.Get(), m_ConstantFirst, sizeof( DrawConstants ) / 16 );
+            return;
+        }
+        ID3D11Buffer * buffer = m_DrawConstants.Get();
+        m_Context->VSSetConstantBuffers( 0, 1, &buffer );
+        m_Context->PSSetConstantBuffers( 0, 1, &buffer );
     }
 
     void Driver::UploadDrawConstants(
@@ -614,19 +689,8 @@ namespace dx11z
         std::size_t size
     )
     {
-        size = std::min( size, sizeof( DrawConstants ) );
         if (size != sizeof( DrawConstants ))
-        {
-            // A shorter block leaves the rest of the buffer undefined, the next upload compares against nothing.
-            D3D11_MAPPED_SUBRESOURCE mapped = {};
-            m_ConstantsValid = false;
-            if (SUCCEEDED( m_Context->Map( m_DrawConstants.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped ) ))
-            {
-                std::memcpy( mapped.pData, data, size );
-                m_Context->Unmap( m_DrawConstants.Get(), 0 );
-            }
-            return;
-        }
+            return; // never: every caller hands over a whole block
 
         // The block is the head (everything before the light arrays) and the first m_Extra / m_Rear entries of each array: the
         // shader reads no more of them, so only these are compared and written (a draw without lights moves 400 bytes, not 3216).
@@ -658,22 +722,39 @@ namespace dx11z
                 return;
         }
 
+        // The ring (Direct3D 11.1): the block behind the last one, no new buffer from the display driver per change. Blocks may
+        // overlap the unused light arrays of the one before, no shader reads those.
+        ID3D11Buffer * buffer = m_DrawConstants.Get();
+        D3D11_MAP map = D3D11_MAP_WRITE_DISCARD;
+        std::size_t offset = 0;
+        if (m_ConstantRing)
+        {
+            buffer = m_ConstantRing.Get();
+            if (m_ConstantCursor + sizeof( DrawConstants ) <= CONSTANT_RING_BYTES)
+            {
+                offset = m_ConstantCursor;
+                map = D3D11_MAP_WRITE_NO_OVERWRITE;
+            }
+        }
         D3D11_MAPPED_SUBRESOURCE mapped = {};
-        if (FAILED( m_Context->Map( m_DrawConstants.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped ) ))
+        if (FAILED( m_Context->Map( buffer, 0, map, 0, &mapped ) ))
         {
             m_ConstantsValid = false;
+            m_ConstantCursor = CONSTANT_RING_BYTES;
             return;
         }
-        std::size_t written = 0;
+        std::size_t end = 0;
         for (const Region & region : regions)
         {
             if (region.m_Size == 0)
                 continue;
-            std::memcpy( static_cast<std::uint8_t *>(mapped.pData) + region.m_Offset, source + region.m_Offset, region.m_Size );
+            std::memcpy( static_cast<std::uint8_t *>(mapped.pData) + offset + region.m_Offset, source + region.m_Offset, region.m_Size );
             std::memcpy( last + region.m_Offset, source + region.m_Offset, region.m_Size );
-            written += region.m_Size;
+            end = std::max( end, region.m_Offset + region.m_Size );
         }
-        m_Context->Unmap( m_DrawConstants.Get(), 0 );
+        m_Context->Unmap( buffer, 0 );
+        m_ConstantFirst = static_cast<UINT>(offset / 16);
+        m_ConstantCursor = offset + (end + 255) / 256 * 256; // a range starts at a multiple of 256 bytes
         m_ConstantsValid = true;
     }
 
@@ -738,14 +819,23 @@ namespace dx11z
         return true;
     }
 
+    bool Driver::WantsParticles( const void * system, bool & mark ) const
+    {
+        mark = m_ConfigSoftDistance > 0.0f;
+        return !HidesGameGrass( system );
+    }
+
     void Driver::OnParticleDraw(
-        bool begin
+        bool begin,
+        const void * system
     )
     {
         // Batched draws of before (and of the particles themselves at the end) go out with their own mark.
         Flush();
         m_ParticleDraw = begin;
-        if (!begin)
+        if (begin)
+            BeginSpriteLight( system );
+        else
             ++m_ParticleSystems;
     }
 
@@ -948,6 +1038,23 @@ namespace dx11z
             }
     }
 
+    // Log line for 'ReversedZ', the first few of a session: without that relation a draw has no finer depth than before.
+    void Driver::NoteNearPlane()
+    {
+        const TlVertex & v = m_BatchVertices.front();
+        const float gap = std::fabs( (1.0f - v.m_Z) - (m_DepthScale * v.m_Rhw - m_DepthOffset) );
+        ++(gap <= 5e-7f ? m_NearFollow : m_NearOther);
+        if (gap > 5e-7f)
+            m_NearGapSum += gap;
+        if (m_NearFollow + m_NearOther < 100000)
+            return;
+        ++m_NearLines;
+        Log( "ReversedZ: near plane %.3f, far plane %.0f, %u of %u batches of the world take their depth from 1 / w (the others: mean gap %.2e)",
+            m_ReflNear, m_DepthFar, m_NearFollow, m_NearFollow + m_NearOther, m_NearOther > 0 ? m_NearGapSum / m_NearOther : 0.0 );
+        m_NearFollow = m_NearOther = 0;
+        m_NearGapSum = 0.0;
+    }
+
     void Driver::Flush()
     {
         if (m_BatchIndices.empty() || m_BatchVertices.empty() || !m_FrameView)
@@ -958,6 +1065,15 @@ namespace dx11z
         }
 
         FrameLog::Timer frame_timer( m_FrameLog, kTimerFlush );
+        m_LayerThisDraw = ParticleLayerBatch();
+        // A part of a car that is gone (LfspPartShares).
+        if (m_PartShare <= 0.0f)
+        {
+            m_BatchVertices.clear();
+            m_BatchIndices.clear();
+            m_BatchPrimitive = Primitive::NONE;
+            return;
+        }
         // B42: glass of a car waits for the end of the car.
         if (CarGlassKeep())
             return;
@@ -978,6 +1094,17 @@ namespace dx11z
             ProbeBatch();
         }
 
+        // The game's own shine layer on a window that has the own reflection ('[CarReflections] GlassGameShine').
+        if (CarGameShineBatch())
+        {
+            if (m_ProbeHits.size() > probe_first)
+                m_ProbeHits[probe_first].m_CarOutcome = "the game's shine layer on a window (GlassGameShine)";
+            m_BatchVertices.clear();
+            m_BatchIndices.clear();
+            m_BatchPrimitive = Primitive::NONE;
+            return;
+        }
+
         // Blending while writing depth, see '[Dx11] AlphaEdgeFix'.
         const auto & render = m_D3D.m_Render;
 
@@ -989,6 +1116,15 @@ namespace dx11z
             m_BatchPrimitive == Primitive::TRIANGLES;
         // Baked reflections are listed by texture; most come in queue list 1, some (AE995C5F) in list 3.
         if (reflections && m_ConfigRemoveBaked && render[rs::ALPHABLENDENABLE] != 0 && IsBakedTexture())
+        {
+            m_BatchVertices.clear();
+            m_BatchIndices.clear();
+            m_BatchPrimitive = Primitive::NONE;
+            return;
+        }
+
+        // The painted shadows of the track ('[SunShadows] NewLight' 1) are baked light too.
+        if (m_TrackLitBatch == 2 && (m_NightLamps ? m_NightWhole && m_NightWholeShare >= 1.0f : m_ConfigSunNewLight >= 1.0f) && TrackLightReady())
         {
             m_BatchVertices.clear();
             m_BatchIndices.clear();
@@ -1037,6 +1173,8 @@ namespace dx11z
 
         // From here on the vertices stay as they are until the batch is drawn.
         m_Bounds = MeasureBatch( m_BatchVertices.data(), m_BatchVertices.size() );
+        if (m_ReversedZ && m_QueueList > 0 && m_NearLines < 5)
+            NoteNearPlane();
         m_BatchSphere = -1;
 
         // The plane is fitted to the water itself; the far sea of some tracks is not flat (B15, jumps).
@@ -1124,7 +1262,8 @@ namespace dx11z
         if (m_ReflCapture)
         {
             m_ReflCapture = false;
-            CaptureMirrorBatch();
+            if (m_PartShare >= 0.5f)
+                CaptureMirrorBatch();
         }
 
         // Car reflections draw a car part batch once more from a ring of their own (CarReflBatch).

@@ -34,6 +34,14 @@ Each LHedit release comes as one package with everything needed: `nfs5_enhanced.
 | High beams | Hold the high beam key (default `K`, set in `lfsp.ini`) for longer, wider and brighter light with a short fade; off when the headlights are broken (needs LFSP). |
 | Tail, brake & signal glows | Soft light glows rendered on ground and surfaces behind and in front of all vehicles for tail, brake, turn signal (driven by native in-game controls), and reversing lights. |
 | Dynamic water reflections | Direct3D 11 water reflections rendered directly into water surfaces, replacing static legacy baked textures. |
+| Waves like a sea | Long waves with ripples on them instead of the flat mirror, length and height adjustable (`SeaWaves`, `SeaSwell` and the other `Sea...` keys in `[Water]`). |
+| Sun and shadows | A new light for the track by day with real shadows of rocks, trees, bridges and cars (`[SunShadows]`). Tracks without a sun keep the light of the game. |
+| Baked light | Light from the sky and light thrown back by ground, walls and lamps, by day and at night, also on the cars. Worked out once per track in the background (`[BakedLight]`). |
+| Fallen leaves | Autumn leaves under the trees, on the road and beside it, whirled up by passing cars as in the intro (`[Leaves]`). |
+| Grass from the wheels | Blades, tufts, lumps of earth and dust torn out by the wheels, flying on their own path and staying on the ground for a while (`[Grass]`). |
+| Crash parts | Small parts of metal, plastic and glass that fly off in a hard impact, bounce and stay on the road for a while (`[Crash]`). |
+| Wet road | The road gets wet in rain, mirrors sky, cars and lamps, and dries again (`[Wet]`). |
+| HDR | Picture for HDR displays, off by default (`[Hdr]`). |
 | Alpha Edge Pass (B4) | Dedicated alpha edge rendering pass (`B4`) for correct transparency edges and foliage alpha testing. |
 | Back-Face Pass (B8) | Dedicated back-face pass (`B8`) ensuring correct rendering of double-sided geometry, shadows, and reflections. |
 | Distance probe | Crosshair probe (`DistanceKey` in `lfsp.ini`, default `INSERT`) measuring depth under the cursor in game metres. |
@@ -43,7 +51,7 @@ Each LHedit release comes as one package with everything needed: `nfs5_enhanced.
 | Pop-up flash & high beam glow | Pop-up headlights flash with the high beam key; the lens flare of your own headlights grows with the high beam (`HeadlightsFlashPopUps`, `HeadlightsHighGlow`). |
 | Signals & third brake light | Rear turn signals blink in sync with the front ones, the third brake light only lights when braking, damaged lamps cast no glow (`SignalsInSync`, `ThirdBrakeLightBrakingOnly`). |
 | Skid marks (B22) | Skid marks are drawn slightly towards the camera so they no longer vanish under the road surface (`SkidDepthBias`). |
-| Car reflections (experimental) | A reflection pass over the car body with Fresnel, blur and matte parts (cloth tops, tyres), on by default (`[CarReflections]` in `lfsp.ini`). |
+| Car reflections (experimental) | A reflection pass over the car body with Fresnel, blur and matte parts (cloth tops, tires), on by default (`[CarReflections]` in `lfsp.ini`). |
 | Steering wheel through the body (B39) | The game's fixed depth bias of some car parts grows with distance, so far away the steering wheel showed through roof and glass; beyond `CarDepthBias` metres the shift stays the same (`nfs5_enhanced.ini`). |
 | Light paint reflections (B38) | On white, ivory or beige cars the parts with the paint colour shine again instead of staying matte (`[CarReflections] MatteSolid`). |
 | Damage gauge lines (B18) | Lines are widened to the game's 640x480 pixel size, so the colour gradient of the HUD damage gauge is a solid bar at high resolutions. |
@@ -65,7 +73,7 @@ Each LHedit release comes as one package with everything needed: `nfs5_enhanced.
 | Engine sound with open roof | In the cockpit view the engine is louder with the roof or windows open (`EngineRoofBoost`, `EngineWindowBoost`). |
 | Instruments follow the light switch | Speedometer and rev counter switch between day and night style with the light switch instead of the time of day (`InstrumentsFollowLights`). |
 | Exhaust smoke on engine damage | A damaged engine smokes from the exhaust, more with more damage, using the game's own particle system (`[Damage] ExhaustSmoke*`). |
-| Tyre smoke | Smoke from tyre heat instead of the game's on/off smoke: only a hot, sliding tyre smokes; the smoke trails behind the car, rises while warm, drifts with the wind, and a spinning wheel throws it back along the ground (`[TyreSmoke]`). |
+| Tire smoke | Smoke from tire heat instead of the game's on/off smoke: only a hot, sliding tire smokes; the smoke trails behind the car, rises while warm, drifts with the wind, and a spinning wheel throws it back along the ground (`[TireSmoke]`). In the cockpit view it goes on, seen in the mirror (`Cockpit`). |
 | Damaged body panels (B37) | Parts of dented cars no longer vanish depending on the camera angle (`[CarFixes] DamageCullFix` in `nfs5_enhanced.ini`). |
 
 ### Camera Features (LFSP)
@@ -74,6 +82,7 @@ Each LHedit release comes as one package with everything needed: `nfs5_enhanced.
 |---|---|
 | Cinematic camera | A fifth view in the game's camera cycle (`C`) that uses the trackside cameras of the replays (`[Camera] Cinematic*`). |
 | Action camera | Chase cameras react to corners, braking, jumps, ground and speed: side offset, looking into the corner, FOV changes, shake and roll (`Action*`, toggle `J`). |
+| Right stick camera | The right stick of the gamepad turns the race camera and looks behind, the sound turns with it (`[StickCamera]` in `nfs5_enhanced.ini`). |
 | Cockpit FOV & replay zoom limit | Own FOV for the interior views (`CockpitFov`), minimum FOV for replay cameras so distant cars are not zoomed in endlessly (`ReplayMinFov`). |
 | Free camera | Free flying camera for testing and screenshots (`FreeCamKey`, default `F9`). |
 
@@ -166,6 +175,7 @@ Everything is set in `nfs5_enhanced.ini`, and every setting is explained in the 
 | `[Text]` | Sharp text, enlargement factor and edge sharpness. |
 | `[Detail]` | Draw distance, far clip, distant wheels, occlusion range. |
 | `[Controller]` | SDL3 gamepads, rumble, dead zones, default bindings. |
+| `[StickCamera]` | Race camera turned with the right stick of the gamepad: speed, direction, return, sound that turns with it. |
 | `[Menu]` | Mouse wheel and key scrolling of the menu lists. |
 | `[Movie]` | Hands the movie frames to the DX11 driver, which enlarges them. |
 | `[Audio]` | Stereo fix for mirrored tracks. |
@@ -182,7 +192,7 @@ The LHedit settings are in `lfsp.ini` of LFSP, every setting is explained in the
 | `[Traffic]` | Amount, models, Porsches, paint and overtaking of traffic. |
 | `[Cars]` | Car limit of a race. |
 | `[Damage]` | Exhaust smoke on engine damage. |
-| `[TyreSmoke]` | Tyre smoke from tyre heat, its amount, look and motion. |
+| `[TireSmoke]` | Tire smoke from tire heat, its amount, look and motion. |
 | `[CarReflections]` | Experimental reflection pass over the car body (on by default). |
 | `[Weather]` | Weather menu, rain and snow strength, cover under bridges, windshield drops. |
 | `[Debug]` | Measuring tools (forced police, weather and state logs); all off by default. |

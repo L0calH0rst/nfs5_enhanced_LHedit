@@ -274,6 +274,34 @@ namespace lfsp
         }
     }
 
+    // The far layers keep the roof panel of a Targa (kPanelLastLayer).
+    void RebuildLodsWithPanel(void * model, ModelState & st)
+    {
+        auto * car = At<unsigned char *>(model, kModelCar);
+        if (st.panelSaved.empty() || !car)
+        {
+            return;
+        }
+        auto * table = reinterpret_cast<int *>(car + kCarPartTable);
+        for (const auto & s : st.panelSaved)
+        {
+            table[s.first] = s.second;
+        }
+        for (const auto & l : st.layers)
+        {
+            if (LayerValid(model, l) && At<unsigned>(l.layer, 8) > kPanelLastLayer)
+            {
+                const auto poses = SavePoses(l.layer);
+                g_origBuildGeo(l.layer, l.crp);
+                RestorePoses(l.layer, poses);
+            }
+        }
+        for (const auto & s : st.panelSaved)
+        {
+            table[s.first] = kNoVariant;
+        }
+    }
+
     void RebuildGeometry(void * model, ModelState & st)
     {
         // The build frees entry + 0x40 itself and makes the buffers from the .crp again
@@ -322,6 +350,7 @@ namespace lfsp
             ++it;
         }
         RebuildLodsWithoutRoof(model, st);
+        RebuildLodsWithPanel(model, st);
         for (int s = 0; s < kAnimSlotCount; ++s)
         {
             reinterpret_cast<SetAnimSlotFn>(kSetAnimSlot)(model, s, slotValues[s]);
@@ -631,6 +660,7 @@ namespace lfsp
                 ApplyOpponentRoof(model, st);
             }
             AnimateRoof(model, st);
+            AnimatePanel(model, st);
             if (st.reapplyShift && !st.shiftAnimating)
             {
                 // After a rebuild (roof, game) lower the lowered windows again

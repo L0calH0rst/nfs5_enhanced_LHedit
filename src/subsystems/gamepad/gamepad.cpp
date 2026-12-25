@@ -205,6 +205,20 @@ namespace nfs5
     }
 
 
+    bool Gamepad::ReadRightStick(
+        float & x,
+        float & y,
+        int & device
+    )
+    {
+        std::scoped_lock lock( m_StateLock );
+        x = m_Pad.m_RightX;
+        y = m_Pad.m_RightY;
+        device = IsVirtualDevice( m_VirtualIndex ) ? m_VirtualIndex : -1;
+        return m_Pad.m_Connected;
+    }
+
+
     void Gamepad::InsertDevice(
         int & count
     )

@@ -150,7 +150,12 @@ namespace dx11z
             !SafeCopy( reinterpret_cast<const void *>(view + 0x100), camera, sizeof( camera ) ))
             return ground;
         m_LampStreakDepth = std::fabs( (place[0] - camera[3]) * camera[0] + (place[1] - camera[4]) * camera[1] + (place[2] - camera[5]) * camera[2] );
-        m_LampStreakHeight = std::max( 0.5f, camera[4] - ground );
+        // The quad runs from the road at the car to the road under the camera (0x61BCBC). From a road far below the car the height
+        // above the car's road was negative and gave the largest pull, a third of the distance (B55).
+        float camera_road = 0.0f;
+        const float above_car = camera[4] - ground;
+        const float above_own = SafeCopy( reinterpret_cast<const void *>(0x0061BCBC), &camera_road, 4 ) && std::isfinite( camera_road ) ? camera[4] - camera_road : above_car;
+        m_LampStreakHeight = std::max( { 0.5f, above_car, above_own } );
         return ground;
     }
 
@@ -263,7 +268,7 @@ namespace dx11z
             D3D11_DEPTH_STENCIL_DESC desc = {};
             desc.DepthEnable = TRUE;
             desc.DepthWriteMask = D3D11_DEPTH_WRITE_MASK_ZERO;
-            desc.DepthFunc = D3D11_COMPARISON_LESS_EQUAL;
+            desc.DepthFunc = BufferCompare( D3D11_COMPARISON_LESS_EQUAL );
             if (FAILED( m_Device->CreateDepthStencilState( &desc, m_GlowTestDepth.Put() ) ))
                 return;
         }
@@ -363,7 +368,7 @@ namespace dx11z
                 constants.m_Rect[3] = half * 2.0f;
                 constants.m_Target[0] = static_cast<float>(m_RenderWidth);
                 constants.m_Target[1] = static_cast<float>(m_RenderHeight);
-                constants.m_Target[2] = depth;
+                constants.m_Target[2] = BufferDepth( depth );
                 D3D11_MAPPED_SUBRESOURCE mapped = {};
                 if (FAILED( m_Context->Map( m_ClearConstants.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped ) ))
                     break;

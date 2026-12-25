@@ -12,11 +12,12 @@ add_library( lfsp SHARED
     traffic.cpp         # traffic count, models, colours, following distance
     carlimit.cpp        # more than 9 cars, replays
     exhaust.cpp         # exhaust smoke on engine damage
+    skidmarks.cpp       # skid marks that stay
     debug_model.cpp     # [Debug] Measure: log of the car models
     debug_render.cpp    # [Debug] ClipDiag
     debug_freecam.cpp   # free camera ([Camera] FreeCamKey)
     debug_sim.cpp       # [SimTrace], [Debug] ForceCops and StateLog
-    weather.cpp coverage.cpp tyresmoke.cpp
+    weather.cpp coverage.cpp tiresmoke.cpp
     ../drivers/dx11/src/log_writer.cpp ) # log file written by a thread of its own, shared with dx11z
 
 set_target_properties( lfsp PROPERTIES

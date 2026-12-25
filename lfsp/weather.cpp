@@ -164,10 +164,12 @@ namespace
     float g_carWetTime = 15.0f;    // seconds until fully wet
     float g_carDryTime = 90.0f;    // seconds until dry
     float g_carDryRoof = 45.0f;    // seconds until dry when standing under a cover (tunnel, bridge)
-    float g_carBlowTime = 1.1f;    // time constant of the airflow at 80 km/h in s, 0 = off
+    float g_carBlowTime = 6.0f;    // time constant of the airflow at 80 km/h in s, 0 = off (was 1.1 until 2026-12-24)
+    float g_carGlassDry = 2.0f;    // glass dries this many times slower than paint (drying and airflow)
     float g_carBlowFrom = 20.0f;   // airflow from km/h
     float g_carSnow = 0.0f;
     float g_carWet = 0.0f;
+    float g_carWetGlass = 0.0f;    // wetness of the glass, dries slower (CarDropGlassDry)
     DWORD g_carTick = 0;
     float g_carDropClock = 0.0f;   // B2c: clock of the drop life cycle in dx11z (out[2]), stands still without rain
     bool g_carRainPrev = false;    // B2c: for the log line when rain/cover changes
@@ -280,6 +282,8 @@ namespace
         bool covered = false;
         int surfaces = 0;      // surfaces at the point (X/Z)
         float above = 0.0f;    // nearest surface above the camera (m), 0 = none
+        bool haveGround = false;
+        float ground = 0.0f;   // height of the road or ground at the point
         float pos[3] = {};
     };
 
@@ -296,9 +300,15 @@ namespace
         return pos[0] != 0.0f || pos[1] != 0.0f || pos[2] != 0.0f;
     }
 
-    // Search a surface above probe.pos
-    void ProbeCover(CoverProbe & probe)
+    // Search a surface above probe.pos. With 'from' (look ahead: the probe at the camera) the height of probe.pos is only
+    // the expected one: the point is put as high over the ground there as the camera is over its own ground. Else the
+    // road ahead counts as a roof when it climbs more than the camera height within the look ahead.
+    void ProbeCover(CoverProbe & probe, const CoverProbe * from = nullptr)
     {
+        constexpr int kMaxHeights = 32;
+        constexpr float kGroundStep = 6.0f; // look ahead: ground further from the expected height is a bridge or an overhang
+        float heights[kMaxHeights];
+        int count = 0;
         __try
         {
             auto * world = *reinterpret_cast<unsigned char **>(kWorld);
@@ -316,6 +326,8 @@ namespace
                 return;
             }
             const float * p = probe.pos;
+            const bool follow = from && from->haveGround;
+            const float expected = follow ? p[1] - (from->pos[1] - from->ground) : p[1];
             for (unsigned char * e = list[0]; e != list[1]; e += 8)
             {
                 auto * elem = *reinterpret_cast<unsigned char **>(e + 4);
@@ -342,7 +354,25 @@ namespace
                     continue; // vertical surface
                 }
                 const float h = v0[1] - (n[0] * (p[0] - v0[0]) + n[2] * (p[2] - v0[2])) / n[1];
-                const float up = h - p[1];
+                if (count < kMaxHeights)
+                {
+                    heights[count++] = h;
+                }
+                // Ground: road or terrain (material +0xA, bits 0-3); below the camera, or nearest to the expected height
+                if ((At<unsigned short>(elem, 0xA) & 0xF) != 0 && (from ? std::fabs(h - expected) < kGroundStep : h < p[1]) &&
+                    (!probe.haveGround || std::fabs(h - expected) < std::fabs(probe.ground - expected)))
+                {
+                    probe.haveGround = true;
+                    probe.ground = h;
+                }
+            }
+            if (follow && probe.haveGround)
+            {
+                probe.pos[1] = probe.ground + (from->pos[1] - from->ground);
+            }
+            for (int i = 0; i < count; ++i)
+            {
+                const float up = heights[i] - probe.pos[1];
                 if (up > g_coverMin && up < g_coverMax)
                 {
                     probe.covered = true;
@@ -400,8 +430,7 @@ namespace
                 {
                     ahead.pos[i] = probe.pos[i] + g_coverVel[i] * g_coverAhead;
                 }
-                ahead.pos[1] = probe.pos[1];
-                ProbeCover(ahead);
+                ProbeCover(ahead, &probe);
                 probe.covered = ahead.valid && ahead.covered;
                 probe.above = ahead.above;
             }
@@ -909,6 +938,7 @@ namespace
         g_flashNext = 0; // the first flash only some seconds after the start
         g_carSnow = 0.0f; // every race with a clean, dry car
         g_carWet = 0.0f;
+        g_carWetGlass = 0.0f;
         g_carTick = 0;
         g_wetStep = -1; // wetness again at the first frame of the race (StartWetness)
         g_wetness = 0.0f;
@@ -1231,7 +1261,8 @@ namespace
         g_carWetTime = ReadFloat(ini, "CarWetTime", "15", 0.5f, 600.0f);
         g_carDryTime = ReadFloat(ini, "CarDryTime", "90", 0.5f, 3600.0f);
         g_carDryRoof = ReadFloat(ini, "CarDryRoofTime", "45", 0.5f, 3600.0f);
-        g_carBlowTime = ReadFloat(ini, "CarDropBlowTime", "1.1", 0.0f, 60.0f);
+        g_carBlowTime = ReadFloat(ini, "CarDropBlowTime", "6", 0.0f, 60.0f);
+        g_carGlassDry = ReadFloat(ini, "CarDropGlassDry", "2", 1.0f, 10.0f);
         g_carBlowFrom = ReadFloat(ini, "CarDropBlowFrom", "20", 0.0f, 70.0f);
         g_effMode = g_mode == 3 ? 0 : g_mode;
         g_nightGrade = IniInt("Weather", "NightGrade", 1, ini) != 0;
@@ -1298,9 +1329,9 @@ namespace
             g_stormFog, g_stormDropWind, g_lightMin, g_lightMax, g_lightWorld, g_lightSky, g_thunderOn ? 1 : 0, g_thunderMin, g_thunderMax,
             g_snowWhite, g_snowDesat, g_snowSlope, g_snowDebug);
         Log("Weather: grip %d (rain %.2f, snow %.2f, storm %.2f, AI %d), car: snow %.2f (%.0f s, melt %.0f s), drops %.2f "
-            "(wet %.0f s, dry %.0f s, under a roof %.0f s, airflow %.2f s at 80 km/h from %.0f km/h)",
+            "(wet %.0f s, dry %.0f s, under a roof %.0f s, airflow %.2f s at 80 km/h from %.0f km/h, glass %.1f times slower)",
             g_gripOn ? 1 : 0, g_gripRain, g_gripSnow, g_gripStorm, g_gripAi ? 1 : 0, g_carSnowMax, g_carSnowTime, g_carSnowMelt,
-            g_carDrops, g_carWetTime, g_carDryTime, g_carDryRoof, g_carBlowTime, g_carBlowFrom);
+            g_carDrops, g_carWetTime, g_carDryTime, g_carDryRoof, g_carBlowTime, g_carBlowFrom, g_carGlassDry);
     }
 }
 
@@ -1618,8 +1649,11 @@ bool lfsp_weather::WeatherCar(float * out)
     // B2c (REFLEXION-WETTER.md 15.3s): without rain, also under cover (tunnel, bridge: g_lastRain holds g_cover),
     // no new drops come: the drop clock stands (no new life cycle of the beads), the density sinks.
     // The airflow blows them away from CarDropBlowFrom, strength like the dynamic pressure, square in the speed: rate
-    // 1/CarDropBlowTime at 80 km/h, at most four times (defaults 20 km/h, 1.1 s: 80 km/h after 2.5 s about 10 %, 120 km/h
-    // after 1 s about 8 %). Plus drying in CarDryTime, under cover (g_cover) in CarDryRoofTime.
+    // 1/CarDropBlowTime at 80 km/h, at most three times. Plus drying in CarDryTime, under cover (g_cover) in
+    // CarDryRoofTime. Glass dries CarDropGlassDry times slower (both parts). Defaults 20 km/h, 6 s, glass x2 (2026-12-24,
+    // before 1.1 s: at 80 km/h 10 % after 2.3 s, which looked like switching off): under a roof the paint has 10 % left
+    // after about 10 s at 80 km/h and 4 s at 120 km/h, the glass after 19 s and 8.5 s, standing 40 s and 80 s. In dx11z
+    // every bead fades and shrinks on its own threshold.
     // Speed = camera (cover probe), else that of the game's windscreen drops.
     const float vx = g_coverHave ? g_coverVel[0] : 0.0f;
     const float vz = g_coverHave ? g_coverVel[2] : 0.0f;
@@ -1629,6 +1663,7 @@ bool lfsp_weather::WeatherCar(float * out)
         if (raining)
         {
             g_carWet = std::fmin(g_carWet + dt / g_carWetTime, 1.0f);
+            g_carWetGlass = std::fmin(g_carWetGlass + dt / g_carWetTime, 1.0f);
         }
         else
         {
@@ -1636,20 +1671,21 @@ bool lfsp_weather::WeatherCar(float * out)
             if (g_carBlowTime > 0.0f)
             {
                 const float x = std::fmax(kmh - g_carBlowFrom, 0.0f) / (80.0f - g_carBlowFrom);
-                blow = std::fmin(x * x, 4.0f) / g_carBlowTime;
+                blow = std::fmin(x * x, 3.0f) / g_carBlowTime;
             }
             const float dry = (1.0f - g_cover) / g_carDryTime + g_cover / g_carDryRoof;
             g_carWet = std::fmax(g_carWet - dt * dry, 0.0f) * std::exp(-dt * blow);
+            g_carWetGlass = std::fmax(g_carWetGlass - dt * dry / g_carGlassDry, 0.0f) * std::exp(-dt * blow / g_carGlassDry);
         }
         if (raining != g_carRainPrev && dt > 0.0f)
         {
-            Log("Car drops (B2c): %s, wetness %.2f, %.0f km/h, rain %.2f, cover %.2f", raining ? "rain again" : "no rain",
-                g_carWet, kmh, g_lastRain, g_cover);
+            Log("Car drops (B2c): %s, wetness %.2f (glass %.2f), %.0f km/h, rain %.2f, cover %.2f", raining ? "rain again" : "no rain",
+                g_carWet, g_carWetGlass, kmh, g_lastRain, g_cover);
             g_carDryLogged = raining;
         }
-        if (!raining && !g_carDryLogged && g_carWet < 0.1f)
+        if (!raining && !g_carDryLogged && g_carWetGlass < 0.1f)
         {
-            Log("Car drops (B2c): below 10 %% wetness, %.0f km/h", kmh);
+            Log("Car drops (B2c): glass below 10 %% wetness (paint %.2f), %.0f km/h", g_carWet, kmh);
             g_carDryLogged = true;
         }
         g_carRainPrev = raining;
@@ -1662,7 +1698,9 @@ bool lfsp_weather::WeatherCar(float * out)
     out[1] = g_carDrops * g_carWet;
     out[2] = g_carDropClock;
     out[3] = static_cast<float>(g_snowDebug); // 3 = test picture "up" on the car (dx11z)
-    return out[0] > 0.0f || out[1] > 0.0f || g_snowDebug == 3;
+    out[4] = g_carDrops * g_carWetGlass;      // drops on glass (dries slower)
+    out[5] = 1.0f;                            // marks out[4] for dx11z
+    return out[0] > 0.0f || out[1] > 0.0f || out[4] > 0.0f || g_snowDebug == 3;
 }
 
 // dx11z (16.1): once per frame. out[0] rain, [1] snow (after menu/storm, before the cover), [2] wetness of the track 0…1,

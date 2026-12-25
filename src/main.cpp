@@ -30,9 +30,11 @@
 #include "subsystems/menu/menu_scroll.h"
 #include "subsystems/movie/movie_upscale.h"
 #include "subsystems/camera/gt1_camera.h"
+#include "subsystems/camera/stick_camera.h"
 #include "subsystems/car_fixes/car_fixes.h"
 #include "subsystems/car_fixes/damage_cull.h"
 #include "subsystems/car_fixes/sim_fixes.h"
+#include "subsystems/car_fixes/tach_needle.h"
 
 namespace nfs5
 {
@@ -253,9 +255,12 @@ namespace nfs5
             MenuScroll::GetInstance().Install( settings.m_Menu );
             MovieUpscale::GetInstance().Install( settings.m_Movie );
             Gt1Camera::GetInstance().Install( settings.m_CarFixes.m_Gt1Camera );
+            StickCamera::GetInstance().Install( settings.m_StickCamera );
             CarFixes::GetInstance().Install( settings.m_CarFixes );
             DamageCull::GetInstance().Install( settings.m_CarFixes.m_DamageCullFix );
-            SimFixes::GetInstance().Install( settings.m_CarFixes.m_ObjectDamageSideFix, settings.m_CarFixes.m_YawTorqueFix );
+            SimFixes::GetInstance().Install( settings.m_CarFixes.m_ObjectDamageSideFix, settings.m_CarFixes.m_YawTorqueFix,
+                settings.m_CarFixes.m_WallTurnSpeed );
+            TachNeedle::GetInstance().Install( settings.m_CarFixes.m_TachNeedleFix );
 
             LOG_INFO( "Initialization finished" );
         }
@@ -290,9 +295,11 @@ extern "C" BOOL WINAPI DllMain(
     {
         if (reserved == nullptr && nfs5::s_Hooked.load())
         {
+            nfs5::TachNeedle::GetInstance().Uninstall();
             nfs5::SimFixes::GetInstance().Uninstall();
             nfs5::DamageCull::GetInstance().Uninstall();
             nfs5::CarFixes::GetInstance().Uninstall();
+            nfs5::StickCamera::GetInstance().Uninstall();
             nfs5::Gt1Camera::GetInstance().Uninstall();
             nfs5::MovieUpscale::GetInstance().Uninstall();
             nfs5::MenuScroll::GetInstance().Uninstall();

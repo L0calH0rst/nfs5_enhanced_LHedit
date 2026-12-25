@@ -7,6 +7,16 @@
 
 namespace dx11z
 {
+    namespace
+    {
+        // Drying (2026-12-24): density of the drops on glass from LfspWeatherCar, out[4] (out[5] = 1 marks an LFSP that
+        // gives it). Glass dries slower than paint ('CarDropGlassDry'); an older LFSP gives one density for both.
+        float CarDropsGlassOf( const float * weather )
+        {
+            return weather[5] > 0.5f ? weather[4] : weather[1];
+        }
+    }
+
     bool Driver::CopyCarReflSource()
     {
         FrameLog::Scope frame_section( m_FrameLog, kFrameCarRefl );
@@ -288,6 +298,8 @@ namespace dx11z
         double object_raw[9] = {};
         bool object_valid = false;
         int car_flow = -1;
+        // Normal of every corner: kept in the space of the part, or (kept_normal null) built in this frame in view space.
+        const std::array<float, 3> * kept_normal = nullptr;
         std::vector<std::array<double, 3>> * corner_normal = nullptr;
     };
 
@@ -303,7 +315,6 @@ namespace dx11z
             return;
         CarReflPartSpace( part );
         CarReflNormals( part );
-        CarReflVertices( part );
         CarReflQueue( part );
     }
 
@@ -327,7 +338,7 @@ namespace dx11z
         const std::uint32_t destination = render[rs::DESTBLEND];
         CarReflStats & stats = m_CarReflStats[mask];
 
-        // Each texture of a pass once, to tell paint from tyres, lights and glass.
+        // Each texture of a pass once, to tell paint from tires, lights and glass.
         if (m_CarReflSeen.emplace( (static_cast<std::uint64_t>(mask) << 32) | hash, 1 ).second && m_CarReflLines < 300)
         {
             ++m_CarReflLines;
@@ -397,6 +408,7 @@ namespace dx11z
                 return false;
             }
             m_CarReflGlassCount = m_BatchVertices.size();
+            m_CarReflGlassQueued = false; // set by CarReflQueue
             m_CarReflGlassFirst[0] = first.m_X;
             m_CarReflGlassFirst[1] = first.m_Y;
             m_CarReflGlassFirst[2] = first.m_Z;
@@ -544,16 +556,35 @@ namespace dx11z
         // textures: at most 20 triangles of such a part (small trim); on the interior page 123 to 257.
         constexpr std::size_t INTERIOR_PAGE_TRIANGLES = 60;
         static constexpr int INTERIOR_PARTS[] = { 9, 24, 25, 26, 28, 29, 30, 43, 45, 46, 49, 56, 59 };
-        if (m_CarPartMatte && hash != 0 && m_CarPart >= 0 && m_BatchIndices.size() / 3 >= INTERIOR_PAGE_TRIANGLES &&
-            std::find( std::begin( INTERIOR_PARTS ), std::end( INTERIOR_PARTS ), m_CarPart >> 8 ) != std::end( INTERIOR_PARTS ))
+        // One such batch used to be enough, for the rest of the session: the paint page of a 356 A got on the list and its painted
+        // rear (part 41) stayed matte (BUGS.md 22.2). Now the body (part 1) votes against it: at least 132 of its triangles lie on
+        // every paint page, at most 38 on any other page (all car models). A tie is paint (interior of the traffic cars eas2 and
+        // eas8 on their paint page).
+        constexpr std::size_t BODY_PAGE_TRIANGLES = 40;
+        struct PageVotes { std::uint32_t m_Interior = 0; std::uint32_t m_Body = 0; };
+        static thread_local std::unordered_map<std::uint32_t, PageVotes> page_votes;
+        static thread_local int page_lines = 0; // own line limit, the shared 400 were used up when it happened
+        const std::size_t page_triangles = m_BatchIndices.size() / 3;
+        const bool interior_vote = m_CarPartMatte && m_CarPart >= 0 && page_triangles >= INTERIOR_PAGE_TRIANGLES &&
+            std::find( std::begin( INTERIOR_PARTS ), std::end( INTERIOR_PARTS ), m_CarPart >> 8 ) != std::end( INTERIOR_PARTS );
+        const bool body_vote = m_CarPartBody && page_triangles >= BODY_PAGE_TRIANGLES;
+        if (hash != 0 && (interior_vote || body_vote))
         {
-            if (m_CarReflInteriorPages.size() > 1024)
-                m_CarReflInteriorPages.clear();
-            if (m_CarReflInteriorPages.insert( hash ).second && m_CarReflLines < 400)
+            if (page_votes.size() > 1024)
             {
-                ++m_CarReflLines;
-                Log( "Car reflections: texture %08X is the interior page (part %d, %zu triangles), its matte parts stay matte (B34)", hash,
-                    m_CarPart >> 8, m_BatchIndices.size() / 3 );
+                page_votes.clear();
+                m_CarReflInteriorPages.clear();
+            }
+            PageVotes & votes = page_votes[hash];
+            const bool first = interior_vote && votes.m_Interior == 0;
+            ++(interior_vote ? votes.m_Interior : votes.m_Body);
+            const bool is_interior = votes.m_Interior > votes.m_Body;
+            const bool changed = is_interior ? m_CarReflInteriorPages.insert( hash ).second : m_CarReflInteriorPages.erase( hash ) != 0;
+            if ((changed || first) && page_lines < 200)
+            {
+                ++page_lines;
+                Log( "Car reflections: texture %08X is %s page (part %d/%d, %zu triangles; votes interior %u, body %u) (B34/B28)", hash,
+                    is_interior ? "the interior" : "a paint", m_CarPart >> 8, m_CarPart & 0xFF, page_triangles, votes.m_Interior, votes.m_Body );
             }
         }
         const bool interior_page = m_CarPartMatte && m_CarReflInteriorPages.count( hash ) != 0;
@@ -626,7 +657,26 @@ namespace dx11z
         const char * solid_outcome = nullptr;
         // B42: a triangle is paint when at least 3 of its 4 samples (centre and halfway to each corner) lie on cells that are
         // mostly tinted. Cloth, rubber, chrome and lamps on the same page are left as the game leaves them: matte.
+        // The answer depends on nothing but the key, so it is kept.
+        std::uint64_t mask_key = 0;
+        const CarReflMaskKeep * mask_kept = nullptr;
         if (game_mask != nullptr)
+        {
+            mask_key = CarReflShape( m_BatchVertices.data(), count, m_BatchIndices.data(), m_BatchIndices.size(), true );
+            mask_key = (mask_key ^ (static_cast<std::uint64_t>(m_CarPart & 0xFFFFFF) << 32 | hash)) * 0x9E3779B97F4A7C15ull;
+            mask_key = (mask_key ^ mask_key >> 32 ^ reinterpret_cast<std::uintptr_t>(game_mask)) * 0xC2B2AE3D27D4EB4Full;
+            const auto found = m_CarReflMaskKeep.find( mask_key );
+            if (found != m_CarReflMaskKeep.end())
+                mask_kept = &found->second;
+        }
+        if (mask_kept != nullptr)
+        {
+            m_CarReflIndices.assign( mask_kept->m_Indices.begin(), mask_kept->m_Indices.end() );
+            solid_split = !m_CarReflIndices.empty();
+            if (!solid_split)
+                solid_outcome = "matte part, no paint in the game's paint mask (B42)";
+        }
+        else if (game_mask != nullptr)
         {
             m_CarReflIndices.clear();
             for (std::size_t i = 0; i + 2 < m_BatchIndices.size(); i += 3)
@@ -645,6 +695,9 @@ namespace dx11z
                 if (votes >= 3)
                     m_CarReflIndices.insert( m_CarReflIndices.end(), { c[0], c[1], c[2] } );
             }
+            if (m_CarReflMaskKeep.size() >= 2048) // clipped shapes near the camera come and go
+                m_CarReflMaskKeep.clear();
+            m_CarReflMaskKeep[mask_key] = { texture->m_PaintMask, m_CarReflIndices };
             const std::size_t kept = m_CarReflIndices.size() / 3;
             const std::uint64_t key = 1ull << 62 | static_cast<std::uint64_t>(m_CarPart & 0xFFFFFF) << 32 | hash;
             if (m_CarReflMatteSeen.insert( key ).second && m_CarReflSolidLines < 200)
@@ -1152,7 +1205,7 @@ namespace dx11z
         }
         // Drops flowing with the speed of the car (w5): only when there are drops.
         int car_flow = -1;
-        if (object_valid && m_CarWeatherOn && m_CarWeather[1] > 0.0f)
+        if (object_valid && m_CarWeatherOn && (m_CarWeather[1] > 0.0f || CarDropsGlassOf( m_CarWeather ) > 0.0f))
         {
             const double r[9] = { model_view[0], model_view[1], model_view[2], model_view[4], model_view[5], model_view[6],
                                   model_view[8], model_view[9], model_view[10] };
@@ -1186,26 +1239,9 @@ namespace dx11z
         const double (&object_raw)[9] = part.object_raw;
         const bool object_valid = part.object_valid;
 
-        // Camera space of every corner: screen -> clip (xc, yc, wc) -> view, as the water reflections.
         const float * viewport = m_CarReflViewport.data();
         const float * view_of_clip = m_CarReflViewOfClip.data();
-        const auto valid = [&]( const TlVertex & v ) { return v.m_Rhw > 0.0f && v.m_Rhw < 1e30f; };
-        m_CarReflView.resize( count );
-        for (std::size_t i = 0; i < count; ++i)
-        {
-            const TlVertex & v = m_BatchVertices[i];
-            auto & out = m_CarReflView[i];
-            if (!valid( v ))
-            {
-                out = { 0.0, 0.0, 0.0 };
-                continue;
-            }
-            const double w = 1.0 / v.m_Rhw;
-            const double clip[4] = { (v.m_X - viewport[2]) * w / viewport[0], (v.m_Y - viewport[3]) * w / viewport[1], w, 1.0 };
-            for (int j = 0; j < 3; ++j)
-                out[static_cast<std::size_t>(j)] = clip[0] * view_of_clip[j] + clip[1] * view_of_clip[4 + j] + clip[2] * view_of_clip[8 + j] +
-                    clip[3] * view_of_clip[12 + j];
-        }
+        const auto valid = []( const TlVertex & v ) { return CarReflUsable( v ); };
 
         // Corners at the same point are one vertex for the normals (the driver gets the triangles one by one).
         // The groups of a part are kept (m_CarReflWeldCache) and checked on a few corners; sorted anew only when they fail.
@@ -1218,21 +1254,7 @@ namespace dx11z
         // 9.15e: texture, part, pass and sizes alone were not enough. Two meshes with the same counts (left and right half
         // modelled apart, the same part of two cars) shared one entry and threw each other out every frame (17 % rebuilt
         // in the garage, 29 % in a race). A fingerprint of the index list and the texture coordinates tells them apart.
-        std::uint64_t shape = 14695981039346656037ull;
-        {
-            const auto mix = [&shape]( std::uint32_t value )
-            {
-                shape ^= value;
-                shape *= 1099511628211ull;
-            };
-            for (const std::uint16_t index : m_BatchIndices)
-                mix( index );
-            for (const TlVertex & v : m_BatchVertices)
-            {
-                mix( static_cast<std::uint32_t>(std::lround( v.m_U0 * 4096.0f )) );
-                mix( static_cast<std::uint32_t>(std::lround( v.m_V0 * 4096.0f )) );
-            }
-        }
+        const std::uint64_t shape = CarReflShape( m_BatchVertices.data(), count, m_BatchIndices.data(), m_BatchIndices.size(), false );
         const std::uint64_t weld_key = cells_key ^ (static_cast<std::uint64_t>(count) * 0xC2B2AE3D27D4EB4Full) ^
             (static_cast<std::uint64_t>(blended ? 1 : 0) << 63) ^ (shape * 0x9E3779B97F4A7C15ull);
         CarReflWeld * weld_entry = nullptr;
@@ -1359,7 +1381,7 @@ namespace dx11z
         const int seam_fix = object_normals && m_ConfigCarReflSeamFix != 0 ? 1 : 0;
         const auto raw_object = [&]( std::size_t i, double out[3] )
         {
-            const auto & view = m_CarReflView[i];
+            const auto view = CarReflViewOf( m_BatchVertices[i], viewport, view_of_clip );
             const double d[3] = { view[0] - model_view[12], view[1] - model_view[13], view[2] - model_view[14] };
             for (int j = 0; j < 3; ++j)
                 out[j] = d[0] * object_raw[j] + d[1] * object_raw[3 + j] + d[2] * object_raw[6 + j];
@@ -1368,15 +1390,7 @@ namespace dx11z
         bool cached = false;
         if (object_normals)
         {
-            float low_x = 1e30f, high_x = -1e30f, low_y = 1e30f, high_y = -1e30f;
-            for (const TlVertex & v : m_BatchVertices)
-            {
-                low_x = std::min( low_x, v.m_X );
-                high_x = std::max( high_x, v.m_X );
-                low_y = std::min( low_y, v.m_Y );
-                high_y = std::max( high_y, v.m_Y );
-            }
-            extent = std::max( high_x - low_x, high_y - low_y );
+            extent = CarReflExtent( m_BatchVertices.data(), count );
             // Built far away (few pixels, rounded screen positions) and now drawn much larger: build anew.
             cached = weld.m_ObjNormal.size() == count && weld.m_ObjCrease == m_ConfigCarReflCreaseCos && weld.m_ObjSeam == seam_fix &&
                 extent <= weld.m_ObjExtent * 2.0f + 1.0f;
@@ -1396,13 +1410,25 @@ namespace dx11z
             }
         }
 
+        // Nothing more to work out: CarReflVertices takes the corners and the kept normals into view space in one go.
+        if (cached)
+        {
+            ++m_CarReflObjCached;
+            part.kept_normal = weld.m_ObjNormal.data();
+            return;
+        }
+
+        m_CarReflView.resize( count );
+        for (std::size_t i = 0; i < count; ++i)
+            m_CarReflView[i] = CarReflViewOf( m_BatchVertices[i], viewport, view_of_clip );
+
         // Orientation of the faces (9.15e, C10). Before: each face turned towards the camera, so the back faces the GPU culls
         // counted as front faces and bent the corners on the outline towards the camera (and jumped when a face turned).
         // Now one sign for the whole batch: the faces the GPU draws (screen winding against CULLMODE) face the camera, the
         // index order then gives every other face the same way round. A sign wrong as a whole does no harm (the shader turns
         // the normal to the camera per pixel); what counts is that all faces of a point agree.
         int orient = 0; // 0 = each face to the camera (as before), +1 / -1 = fixed sign for the batch
-        if (object_normals && !cached)
+        if (object_normals)
         {
             const std::uint32_t cull_mode = render[rs::CULLMODE] & 3;
             std::int64_t vote = 0;
@@ -1494,27 +1520,24 @@ namespace dx11z
             return true;
         };
 
-        // Area weighted face normals, summed per point (not needed when the part's normals are kept).
-        if (!cached)
+        // Area weighted face normals, summed per point.
+        m_CarReflNormal.assign( static_cast<std::size_t>(groups) + 1, { 0.0, 0.0, 0.0 } );
+        for (std::size_t i = 0; i + 2 < m_BatchIndices.size(); i += 3)
         {
-            m_CarReflNormal.assign( static_cast<std::size_t>(groups) + 1, { 0.0, 0.0, 0.0 } );
-            for (std::size_t i = 0; i + 2 < m_BatchIndices.size(); i += 3)
+            double cross[3];
+            if (!face_of( i, cross ))
+                continue;
+            for (int k = 0; k < 3; ++k)
             {
-                double cross[3];
-                if (!face_of( i, cross ))
-                    continue;
-                for (int k = 0; k < 3; ++k)
-                {
-                    auto & sum = m_CarReflNormal[group_of[m_BatchIndices[i + k]]];
-                    for (int j = 0; j < 3; ++j)
-                        sum[static_cast<std::size_t>(j)] += cross[j];
-                }
+                auto & sum = m_CarReflNormal[group_of[m_BatchIndices[i + k]]];
+                for (int j = 0; j < 3; ++j)
+                    sum[static_cast<std::size_t>(j)] += cross[j];
             }
         }
 
         // '[CarReflections] CreaseAngle' (9.15b): a corner takes only the faces at its point that lie within the angle of its own
         // faces (those using this very corner), so creases and sharp edges stay sharp instead of being rounded over.
-        const bool crease = m_ConfigCarReflCreaseCos >= -1.0f && !cached;
+        const bool crease = m_ConfigCarReflCreaseCos >= -1.0f;
         static thread_local std::vector<std::array<double, 3>> crease_own;
         static thread_local std::vector<std::array<double, 3>> crease_sum;
         static thread_local std::vector<std::uint32_t> group_start;
@@ -1576,8 +1599,8 @@ namespace dx11z
             }
         }
 
-        // Normal of every corner in view space (zero = no face at this corner): from the part cache, or summed above and then
-        // kept in the space of the part (9.15e).
+        // Normal of every corner in view space (zero = no face at this corner): summed above, then kept in the space of the
+        // part (9.15e).
         static thread_local std::vector<std::array<double, 3>> corner_normal;
         corner_normal.resize( count );
         const auto to_view = [&]( const std::array<float, 3> & n, std::array<double, 3> & out )
@@ -1588,94 +1611,98 @@ namespace dx11z
             for (double & x : out)
                 x = length > 1e-20 ? x / length : 0.0;
         };
-        if (cached)
+        for (std::size_t i = 0; i < count; ++i)
         {
-            for (std::size_t i = 0; i < count; ++i)
-                to_view( weld.m_ObjNormal[i], corner_normal[i] );
-            ++m_CarReflObjCached;
+            const auto & crease_corner = crease ? crease_sum[i] : m_CarReflNormal[group_of[i]];
+            const bool crease_found = crease && (crease_corner[0] != 0.0 || crease_corner[1] != 0.0 || crease_corner[2] != 0.0);
+            const auto & sum = crease_found ? crease_corner : m_CarReflNormal[group_of[i]];
+            const double length = std::sqrt( sum[0] * sum[0] + sum[1] * sum[1] + sum[2] * sum[2] );
+            for (int j = 0; j < 3; ++j)
+                corner_normal[i][static_cast<std::size_t>(j)] = length > 1e-20 ? sum[static_cast<std::size_t>(j)] / length : 0.0;
         }
-        else
+        // Keep them: n_object = n_view x R^T (normals go with R^-T). With a fixed orientation only, the old way per face
+        // depends on the camera.
+        if (object_normals && orient != 0)
         {
+            weld.m_ObjNormal.resize( count );
             for (std::size_t i = 0; i < count; ++i)
             {
-                const auto & crease_corner = crease ? crease_sum[i] : m_CarReflNormal[group_of[i]];
-                const bool crease_found = crease && (crease_corner[0] != 0.0 || crease_corner[1] != 0.0 || crease_corner[2] != 0.0);
-                const auto & sum = crease_found ? crease_corner : m_CarReflNormal[group_of[i]];
-                const double length = std::sqrt( sum[0] * sum[0] + sum[1] * sum[1] + sum[2] * sum[2] );
+                const auto & n = corner_normal[i];
+                double o[3];
                 for (int j = 0; j < 3; ++j)
-                    corner_normal[i][static_cast<std::size_t>(j)] = length > 1e-20 ? sum[static_cast<std::size_t>(j)] / length : 0.0;
-            }
-            // Keep them: n_object = n_view x R^T (normals go with R^-T). With a fixed orientation only, the old way per face
-            // depends on the camera.
-            if (object_normals && orient != 0)
-            {
-                weld.m_ObjNormal.resize( count );
-                for (std::size_t i = 0; i < count; ++i)
+                    o[j] = n[0] * object_rows[j * 3] + n[1] * object_rows[j * 3 + 1] + n[2] * object_rows[j * 3 + 2];
+                double length = std::sqrt( o[0] * o[0] + o[1] * o[1] + o[2] * o[2] );
+                // SeamFix (C12): the body halves are drawn apart, mirrored about x = 0 of the part, and never welded there.
+                // A corner on that plane gets the normal of the two halves together: no part across.
+                if (seam_fix != 0 && length > 1e-20 && valid( m_BatchVertices[i] ))
                 {
-                    const auto & n = corner_normal[i];
-                    double o[3];
-                    for (int j = 0; j < 3; ++j)
-                        o[j] = n[0] * object_rows[j * 3] + n[1] * object_rows[j * 3 + 1] + n[2] * object_rows[j * 3 + 2];
-                    double length = std::sqrt( o[0] * o[0] + o[1] * o[1] + o[2] * o[2] );
-                    // SeamFix (C12): the body halves are drawn apart, mirrored about x = 0 of the part, and never welded there.
-                    // A corner on that plane gets the normal of the two halves together: no part across.
-                    if (seam_fix != 0 && length > 1e-20 && valid( m_BatchVertices[i] ))
+                    double p[3];
+                    raw_object( i, p );
+                    if (std::abs( p[0] ) < 0.002 && std::abs( o[0] ) < 0.7 * length)
+                    {
+                        o[0] = 0.0;
+                        length = std::sqrt( o[1] * o[1] + o[2] * o[2] );
+                        ++m_CarReflSeamCorners;
+                    }
+                }
+                auto & kept = weld.m_ObjNormal[i];
+                for (int j = 0; j < 3; ++j)
+                    kept[static_cast<std::size_t>(j)] = length > 1e-20 ? static_cast<float>(o[j] / length) : 0.0f;
+                if (seam_fix != 0)
+                    to_view( kept, corner_normal[i] );
+            }
+            // Corners to check the shape by, spread over the part.
+            weld.m_ObjCheckCount = 0;
+            for (std::size_t k = 0; k < 8 && count > 0; ++k)
+            {
+                for (std::size_t i = k * count / 8; i < (k + 1) * count / 8; ++i)
+                    if (valid( m_BatchVertices[i] ))
                     {
                         double p[3];
                         raw_object( i, p );
-                        if (std::abs( p[0] ) < 0.002 && std::abs( o[0] ) < 0.7 * length)
-                        {
-                            o[0] = 0.0;
-                            length = std::sqrt( o[1] * o[1] + o[2] * o[2] );
-                            ++m_CarReflSeamCorners;
-                        }
+                        const std::size_t at = static_cast<std::size_t>(weld.m_ObjCheckCount++);
+                        weld.m_ObjCheckIndex[at] = static_cast<std::uint32_t>(i);
+                        weld.m_ObjCheck[at] = { static_cast<float>(p[0]), static_cast<float>(p[1]), static_cast<float>(p[2]) };
+                        break;
                     }
-                    auto & kept = weld.m_ObjNormal[i];
-                    for (int j = 0; j < 3; ++j)
-                        kept[static_cast<std::size_t>(j)] = length > 1e-20 ? static_cast<float>(o[j] / length) : 0.0f;
-                    if (seam_fix != 0)
-                        to_view( kept, corner_normal[i] );
-                }
-                // Corners to check the shape by, spread over the part.
-                weld.m_ObjCheckCount = 0;
-                for (std::size_t k = 0; k < 8 && count > 0; ++k)
-                {
-                    for (std::size_t i = k * count / 8; i < (k + 1) * count / 8; ++i)
-                        if (valid( m_BatchVertices[i] ))
-                        {
-                            double p[3];
-                            raw_object( i, p );
-                            const std::size_t at = static_cast<std::size_t>(weld.m_ObjCheckCount++);
-                            weld.m_ObjCheckIndex[at] = static_cast<std::uint32_t>(i);
-                            weld.m_ObjCheck[at] = { static_cast<float>(p[0]), static_cast<float>(p[1]), static_cast<float>(p[2]) };
-                            break;
-                        }
-                }
-                weld.m_ObjCrease = m_ConfigCarReflCreaseCos;
-                weld.m_ObjSeam = seam_fix;
-                weld.m_ObjExtent = extent;
-                ++m_CarReflObjBuilt;
             }
+            weld.m_ObjCrease = m_ConfigCarReflCreaseCos;
+            weld.m_ObjSeam = seam_fix;
+            weld.m_ObjExtent = extent;
+            ++m_CarReflObjBuilt;
         }
 
         part.corner_normal = &corner_normal;
     }
 
-    // Step 7: the vertices of the reflection pass: position, normal, texture coordinates and the weather position.
-    void Driver::CarReflVertices( CarReflPart & part )
+    // Called by step 7, writes into the list of the draw: position, normal, texture coordinates and weather position of the
+    // vertices of the reflection pass.
+    void Driver::CarReflVertices( const CarReflPart & part, CarReflVertex * out_vertices )
     {
+        if (part.kept_normal != nullptr)
+        {
+            CarReflSpace space;
+            space.m_Viewport = m_CarReflViewport.data();
+            space.m_ViewOfClip = m_CarReflViewOfClip.data();
+            space.m_Origin = part.model_view + 12;
+            space.m_ObjectOfView = part.object_of_view;
+            space.m_ObjectRaw = part.object_raw;
+            space.m_Blended = part.blended;
+            CarReflBuildVertices( m_BatchVertices.data(), part.kept_normal, part.count, space, out_vertices );
+            return;
+        }
+
         const bool blended = part.blended;
         const std::size_t count = part.count;
         const float (&model_view)[16] = part.model_view;
         const double (&object_of_view)[9] = part.object_of_view;
         const bool object_valid = part.object_valid;
-        std::vector<std::array<double, 3>> & corner_normal = *part.corner_normal;
+        const std::vector<std::array<double, 3>> & corner_normal = *part.corner_normal;
 
-        m_CarReflVertices.resize( count );
         for (std::size_t i = 0; i < count; ++i)
         {
             const TlVertex & v = m_BatchVertices[i];
-            CarReflVertex & out = m_CarReflVertices[i];
+            CarReflVertex & out = out_vertices[i];
             out.m_Position[0] = v.m_X;
             out.m_Position[1] = v.m_Y;
             out.m_Position[2] = v.m_Z;
@@ -1703,7 +1730,7 @@ namespace dx11z
         }
     }
 
-    // Step 8: shader settings of the part, then it joins the pending draw of the same state (drawn by
+    // Step 7: shader settings of the part, then it joins the pending draw of the same state (drawn by
     // CarReflDrawPending at the end of R3DCarLOD::Draw).
     void Driver::CarReflQueue( CarReflPart & part )
     {
@@ -1762,11 +1789,65 @@ namespace dx11z
                 texture != nullptr && texture->m_Translucent ? "translucent texture" : "opaque texture",
                 render[rs::ZWRITEENABLE] != 0 ? 1u : 0u, render[rs::CULLMODE], indices.size() / 3 );
         }
+        const bool glass_outside = (glass_part || glass_page) && (mask & 0x50) == 0x50;
+        if (glass_outside)
+            m_CarReflGlassQueued = true;
+        const UINT sample_mask = PartSampleMask();
         const float up_f[3] = { static_cast<float>(up[0]), static_cast<float>(up[1]), static_cast<float>(up[2]) };
         const float front_f[3] = { static_cast<float>(front[0]), static_cast<float>(front[1]), static_cast<float>(front[2]) };
         const float snow_up_f[3] = { static_cast<float>(snow_up[0]), static_cast<float>(snow_up[1]), static_cast<float>(snow_up[2]) };
         m_CarReflOutcome = glass_part ? "reflected as glass" : "reflected";
         m_CarReflGlassRefLast = glass_ref;
+        CarReflPending * pending = nullptr;
+        for (std::size_t k = 0; k < m_CarReflPendingCount && pending == nullptr; ++k)
+        {
+            CarReflPending & p = m_CarReflPending[k];
+            if (p.m_View == view && p.m_Sampler == sampler && p.m_Cull == cull && p.m_Fog == fog && p.m_AlphaRef == alpha_ref &&
+                p.m_GlassRef == glass_ref && std::memcmp( p.m_Up, up_f, sizeof( up_f ) ) == 0 && p.m_CarFlow == car_flow &&
+                std::memcmp( p.m_Front, front_f, sizeof( front_f ) ) == 0 && p.m_UpSign == up_sign && p.m_Inside == inside_glass &&
+                p.m_CockpitDry == cockpit_dry && p.m_SampleMask == sample_mask && p.m_GlassOutside == glass_outside &&
+                std::memcmp( p.m_SnowUp, snow_up_f, sizeof( snow_up_f ) ) == 0)
+                pending = &p;
+        }
+        if (pending == nullptr)
+        {
+            if (m_CarReflPendingCount == m_CarReflPending.size())
+                m_CarReflPending.emplace_back();
+            pending = &m_CarReflPending[m_CarReflPendingCount++];
+            pending->m_View = view;
+            pending->m_Sampler = sampler;
+            pending->m_Cull = cull;
+            pending->m_Fog = fog;
+            pending->m_AlphaRef = alpha_ref;
+            pending->m_GlassRef = glass_ref;
+            std::memcpy( pending->m_Up, up_f, sizeof( up_f ) );
+            std::memcpy( pending->m_Front, front_f, sizeof( front_f ) );
+            std::memcpy( pending->m_SnowUp, snow_up_f, sizeof( snow_up_f ) );
+            pending->m_UpSign = up_sign;
+            pending->m_CarFlow = car_flow;
+            pending->m_Inside = inside_glass;
+            pending->m_GlassOutside = glass_outside;
+            pending->m_CockpitDry = cockpit_dry;
+            pending->m_SampleMask = sample_mask;
+            pending->m_Vertices.clear();
+            pending->m_Indices.clear();
+        }
+        // 16 bit indices: at most 65536 corners per draw, which the ring holds too.
+        if (pending->m_Vertices.size() + count > CAR_REFL_VERTICES || pending->m_Indices.size() + indices.size() > CAR_REFL_INDICES)
+        {
+            CarReflDraw( *pending );
+            pending->m_Vertices.clear();
+            pending->m_Indices.clear();
+        }
+        const std::uint16_t base = static_cast<std::uint16_t>(pending->m_Vertices.size());
+        CarReflVertex * const vertices = pending->m_Vertices.Append( count );
+        CarReflVertices( part, vertices );
+        std::uint16_t * const to = pending->m_Indices.Append( indices.size() );
+        const std::uint16_t * const from = indices.data();
+        for (std::size_t i = 0, end = indices.size(); i < end; ++i)
+            to[i] = static_cast<std::uint16_t>(from[i] + base);
+        ++m_CarReflPendingParts;
+
         // B36: at the probe, what the shader gets: normal, up of the car, the reflected direction, how much of it points up
         // and where it looks the frame up (|p| > 1 = above/beside the frame, the sky colour there).
         if (m_ProbeOn && m_ProbeX >= 0.0f && m_ProbeHits.size() > m_ProbeFirst)
@@ -1776,9 +1857,9 @@ namespace dx11z
                 const std::uint16_t ia = indices[i], ib = indices[i + 1], ic = indices[i + 2];
                 if (ia >= count || ib >= count || ic >= count)
                     continue;
-                const CarReflVertex & a = m_CarReflVertices[ia];
-                const CarReflVertex & b = m_CarReflVertices[ib];
-                const CarReflVertex & c = m_CarReflVertices[ic];
+                const CarReflVertex & a = vertices[ia];
+                const CarReflVertex & b = vertices[ib];
+                const CarReflVertex & c = vertices[ic];
                 const float d = (b.m_Position[1] - c.m_Position[1]) * (a.m_Position[0] - c.m_Position[0]) +
                     (c.m_Position[0] - b.m_Position[0]) * (a.m_Position[1] - c.m_Position[1]);
                 if (std::fabs( d ) < 1e-6f)
@@ -1832,51 +1913,6 @@ namespace dx11z
                 break;
             }
         }
-        CarReflPending * pending = nullptr;
-        for (std::size_t k = 0; k < m_CarReflPendingCount && pending == nullptr; ++k)
-        {
-            CarReflPending & p = m_CarReflPending[k];
-            if (p.m_View == view && p.m_Sampler == sampler && p.m_Cull == cull && p.m_Fog == fog && p.m_AlphaRef == alpha_ref &&
-                p.m_GlassRef == glass_ref && std::memcmp( p.m_Up, up_f, sizeof( up_f ) ) == 0 && p.m_CarFlow == car_flow &&
-                std::memcmp( p.m_Front, front_f, sizeof( front_f ) ) == 0 && p.m_UpSign == up_sign && p.m_Inside == inside_glass &&
-                p.m_CockpitDry == cockpit_dry &&
-                std::memcmp( p.m_SnowUp, snow_up_f, sizeof( snow_up_f ) ) == 0)
-                pending = &p;
-        }
-        if (pending == nullptr)
-        {
-            if (m_CarReflPendingCount == m_CarReflPending.size())
-                m_CarReflPending.emplace_back();
-            pending = &m_CarReflPending[m_CarReflPendingCount++];
-            pending->m_View = view;
-            pending->m_Sampler = sampler;
-            pending->m_Cull = cull;
-            pending->m_Fog = fog;
-            pending->m_AlphaRef = alpha_ref;
-            pending->m_GlassRef = glass_ref;
-            std::memcpy( pending->m_Up, up_f, sizeof( up_f ) );
-            std::memcpy( pending->m_Front, front_f, sizeof( front_f ) );
-            std::memcpy( pending->m_SnowUp, snow_up_f, sizeof( snow_up_f ) );
-            pending->m_UpSign = up_sign;
-            pending->m_CarFlow = car_flow;
-            pending->m_Inside = inside_glass;
-            pending->m_CockpitDry = cockpit_dry;
-            pending->m_Vertices.clear();
-            pending->m_Indices.clear();
-        }
-        // 16 bit indices: at most 65536 corners per draw, which the ring holds too.
-        if (pending->m_Vertices.size() + count > CAR_REFL_VERTICES || pending->m_Indices.size() + indices.size() > CAR_REFL_INDICES)
-        {
-            CarReflDraw( *pending );
-            pending->m_Vertices.clear();
-            pending->m_Indices.clear();
-        }
-        const std::size_t base = pending->m_Vertices.size();
-        pending->m_Vertices.insert( pending->m_Vertices.end(), m_CarReflVertices.begin(), m_CarReflVertices.begin() + static_cast<std::ptrdiff_t>(count) );
-        pending->m_Indices.reserve( pending->m_Indices.size() + indices.size() );
-        for (const std::uint16_t index : indices)
-            pending->m_Indices.push_back( static_cast<std::uint16_t>(index + base) );
-        ++m_CarReflPendingParts;
 
         ++stats.m_Drawn;
         stats.m_Triangles += indices.size() / 3;
@@ -1958,7 +1994,9 @@ namespace dx11z
     // (SkyHorizon, last level of Sky_Current): it is drawn once into a panorama and looked up by the direction in the world.
     void Driver::CarSkyNoteBatch()
     {
-        if (m_ConfigCarRefl <= 0 || m_ConfigCarReflSky == 0 || m_ConfigCarReflSkyPanorama == 0 || !BatchIsSky())
+        // The water takes the panorama too ('[Water] ReflectionAnyAngle').
+        const bool cars = m_ConfigCarRefl > 0 && m_ConfigCarReflSky != 0 && m_ConfigCarReflSkyPanorama != 0;
+        if (!(cars || (m_ConfigReflections != 0 && WaterAnyAngle())) || !BatchIsSky())
             return;
 
         // The flat plane behind the band, the colour of the sky above it.
@@ -2274,6 +2312,8 @@ namespace dx11z
             // 9.15b: highlights and clearcoat (g_Highlight, g_Coat).
             constants[88] = m_ConfigCarReflHighlightBoost;
             constants[89] = m_ConfigCarReflHighlightThreshold;
+            constants[91] = m_ReversedZ ? m_DepthScale : 0.0f; // as DrawConstants::m_Extra[3] and m_Rear[3]
+            constants[103] = m_ReversedZ ? m_DepthOffset : 0.0f;
             constants[92] = m_ConfigCarReflClearCoat != 0 ? 1.0f : 0.0f;
             constants[93] = m_ConfigCarReflBaseCoat;
             constants[94] = m_ConfigCarReflBaseBlur;
@@ -2328,7 +2368,9 @@ namespace dx11z
             {
                 constants[64] = m_CarWeather[0];
                 constants[65] = m_CarWeatherLight;
-                constants[66] = m_CarWeather[1];
+                // Drying (2026-12-24): glass parts and glass textures take the density of the glass, which dries slower.
+                const bool glass_drops = glass_part || pending.m_GlassRef == CAR_REFL_GLASS_PAGE;
+                constants[66] = glass_drops ? CarDropsGlassOf( m_CarWeather ) : m_CarWeather[1];
                 constants[67] = m_CarWeather[2];
                 constants[68] = m_ConfigCarDropCells;
                 constants[69] = m_WeatherFx[11] > 0.0f ? m_WeatherFx[11] : 0.94f;
@@ -2349,7 +2391,7 @@ namespace dx11z
                 // Paket B (15.3q): g_CarDrop.x 2 = glass part (+ 1 = beads on glass refract, V5); was 'CarDropMinPixels'.
                 constants[112] = (glass_part ? 2.0f : 0.0f) + (m_ConfigCarDropGlass ? 1.0f : 0.0f);
                 // Paket B2: + 4 = glass seen from inside the car (cockpit), only with drops (else the alpha test stays).
-                if (pending.m_Inside && m_CarWeather[1] > 0.0f)
+                if (pending.m_Inside && constants[66] > 0.0f)
                     constants[112] += 4.0f;
                 constants[124] = m_ConfigCarDropPaintShine;
                 constants[125] = m_ConfigCarDropContrast;
@@ -2374,14 +2416,20 @@ namespace dx11z
                 }
                 ++m_WeatherStats[m_CarWeather[0] > 0.0f ? 4 : 5];
             }
+            // Glass seen from outside follows the ini. The cockpit pass keeps the values from before 2026-12-25 (strength 0.5,
+            // head on 0.12, exponent 3, sky x 2, sent as -2 for the older highlight rule).
+            const float glass_strength = pending.m_GlassOutside ? std::max( m_ConfigCarReflGlassStrength, 1e-4f ) : 0.5f;
+            const float glass_f0 = std::clamp( (pending.m_GlassOutside ? m_ConfigCarReflGlassF0 : 0.12f) / glass_strength, 0.0f, 1.0f );
+            const float glass_exponent = pending.m_GlassOutside ? CAR_REFL_GLASS_EXPONENT : 3.0f;
             // B34: the glass texture on a body part: glass look. All other blended textures keep the cut (handle and lamp rims).
             if (pending.m_GlassRef == CAR_REFL_GLASS_PAGE)
             {
-                constants[50] = m_ConfigCarReflGlassStrength;
-                constants[51] = std::clamp( m_ConfigCarReflGlassF0 / m_ConfigCarReflGlassStrength, 0.0f, 1.0f );
+                constants[50] = glass_strength;
+                constants[51] = glass_f0;
+                constants[60] = glass_exponent; // every pixel left of this draw is glass
             }
             if (glass_part || pending.m_GlassRef == CAR_REFL_GLASS_PAGE)
-                constants[90] = m_ConfigCarReflGlassSkyBoost;
+                constants[90] = pending.m_GlassOutside ? m_ConfigCarReflGlassSkyBoost : -2.0f;
             // B42: no snow on glass (glass parts here, glass texels of a body part in the shader).
             if (glass_part)
                 constants[64] = 0.0f;
@@ -2391,17 +2439,15 @@ namespace dx11z
                 constants[64] = 0.0f;
                 constants[66] = 0.0f;
             }
-            // B34: glass parts: glass look, no clip by alpha, no clearcoat, Fresnel exponent 3; highlights as on the paint
-            // (bright sky on the glass).
+            // B34: glass parts: glass look, no clip by alpha, no clearcoat; highlights only for lamps and the sun.
             if (glass_part)
             {
-                // Cover = strength x (F0 + (1 - F0) x (1 - facing)^3): 'GlassReflectance' head on, 'GlassStrength' at a flat
-                // angle (was strength x Schlick: 2 to 3 % at ordinary angles, not to be seen).
-                const float glass_strength = std::max( m_ConfigCarReflGlassStrength, 1e-4f );
+                // Cover = strength x (F0 + (1 - F0) x (1 - facing)^exponent): 'GlassReflectance' head on, 'GlassStrength' at a
+                // flat angle (was strength x Schlick: 2 to 3 % at ordinary angles, not to be seen).
                 constants[40] = glass_strength;
-                constants[41] = std::clamp( m_ConfigCarReflGlassF0 / glass_strength, 0.0f, 1.0f );
+                constants[41] = glass_f0;
                 constants[48] = -1.0f;
-                constants[60] = 3.0f;
+                constants[60] = glass_exponent;
                 constants[92] = 0.0f;
             }
             std::memcpy( mapped.pData, constants, sizeof( constants ) );
@@ -2429,7 +2475,7 @@ namespace dx11z
             D3D11_DEPTH_STENCIL_DESC desc = {};
             desc.DepthEnable = TRUE;
             desc.DepthWriteMask = D3D11_DEPTH_WRITE_MASK_ZERO;
-            desc.DepthFunc = D3D11_COMPARISON_LESS_EQUAL;
+            desc.DepthFunc = BufferCompare( D3D11_COMPARISON_LESS_EQUAL );
             m_Device->CreateDepthStencilState( &desc, m_CarReflDepth.Put() );
         }
 
@@ -2458,7 +2504,8 @@ namespace dx11z
         m_Context->PSSetShader( m_CarReflPs.Get(), nullptr, 0 );
         ID3D11Buffer * constant_buffer = m_CarReflConstants.Get();
         m_Context->VSSetConstantBuffers( 0, 1, &constant_buffer );
-        m_Context->PSSetConstantBuffers( 0, 1, &constant_buffer );
+        ID3D11Buffer * constant_buffers[2] = { constant_buffer, m_CarLampConstants.Get() };
+        m_Context->PSSetConstantBuffers( 0, 2, constant_buffers );
         ID3D11ShaderResourceView * views[4] = { m_CarReflSourceView.Get(), pending.m_View,
             m_ConfigCarReflBlurChain > 0 && m_BlurChainValid ? m_BlurChainView.Get() : nullptr,
             sky_panorama ? m_CarSkyPanoView.Get() : (sky_image ? m_ReflSkyView.Get() : nullptr) };
@@ -2466,7 +2513,7 @@ namespace dx11z
         m_Context->PSSetShaderResources( 0, 4, views );
         m_Context->PSSetSamplers( 0, 3, samplers );
         const float factor[4] = {};
-        m_Context->OMSetBlendState( m_CarReflBlend.Get(), factor, 0xFFFFFFFF );
+        m_Context->OMSetBlendState( m_CarReflBlend.Get(), factor, pending.m_SampleMask );
         m_Context->OMSetDepthStencilState( m_CarReflDepth.Get(), 0 );
         m_Context->RSSetState( raster.Get() );
         GpuContext()->DrawIndexed( static_cast<UINT>(index_count), first_index, static_cast<INT>(base_vertex) );

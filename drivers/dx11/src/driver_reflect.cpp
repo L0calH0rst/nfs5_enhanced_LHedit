@@ -22,9 +22,9 @@ namespace dx11z
     {
         // The queue end also serves the ambient occlusion ('[AmbientOcclusion]'), with or without water reflections, and the lamp
         // glow measurement (B41a).
-        // And the cloud layers (16.8), drawn at the start of a view's first queue run.
-        const bool queue_users = m_ConfigReflections || m_ConfigAo || m_ConfigLampGlowMeasure || m_ConfigWetReflectivity > 0.0f;
-        if (!(queue_users || m_ConfigClouds > 0) || !m_MirrorVs || !m_ReflCompositePs)
+        // And the cloud layers (16.8), drawn at the start of a view's first queue run, and the near plane for 'ReversedZ'.
+        const bool queue_users = m_ConfigReflections || m_ConfigAo || m_ConfigLampGlowMeasure || m_ConfigWetReflectivity > 0.0f || m_ConfigSun != 0;
+        if (!(queue_users || m_ConfigClouds > 0 || m_ReversedZ) || !m_MirrorVs || !m_ReflCompositePs)
             return;
 
         const int list = std::max( QueryQueueList(), 0 );
@@ -34,6 +34,7 @@ namespace dx11z
 
         // The pending batch still belongs to the old list.
         Flush();
+        EndParticleLayer();
         const int previous = m_QueueList;
         m_QueueList = list;
 
@@ -73,23 +74,53 @@ namespace dx11z
                 if (SafeCopy( reinterpret_cast<const void *>(0x00628130), &context, 4 ) && context != 0 &&
                     SafeCopy( reinterpret_cast<const void *>(context + 0x10), &view, 4 ) && view != 0 &&
                     SafeCopy( reinterpret_cast<const void *>(view + 0x18), &near_plane, 4 ) && near_plane > 0.01f && near_plane < 10.0f)
+                {
                     m_ReflNear = near_plane;
+                    // Far plane (R_View + 0x24). A as a float, as the game keeps it: its rounding is in every z.
+                    float far_plane = 0.0f;
+                    if (SafeCopy( reinterpret_cast<const void *>(view + 0x24), &far_plane, 4 ) && far_plane > near_plane * 2.0f && far_plane < 1e7f)
+                    {
+                        const float a = far_plane / (far_plane - near_plane);
+                        m_DepthScale = a * near_plane;
+                        m_DepthOffset = a - 1.0f;
+                        m_DepthFar = far_plane;
+                    }
+                    else
+                    {
+                        m_DepthScale = near_plane;
+                        m_DepthOffset = 0.0f;
+                        m_DepthFar = 0.0f;
+                    }
+                }
             }
-            // After the sky, before the world of this view (16.8).
+            // After the sky, before the world of this view (16.8). The sun below the clouds.
+            if (m_ConfigSun != 0)
+                DrawSunDisc( m_ReflViewIsMain );
             if (m_ConfigClouds > 0)
                 DrawClouds( m_ReflViewIsMain );
+            if (m_ReflViewIsMain && WaterTrackOn())
+                UpdateWaterTrack();
+            // The new light of the track ('[SunShadows] NewLight'), read by the world draws of this view.
+            if (m_ReflViewIsMain && NewTrackLightOn())
+                DrawTrackLight();
         }
 
         if (previous > 0 && list == 0)
         {
             // B41a: before the reflections, the depth of the view is complete here.
             TestLampGlows();
+            // The light of the track itself, before anything mirrors or darkens it.
+            if (m_ConfigSun != 0)
+                DrawSunShadows();
+            DrawLeaves();
             if (m_ConfigReflections)
                 DrawReflections();
             DrawWetRoad();
             // Ambient occlusion after the world, the cars and the water, before the HUD; main view only.
             if (m_ConfigAo && m_ReflViewIsMain)
                 DrawAmbientOcclusion();
+            if (m_ReflViewIsMain)
+                DrawEyes();
         }
     }
 
@@ -428,13 +459,13 @@ namespace dx11z
             m_ReflStencilView.Reset();
             m_ReflDepthCopyView.Reset();
             m_ReflStencil.Reset();
-            // Same typeless group as D24S8, so the whole depth buffer copies over; read as stencil and as depth.
-            desc.Format = DXGI_FORMAT_R24G8_TYPELESS;
+            // Same typeless group as the depth buffer, so the whole depth buffer copies over; read as stencil and as depth.
+            desc.Format = m_ReversedZ ? DXGI_FORMAT_R32G8X24_TYPELESS : DXGI_FORMAT_R24G8_TYPELESS;
             desc.BindFlags = D3D11_BIND_SHADER_RESOURCE;
             desc.CPUAccessFlags = 0;
             desc.MiscFlags = 0;
             D3D11_SHADER_RESOURCE_VIEW_DESC view = {};
-            view.Format = DXGI_FORMAT_X24_TYPELESS_G8_UINT;
+            view.Format = m_ReversedZ ? DXGI_FORMAT_X32_TYPELESS_G8X24_UINT : DXGI_FORMAT_X24_TYPELESS_G8_UINT;
             if (desc.SampleDesc.Count > 1)
             {
                 view.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2DMS;
@@ -445,7 +476,7 @@ namespace dx11z
                 view.Texture2D.MipLevels = 1;
             }
             D3D11_SHADER_RESOURCE_VIEW_DESC depth_view = view;
-            depth_view.Format = DXGI_FORMAT_R24_UNORM_X8_TYPELESS;
+            depth_view.Format = m_ReversedZ ? DXGI_FORMAT_R32_FLOAT_X8X24_TYPELESS : DXGI_FORMAT_R24_UNORM_X8_TYPELESS;
             if (FAILED( m_Device->CreateTexture2D( &desc, nullptr, m_ReflStencil.Put() ) ) ||
                 FAILED( m_Device->CreateShaderResourceView( m_ReflStencil.Get(), &view, m_ReflStencilView.Put() ) ) ||
                 FAILED( m_Device->CreateShaderResourceView( m_ReflStencil.Get(), &depth_view, m_ReflDepthCopyView.Put() ) ))
@@ -755,8 +786,16 @@ namespace dx11z
         if (m_ReflSkyRun)
         {
             float farthest = 0.0f;
+            float top = 0.0f; // the farthest water at the top edge of the frame
             for (const auto & corner : m_ReflWater)
+            {
                 farthest = std::max( farthest, corner[2] );
+                if (corner[1] <= static_cast<float>(m_Clip.top) + 1.5f)
+                    top = std::max( top, corner[2] );
+            }
+            // Looking down, the frame cuts the water off, not its far end: the water at the top edge stays whole.
+            if (WaterAnyAngle() && top >= farthest * 0.98f)
+                farthest /= std::max( 1.0f - m_ConfigWaterFarFade, 0.1f );
             m_ReflWaterFar = m_ReflWaterFar <= 0.0f ? farthest : m_ReflWaterFar * 0.9f + farthest * 0.1f;
         }
 
@@ -829,13 +868,16 @@ namespace dx11z
             D3D11_TEXTURE2D_DESC desc = {};
             desc.Width = static_cast<UINT>(refl_width);
             desc.Height = static_cast<UINT>(refl_height);
-            desc.MipLevels = 1;
+            desc.MipLevels = 6; // for the blur of '[Water] SeaWaves'
             desc.ArraySize = 1;
             desc.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
             desc.SampleDesc.Count = 1;
             desc.Usage = D3D11_USAGE_DEFAULT;
             desc.BindFlags = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE;
+            desc.MiscFlags = D3D11_RESOURCE_MISC_GENERATE_MIPS;
             m_Device->CreateTexture2D( &desc, nullptr, m_ReflTarget.Put() );
+            desc.MipLevels = 1;
+            desc.MiscFlags = 0;
             desc.Format = DXGI_FORMAT_D32_FLOAT;
             desc.BindFlags = D3D11_BIND_DEPTH_STENCIL;
             m_Device->CreateTexture2D( &desc, nullptr, m_ReflDepth.Put() );
@@ -893,6 +935,11 @@ namespace dx11z
         GpuContext()->ClearDepthStencilView( m_ReflDepthView.Get(), D3D11_CLEAR_DEPTH, 1.0f, 0 );
 
         D3D11_MAPPED_SUBRESOURCE mapped = {};
+        // '[Water] ReflectionAnyAngle': the sky by its direction (the panorama of the car reflections), the kept draws fade where the
+        // frame has cut them, and the scenery of the track lies below them.
+        const bool any_angle = WaterAnyAngle() && m_ReflSkyRun;
+        if (any_angle)
+            CarSkyBuildPanorama();
         // The sky dome moves with the camera and is smaller than the camera height over the water: mirrored at
         // the water its lower, blue half came into view. The sky is far away, so it is mirrored at the plane
         // through the camera (d = 0) instead, that only turns the directions round.
@@ -907,6 +954,8 @@ namespace dx11z
                 std::memcpy( out + 4, viewport, sizeof( float ) * 4 );
                 std::memcpy( out + 8, view_of_clip, sizeof( float ) * 16 );
                 std::memcpy( out + 24, clip_of_view, sizeof( float ) * 16 );
+                out[40] = any_angle ? 1.0f : 0.0f;
+                out[41] = out[42] = out[43] = 0.0f;
                 m_Context->Unmap( m_MirrorConstants.Get(), 0 );
             }
         };
@@ -939,6 +988,8 @@ namespace dx11z
             static_cast<LONG>(std::ceil( m_ReflClip.right * sx )), static_cast<LONG>(std::ceil( m_ReflClip.bottom * sy )) };
         m_Context->RSSetScissorRects( 1, &scissor );
 
+        const bool track_drawn = any_angle && DrawWaterTrack( plane, clip_of_view, viewport );
+
         m_Context->IASetInputLayout( m_SceneLayout.Get() );
         UINT stride = sizeof( TlVertex );
         UINT offset = 0;
@@ -948,11 +999,11 @@ namespace dx11z
         m_Context->IASetPrimitiveTopology( D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST );
         m_Context->VSSetShader( m_MirrorVs.Get(), nullptr, 0 );
         // The kept draws have no headlights (CaptureMirrorBatch): '[Water] ReflectionSimpleShader' leaves the light loops out.
-        ID3D11PixelShader * const mirror_ps = m_ConfigReflectionSimpleShader != 0 && m_MirrorPs ? m_MirrorPs.Get() : m_ScenePs.Get();
+        ID3D11PixelShader * const mirror_ps = (m_ConfigReflectionSimpleShader != 0 || any_angle) && m_MirrorPs ? m_MirrorPs.Get() : m_ScenePs.Get();
+        ID3D11PixelShader * bound_ps = mirror_ps;
         m_Context->PSSetShader( mirror_ps, nullptr, 0 );
-        ID3D11Buffer * buffers[2] = { m_DrawConstants.Get(), m_MirrorConstants.Get() };
-        m_Context->VSSetConstantBuffers( 0, 2, buffers );
-        m_Context->PSSetConstantBuffers( 0, 1, buffers );
+        ID3D11Buffer * mirror_constants = m_MirrorConstants.Get(); // slot 0: the draw constants, bound by upload below
+        m_Context->VSSetConstantBuffers( 1, 1, &mirror_constants );
         // '[Water] ReflectionLights' (9.14a): the additive lights go into a target of their own (same depth), boosted and
         // streaked by the composite.
         bool lights_bound = false;
@@ -974,6 +1025,7 @@ namespace dx11z
                 return false;
 
             UploadDrawConstants( batch.m_Constants.data(), batch.m_Constants.size() );
+            BindDrawConstants();
 
             ID3D11ShaderResourceView * views[2] = { batch.m_Views[0], batch.m_Views[1] };
             ID3D11SamplerState * samplers[2] = { batch.m_Samplers[0], batch.m_Samplers[1] };
@@ -1054,8 +1106,17 @@ namespace dx11z
             if (!upload( batch ))
                 continue;
 
+            // Any view: opaque and One + One draws bring their coverage multiplied in.
+            const bool premultiplied = any_angle && (batch.m_BlendKey == 0 || batch.m_BlendKey == 3);
+            ID3D11PixelShader * const wanted_ps = premultiplied ? m_MirrorSolidPs.Get() : mirror_ps;
+            if (wanted_ps != bound_ps)
+            {
+                bound_ps = wanted_ps;
+                m_Context->PSSetShader( wanted_ps, nullptr, 0 );
+            }
+
             // Opaque: colour as is, coverage 1 (blend factor). Blended: over the target, coverage accumulated.
-            auto & blend = m_ReflBlends[batch.m_BlendKey];
+            auto & blend = m_ReflBlends[premultiplied && batch.m_BlendKey == 0 ? 0x10u : batch.m_BlendKey];
             if (!blend)
             {
                 D3D11_BLEND_DESC desc = {};
@@ -1072,6 +1133,11 @@ namespace dx11z
                     target.SrcBlendAlpha = D3D11_BLEND_ONE;
                     target.DestBlendAlpha = D3D11_BLEND_ONE;
                     target.BlendOpAlpha = D3D11_BLEND_OP_MAX;
+                }
+                else if (premultiplied)
+                {
+                    target.SrcBlend = target.SrcBlendAlpha = D3D11_BLEND_ONE;
+                    target.DestBlend = target.DestBlendAlpha = D3D11_BLEND_INV_SRC_ALPHA;
                 }
                 else if (batch.m_BlendKey != 0)
                 {
@@ -1213,6 +1279,20 @@ namespace dx11z
         const bool stencil = m_ReflSkyRun && PackStencil() && CopyFrame();
         const bool edge_fade = stencil && m_ConfigWaterEdgeFade > 0.0f;
 
+        const bool sky_by_direction = any_angle && m_CarSkyPanoValid && m_CarSkyPanoView && m_CarSkyPanoSampler && m_ReflWorldValid;
+
+        // '[Water] SeaWaves': the waves of this moment and the mips of the mirrored scene for their blur.
+        const ULONGLONG water_ticks = ::GetTickCount64() % 3600000ull;
+        const bool sea = m_ConfigSeaWaves != 0 && any_angle && sky_by_direction && m_ConfigReflectionWorldWaves != 0 && m_ReflSeaPs &&
+            DrawSeaWaves( static_cast<double>(water_ticks) / 1000.0 );
+        bool sea_axes = false;
+        if (sea)
+        {
+            GpuContext()->GenerateMips( m_ReflTargetSrv.Get() );
+            m_Context->RSSetViewports( 1, &full );
+            m_Context->RSSetScissorRects( 1, &full_scissor );
+        }
+
         // Over the water pixels of the frame (stencil bit 1, then cleared), tinted and with the strength as alpha.
         ID3D11RenderTargetView * frame_target = m_FrameView.Get();
         m_Context->OMSetRenderTargets( 1, &frame_target, m_DepthView.Get() );
@@ -1230,7 +1310,7 @@ namespace dx11z
             std::memcpy( out + 4, plane, sizeof( plane ) );
             std::memcpy( out + 8, viewport, sizeof( float ) * 4 );
             out[12] = m_ReflSkyRun && m_ReflSkyView ? 1.0f : 0.0f;
-            out[13] = static_cast<float>(::GetTickCount64() % 3600000ull) / 1000.0f;
+            out[13] = static_cast<float>(water_ticks) / 1000.0f;
             out[14] = m_ConfigReflectionWaves;
             out[15] = m_ConfigReflectionBlur;
             std::memcpy( out + 16, view_of_clip, sizeof( float ) * 16 );
@@ -1255,11 +1335,25 @@ namespace dx11z
             out[63] = 0.0f;
             // Waves fixed on the water and sun glint (9.14b): two world axes on the water plane in view space with the
             // world coordinate of the camera along them (wrapped to the 32 m tile of the waves), the sun in view space.
-            for (int i = 64; i < 92; ++i)
+            for (int i = 64; i < 132; ++i)
                 out[i] = 0.0f;
+            // Any view: view -> world (x right + y up - z forward) for the sky by direction.
+            if (any_angle)
+            {
+                for (int j = 0; j < 3; ++j)
+                {
+                    out[92 + j * 4] = m_ReflWorldRows[j];
+                    out[93 + j * 4] = m_ReflWorldRows[3 + j];
+                    out[94 + j * 4] = -m_ReflWorldRows[6 + j];
+                    out[104 + j] = m_CarReflSkyGrade[static_cast<std::size_t>(j)];
+                }
+                out[95] = sky_by_direction ? 1.0f : 0.0f;
+                out[99] = m_ConfigReflectionWaveShade;
+                out[103] = track_drawn ? 2.0f : 1.0f;
+            }
             float rows[9] = {};
             float position[3] = {};
-            const bool world_waves = m_ConfigReflectionWorldWaves != 0 && m_ConfigReflectionWaveSlope > 0.0f;
+            const bool world_waves = m_ConfigReflectionWorldWaves != 0 && (sea || m_ConfigReflectionWaveSlope > 0.0f);
             const bool glint = m_ConfigReflectionSunGlint > 0.0f && !night_water;
             if ((world_waves || glint) && m_ReflWorldValid)
             {
@@ -1293,7 +1387,7 @@ namespace dx11z
                     world_v[axis_v] = 1.0f;
                     world_to_view( world_u, out + 64 );
                     world_to_view( world_v, out + 68 );
-                    const double tile = 32.0 * m_ConfigReflectionWaveSize;
+                    const double tile = sea ? 1024.0 : 32.0 * m_ConfigReflectionWaveSize;
                     out[67] = static_cast<float>(std::fmod( static_cast<double>(position[axis_u]), tile ));
                     out[71] = static_cast<float>(std::fmod( static_cast<double>(position[axis_v]), tile ));
                     out[79] = static_cast<float>(tile);
@@ -1318,13 +1412,44 @@ namespace dx11z
                     out[76] = 1.0f;
                     out[77] = m_ConfigReflectionWaveSlope;
                     out[78] = 40.0f; // largest shift of the lookup (pixels at 1080 lines)
+                    if (sea)
+                    {
+                        // The four readings of the waves: metres of a tile and turn against the wind. Whole numbers, so the
+                        // pattern goes on where the position of the camera wraps.
+                        // One main direction: the second reading only breaks the repetition, it is no second set of waves.
+                        const float metres[4] = { 5.0f * m_ConfigSeaWaveLength, 3.1f * m_ConfigSeaWaveLength, 28.8f * m_ConfigSeaRippleSize, 11.2f * m_ConfigSeaRippleSize };
+                        const float turns[4] = { 0.0f, 0.22f, 0.35f, 2.2f };
+                        for (int i = 0; i < 4; ++i)
+                        {
+                            const float count = static_cast<float>(tile) / metres[i];
+                            out[108 + i * 2] = std::round( count * std::cos( main + turns[i] ) );
+                            out[109 + i * 2] = std::round( count * std::sin( main + turns[i] ) );
+                        }
+                        out[116] = m_ConfigSeaBlur;
+                        for (int i = 0; i < 2; ++i)
+                        {
+                            // Triangles of a fifth of the picture; half of the rows, so the grid fits the tile.
+                            const float across = std::round( static_cast<float>(tile) / metres[2 + i] * 4.0f );
+                            out[124 + i * 2] = across;
+                            out[125 + i * 2] = std::round( across * 0.57735f );
+                        }
+                        out[119] = static_cast<float>(m_ReflHeight);
+                        out[120] = m_ConfigSeaSwell;
+                        out[121] = m_ConfigSeaRipple;
+                        out[122] = m_ConfigSeaCalm;
+                        out[123] = m_ConfigSeaDark;
+                        sea_axes = true;
+                    }
                 }
                 float sun[3] = {};
-                const bool sun_found = ReadSunDirection( sun );
+                float sun_colour[3] = { 1.0f, 0.96f, 0.88f };
+                // The sun of the shadows and of '[SunShadows] VisibleSun', else the one of the game.
+                const bool sun_found = SunOfTrack( sun, sun_colour ) || ReadSunDirection( sun );
                 if (glint && sun_found)
                 {
                     world_to_view( sun, out + 72 );
-                    out[75] = m_ConfigReflectionSunGlint;
+                    out[75] = m_ConfigReflectionSunGlint * (sea_axes ? SunWeather() : 1.0f);
+                    std::memcpy( out + 128, sun_colour, sizeof( sun_colour ) );
                 }
             }
             m_Context->Unmap( m_MirrorConstants.Get(), 0 );
@@ -1381,19 +1506,24 @@ namespace dx11z
 
         m_Context->IASetInputLayout( nullptr );
         m_Context->VSSetShader( m_ReflCompositeVs.Get(), nullptr, 0 );
-        m_Context->PSSetShader( m_ReflCompositePs.Get(), nullptr, 0 );
+        m_Context->PSSetShader( sea && sea_axes ? m_ReflSeaPs.Get() : m_ReflCompositePs.Get(), nullptr, 0 );
         ID3D11Buffer * tint_buffer = m_MirrorConstants.Get();
         m_Context->PSSetConstantBuffers( 0, 1, &tint_buffer );
-        ID3D11ShaderResourceView * reflection[7] = { m_ReflTargetSrv.Get(), m_ReflSkyView.Get(), m_ReflWeightSrv.Get(),
+        ID3D11ShaderResourceView * reflection[10] = { m_ReflTargetSrv.Get(), m_ReflSkyView.Get(), m_ReflWeightSrv.Get(),
             stencil ? m_ReflMaskSrv.Get() : nullptr, stencil ? m_ReflFrameCopyView.Get() : nullptr, stencil ? m_ReflMaskDepthSrv.Get() : nullptr,
-            lights_target ? m_ReflLightSrv.Get() : nullptr };
-        m_Context->PSSetShaderResources( 0, 7, reflection );
-        ID3D11SamplerState * sky_sampler = m_PresentSampler.Get();
-        m_Context->PSSetSamplers( 1, 1, &sky_sampler );
+            lights_target ? m_ReflLightSrv.Get() : nullptr, sky_by_direction ? m_CarSkyPanoView.Get() : nullptr, sea ? m_SeaWavesView.Get() : nullptr, sea ? m_SeaNoiseView.Get() : nullptr };
+        m_Context->PSSetShaderResources( 0, 10, reflection );
+        ID3D11SamplerState * sky_samplers[2] = { m_PresentSampler.Get(), sky_by_direction ? m_CarSkyPanoSampler.Get() : m_PresentSampler.Get() };
+        m_Context->PSSetSamplers( 1, 2, sky_samplers );
+        if (sea)
+        {
+            ID3D11SamplerState * sea_samplers[2] = { m_SeaWavesSampler.Get(), m_ReflMipSampler.Get() };
+            m_Context->PSSetSamplers( 3, 2, sea_samplers );
+        }
         GpuContext()->Draw( 3, 0 );
 
         // The next draws set their own state; the target must not stay bound as a texture.
-        ID3D11ShaderResourceView * none[7] = {};
-        m_Context->PSSetShaderResources( 0, 7, none );
+        ID3D11ShaderResourceView * none[10] = {};
+        m_Context->PSSetShaderResources( 0, 10, none );
     }
 }

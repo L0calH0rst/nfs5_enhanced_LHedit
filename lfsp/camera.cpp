@@ -33,6 +33,7 @@ namespace lfsp
     CamTickFn  g_origCamTick = nullptr;
     CamViewFn  g_origCamView = nullptr;
     CamCycleFn g_origCamCycle = nullptr;
+    CamPauseFn g_origCamPause = nullptr;
 
     bool g_cineActive = false;
     int g_cineLastElem = -1;
@@ -235,6 +236,31 @@ namespace lfsp
         }
     }
 
+    // While a dialog is open in the race (pause menu, results), Game_CamTick does not compute the camera by type. It
+    // calls Game_CamApplyRotation instead, once per frame: position = car + offset (camera + 0x08), turned by F2..F4.
+    // Track cameras have no such offset, their entry in the table 0x5CF610 is 0 / 0 / 0. The camera went into the centre
+    // of the car, the view direction (car - camera) was a zero vector and the view matrix became NaN: only the clear
+    // colour was left on the screen, and nothing was culled any more, so the frame rate dropped. The place of the track
+    // camera was also lost for the time after the menu. The original never gets here with a track camera, only Cinematic
+    // does. So these types stay where they are.
+    void __cdecl HookCamPause(int player)
+    {
+        const short type = CamType(player);
+        if (type < 10 || type > 12) // CircleCam, SplineCam, TVCam
+        {
+            g_origCamPause(player);
+            return;
+        }
+        static DWORD lastTick = 0;
+        const DWORD tick = GetTickCount();
+        if (lastTick == 0 || tick - lastTick > 1000)
+        {
+            const float * pos = &At<float>(CamState(player), 0x24);
+            Log("Camera: dialog open, track camera (type %d) stays at %.1f %.1f %.1f", type, pos[0], pos[1], pos[2]);
+        }
+        lastTick = tick;
+    }
+
     // Smoothing that does not depend on the frame rate: moves value towards target in tau seconds.
     void Smooth(float & value, float target, float tau, float dt)
     {
@@ -283,7 +309,7 @@ namespace lfsp
                 const ModelState & st = it->second;
                 const float max = SlotMax(model, kAnimSlotRoof);
                 const float roof =
-                    max > 0.0f ? std::fmin(std::fmax(SlotValue(model, kAnimSlotRoof) / max, 0.0f), 1.0f) : 0.0f;
+                    max > 0.0f ? std::fmin(std::fmax(SlotValue(model, kAnimSlotRoof) / max, 0.0f), 1.0f) : st.panelOpen;
                 float win = st.windowsOpen ? 1.0f : 0.0f;
                 if (st.shiftApplied > 0.0f && g_windowDepth > 0.0f)
                 {
@@ -775,6 +801,26 @@ namespace lfsp
         g_origFeDraw(app);
     }
 
+    // The right stick of the gamepad turns the camera in nfs5_enhanced.asi ([StickCamera] in nfs5_enhanced.ini), after
+    // HookCamView (doc/KAMERA.md §7). Tells it for this frame whether the stick may turn the view (not Cinematic, free
+    // camera) and how much higher LFSP puts the camera. Returns how far the stick has the view, 0..1.
+    float StickCamera(bool allowed, float raised)
+    {
+        using StickCameraFn = float (__cdecl *)(int allowed, float raised);
+        static bool lookedUp = false; // in the race every plugin is loaded
+        static StickCameraFn call = nullptr;
+        if (!lookedUp)
+        {
+            lookedUp = true;
+            if (const HMODULE module = GetModuleHandleA("nfs5_enhanced.asi"))
+            {
+                call = reinterpret_cast<StickCameraFn>(reinterpret_cast<void *>(GetProcAddress(module, "NFS5E_StickCamera")));
+            }
+            Log("Camera: stick camera of nfs5_enhanced.asi %s", call ? "found" : "not there (too old or missing)");
+        }
+        return call ? call(allowed ? 1 : 0, raised) : 0.0f;
+    }
+
     void __cdecl HookCamView(int player, float * out, int mirror)
     {
         g_origCamView(player, out, mirror);
@@ -806,6 +852,7 @@ namespace lfsp
         }
         if (g_free.on)
         {
+            StickCamera(false, 0.0f);
             unsigned char * view = nullptr;
             if (const auto frame = *reinterpret_cast<unsigned char **>(kFrameViews))
             {
@@ -855,11 +902,23 @@ namespace lfsp
                 }
             }
         }
+        // Right stick: the Action effects fade out while the view is turned, so that they do not work against the stick
+        const float turned = StickCamera(!g_cineActive, 0.0f);
+        if (ActionCamera(out, view, car, 1.0f - turned))
+        {
+            StickCamera(!g_cineActive, g_actHeight);
+        }
+    }
+
+    // Action effects on the finished view (11.2). effect = share of side offset, look, roll, moving closer, swinging and
+    // shake (1 = all); height and FOV always stay. Returns whether the view was changed.
+    bool ActionCamera(float * out, unsigned char * view, unsigned char * car, float effect)
+    {
         if (!g_action || !g_actionOn || g_cineActive || !InRace() || !car ||
             (g_actionCams & (1u << (CamType(0) & 31))) == 0)
         {
             g_act.valid = false;
-            return;
+            return false;
         }
         ActionState & s = g_act;
         LARGE_INTEGER now = {};
@@ -880,13 +939,13 @@ namespace lfsp
             std::memcpy(s.vel, vel, sizeof(s.vel));
             s.springY = pos[1];
             s.springV = vel[1];
-            return;
+            return false;
         }
         const float dt = std::fmin(0.1f, static_cast<float>(now.QuadPart - s.last.QuadPart) / static_cast<float>(freq.QuadPart));
         s.last = now;
         if (dt <= 0.0f)
         {
-            return;
+            return false;
         }
 
         // Car data only change with the simulation tick; build derivatives only from new values.
@@ -910,7 +969,7 @@ namespace lfsp
             if (jump2 > 20.0f * 20.0f)
             {
                 s.valid = false; // car moved (restart after a crash): do not count as a shock, reset the springs
-                return;
+                return false;
             }
             const float dvel[3] = { vel[0] - s.vel[0], vel[1] - s.vel[1], vel[2] - s.vel[2] };
             const float hitDv = std::sqrt(Dot(dvel, dvel));
@@ -987,30 +1046,32 @@ namespace lfsp
                              hit * 0.12f * (std::sin(s.shakeT * 47.0f + 0.4f) * 0.7f + std::sin(s.shakeT * 29.0f) * 0.3f);
         const float shakeY = shakeAmp * (std::sin(s.shakeT * 45.0f + 0.7f) * 0.6f + std::sin(s.shakeT * 29.0f) * 0.4f) +
                              hit * 0.12f * (std::sin(s.shakeT * 53.0f + 2.1f) * 0.7f + std::sin(s.shakeT * 31.0f + 1.0f) * 0.3f);
-        const float rollDeg = s.roll + hit * 0.8f * std::sin(s.shakeT * 41.0f + 0.9f);
+        const float rollDeg = (s.roll + hit * 0.8f * std::sin(s.shakeT * 41.0f + 0.9f)) * effect;
+        const float lookDeg = s.look * effect;
+        const float sideNow = (s.side + shakeX) * effect;
 
         float toCar[3] = { pos[0] - out[0], pos[1] - out[1], pos[2] - out[2] };
         const float dist = std::sqrt(Dot(toCar, toCar));
         if (dist > 0.5f)
         {
-            const float pull = std::fmin(s.pull, dist - 1.5f > 0.0f ? dist - 1.5f : 0.0f) / dist;
+            const float pull = std::fmin(s.pull * effect, dist - 1.5f > 0.0f ? dist - 1.5f : 0.0f) / dist;
             for (int i = 0; i < 3; ++i)
             {
                 out[i] += toCar[i] * pull;
             }
         }
-        out[0] += right[0] * (s.side + shakeX);
-        out[1] += right[1] * (s.side + shakeX) + bounce + shakeY;
-        out[2] += right[2] * (s.side + shakeX);
+        out[0] += right[0] * sideNow;
+        out[1] += right[1] * sideNow + g_actHeight + (bounce - g_actHeight + shakeY) * effect;
+        out[2] += right[2] * sideNow;
 
         // Look into the corner: turn all rows of the rotation around the up axis; direction so that "forward" moves to
         // the inside of the corner (no matter which handedness the engine has).
-        if (std::fabs(s.look) > 0.01f)
+        if (std::fabs(lookDeg) > 0.01f)
         {
             float probe[3] = { fwd[0], fwd[1], fwd[2] };
-            const float a = s.look * 0.0174533f;
+            const float a = lookDeg * 0.0174533f;
             Yaw(probe, std::sin(a), std::cos(a));
-            const float sign = (Dot(probe, right) - Dot(fwd, right)) * s.look > 0.0f ? 1.0f : -1.0f;
+            const float sign = (Dot(probe, right) - Dot(fwd, right)) * lookDeg > 0.0f ? 1.0f : -1.0f;
             const float sa = std::sin(a * sign);
             const float ca = std::cos(a * sign);
             for (int row = 0; row < 3; ++row)
@@ -1098,6 +1159,7 @@ namespace lfsp
                 CamType(0), speed, s.lat, s.accFwd, s.bump, s.side, s.look, s.roll, s.pull, bounce, s.fov * 100.0f,
                 shakeAmp, s.impact);
         }
+        return true;
     }
 
     // Scrolling menu lists (10.1, doc/MENU.md): since v7s in nfs5_enhanced (LHedit, [Menu] in nfs5_enhanced.ini).
