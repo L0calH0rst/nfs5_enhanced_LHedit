@@ -41,7 +41,9 @@ namespace dx11z
             float m_FarSpan = 700.0f; // the shadows end at 0.7 of it
             float m_CarSpan = 60.0f; // cars near the camera: a map of their own with finer texels
             float m_FarCarSpan = 320.0f; // and the ones further away
-            float m_CarEdge = 0.6f; // size of the sun for the shadows of cars against m_SunSize: a little sharper
+            float m_CarEdge = 0.6f; // size of the sun for the shadows of leaves and fences against m_SunSize: a little sharper
+            float m_CarSoftness = 1.2f; // the same for the shadows of cars: sharp at the car, soft far from it
+            float m_CarContact = 1.0f; // strength of the dark on the ground below and beside the cars, 0 = none
             float m_Softness = 1.6f; // sharpest edge, texels
             float m_SunSize = 8.0f; // degrees from the middle to the rim
             float m_WidestEdge = 6.0f; // metres
@@ -126,9 +128,10 @@ namespace dx11z
         bool Upload( ID3D11DeviceContext * context, ID3D11Buffer * buffer, const void * data, std::size_t size ) const;
         void BindCasters( ID3D11DeviceContext * context, int map );
         void DrawMaps( ID3D11DeviceContext * context, const View & view, const std::vector<Caster> & casters );
-        bool UploadConstants( ID3D11DeviceContext * context, const View & view, bool cars, bool night = false );
+        bool UploadConstants( ID3D11DeviceContext * context, const View & view, const std::vector<Caster> & casters, bool night = false );
         bool CreateLightTarget( ID3D11Device * device, UINT width, UINT height );
-        void DrawLeaves( ID3D11DeviceContext * context );
+        void DrawLeaves( ID3D11DeviceContext * context, ID3D11RasterizerState * fronts );
+        [[nodiscard]] bool LitAsWall( std::uint32_t material ) const { return m_Whole.find( material ) != m_Whole.end() || m_Hard.find( material ) != m_Hard.end(); }
         void DrawTrackDepth( ID3D11DeviceContext * context, const View & view, UINT width, UINT height );
         void DrawTrackFaces( ID3D11DeviceContext * context, ID3D11RasterizerState * fronts, ID3D11PixelShader * solid, ID3D11PixelShader * leaves );
         bool DrawNightWorld( ID3D11DeviceContext * context, const View & view, const std::vector<Caster> & casters, UINT width, UINT height );
@@ -141,6 +144,8 @@ namespace dx11z
         {
             ComPtr<ID3D11Buffer> m_Buffer;
             UINT m_Count = 0;
+            float m_Floor[4] = {}; // for the contact shadow: middle across and along, half width and half length of the lower half
+            float m_Height = 0.0f;
         };
 
         ComPtr<ID3D11VertexShader> m_CasterVs, m_ReceiverVs;
@@ -181,6 +186,7 @@ namespace dx11z
         std::vector<TrackMaterial> m_Materials;
         std::map<std::uint32_t, ComPtr<ID3D11ShaderResourceView>> m_Images;
         std::set<std::uint32_t> m_Whole; // materials whose texture has no holes
+        std::set<std::uint32_t> m_Hard; // with holes, but no leaves (IsHard)
         UINT m_AsSolid = 0; // first corner of TrackGeometry::m_AsSolid
         UINT m_SolidVertices = 0;
         SunLight m_Light;

@@ -81,6 +81,7 @@ namespace dx11z
             texture->m_AlphaMin = kept.m_AlphaMin;
             texture->m_GlassPage = kept.m_GlassPage;
             texture->m_Hash = kept.m_Hash;
+            texture->m_Repaints = kept.m_Repaints;
             texture->m_PaintMask = kept.m_PaintMask;
             texture->m_ContentKey = key;
             ++m_KeptTaken;
@@ -217,6 +218,12 @@ namespace dx11z
 
         // Kept between the calls and never made smaller: filling a new one with zeros takes 0.6 ms for 1024x1024.
         std::vector<std::uint8_t> & converted = m_UploadBuffer;
+        // Damage paints into a page of a car: same texture, same paint mask. It keeps its name (m_Hash), a new one takes 0.2 ms
+        // for 256x256 and makes the car reflections work out the whole car again in the frame of the impact.
+        const bool repainted = texture->m_Hash != 0 && texture->m_PaintMask && !formats::IsBlockCompressed( texture->m_Format ) &&
+            paint_mask::Find( pixels ) == texture->m_PaintMask;
+        if (repainted)
+            ++texture->m_Repaints;
         int width = texture->m_Width;
         int height = texture->m_Height;
 
@@ -236,7 +243,7 @@ namespace dx11z
                 // the results of large pages are kept by a quick key of the content.
                 std::uint64_t key = 0;
                 const TextureContent * known = nullptr;
-                if (bytes >= 64 * 1024)
+                if (bytes >= 64 * 1024 && !repainted)
                 {
                     key = top_key;
                     known = m_TextureContents.Find( key );
@@ -245,6 +252,8 @@ namespace dx11z
                 std::uint32_t hash = 2166136261u;
                 if (known != nullptr)
                     hash = known->m_Hash;
+                else if (repainted)
+                    hash = texture->m_Hash;
                 else
                     for (std::size_t i = 0; i < bytes; ++i)
                         hash = (hash ^ converted[i]) * 16777619u;
@@ -252,7 +261,7 @@ namespace dx11z
                 texture->m_Hash = hash;
 
                 // B42: the paint mask of a car page, found by the pool pixels the game passes (paint_mask.h).
-                if (m_ConfigCarReflPaintMask != 0)
+                if (m_ConfigCarReflPaintMask != 0 && !repainted)
                 {
                     std::shared_ptr<const paint_mask::Mask> paint = paint_mask::Find( pixels );
                     if (paint && paint != texture->m_PaintMask)
@@ -321,7 +330,7 @@ namespace dx11z
                     texture->m_AlphaMin = static_cast<std::uint8_t>(alpha.m_Lowest);
                     texture->m_GlassPage = count > 0 && alpha.m_Half * 100 >= count * 45 && alpha.m_Clear * 100 < count * 2;
                 }
-                if (known == nullptr && bytes >= 64 * 1024)
+                if (known == nullptr && bytes >= 64 * 1024 && !repainted)
                     m_TextureContents.Add( key, TextureContent{ texture->m_Hash, texture->m_AlphaMid, texture->m_AlphaMin, texture->m_Translucent,
                         texture->m_GlassPage } );
             }

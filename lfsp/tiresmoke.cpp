@@ -14,8 +14,9 @@
 //    (contact with the road carries far more heat than air). Smoke between
 //    SmokeTemp and FullTemp (rubber vaporises from about 200 °C), only while power is applied. While the amount is small,
 //    fewer puffs come and each starts older (kThinStart): larger and thinner, so that a short slide leaves a haze and no
-//    string of dense dots. Ramp: the amount follows this target with RampTime
-//    (rising) or 0.3 s (falling). Without it it jumped from 0 to 1 in under 1 s with warm tires (log 2026-12-06); in the
+//    string of dense dots. Ramp: the amount follows this target in two stages with RampTime / 2 each
+//    (rising) or 0.15 s each (falling), so it starts softly: with one stage a locked wheel (hot at once) smoked
+//    with a quarter of the full amount after half a second. Without a ramp it jumped from 0 to 1 in under 1 s with warm tires (log 2026-12-06); in the
 //    burnout model (GTA V) the smoke is thin after ~0.5 s, medium after ~1 s and full after ~2 s.
 //    Locked wheel: it does not roll (no cooling by turning) and the heat stays in the contact patch instead of
 //    spreading over the circumference: heating x kLockHeat (circumference ~1.9 m to contact length ~0.15 m would be
@@ -77,6 +78,7 @@
 namespace lfsp_weather
 {
     bool WeatherState(float * out8);
+    bool RoofAbove(const float * pos);
 }
 
 namespace lfsp_smoke
@@ -168,6 +170,7 @@ namespace
         float heat = 20.0f; // °C surface
         float core = 20.0f; // °C core
         float coolTau = 6.0f; // s, last
+        float lead = 0.0f;    // first stage of the ramp
         float produce = 0.0f; // amount after the ramp (0…1), the rate comes from it
         float target = 0.0f;  // amount from heat and power (0…1)
         float power = 0.0f;  // W/kg
@@ -184,6 +187,7 @@ namespace
         unsigned lastTick = 0;
         bool stepped = false;
         bool live = false;
+        float roof = 0.0f; // 0 open … 1 below a roof (tunnel, bridge), softened
         Wheel wheel[4];
     };
 
@@ -437,7 +441,17 @@ void lfsp_smoke::AfterSetUpdate(void * set, int enable)
     s.stepped = true;
     s.lastTick = g_tick;
 
-    const float dry = Dryness();
+    // The wetness is one value for the whole track, but below a roof no rain falls: the road is dry there.
+    constexpr float kRoofTime = 0.5f; // s from wet to dry at the entrance
+    float dry = Dryness();
+    if (step)
+    {
+        const float * at = reinterpret_cast<const float *>(car + 0x330);
+        const float above[3] = { at[0], at[1] + 1.0f, at[2] };
+        const float target = dry < 0.99f && lfsp_weather::RoofAbove(above) ? 1.0f : 0.0f;
+        s.roof += std::fmax(-kDt / kRoofTime, std::fmin(target - s.roof, kDt / kRoofTime));
+    }
+    dry += (1.0f - dry) * s.roof;
     const float * cam = reinterpret_cast<const float *>(kCameraPos);
     const auto * smokeTable = reinterpret_cast<const int *>(kSmokeTable);
     const unsigned maxCount = std::max(1u, static_cast<unsigned>(g_cfg.maxParticles * detail) >> 8);
@@ -516,7 +530,9 @@ void lfsp_smoke::AfterSetUpdate(void * set, int enable)
             w.slideL = std::fmin(slideL, 80.0f);
             w.power = std::fabs(force[0]) * std::fmin(w.slideQ, 80.0f) + std::fabs(force[2]) * w.slideL;
             // Temperature: heating P · k with k from HeatTime (150 W/kg: +180 °C in HeatTime s), cooling towards the core.
-            constexpr float kLockHeat = 8.0f;
+            // The contact patch of a locked wheel stands still and gets all of the heat. 8 went from cold to full smoke in
+            // a few tenths of a second (log 2026-12-26: 163 to 317 °C within a second at 40 m/s).
+            constexpr float kLockHeat = 5.0f;
             const bool locked = At<int>(block, 0xBC) != 0;
             const float rolling = locked ? 0.0f : std::fabs(vl) + w.slideL; // rim speed of the wheel
             const float air = std::sqrt(carVel[0] * carVel[0] + carVel[1] * carVel[1] + carVel[2] * carVel[2]);
@@ -538,11 +554,15 @@ void lfsp_smoke::AfterSetUpdate(void * set, int enable)
                        : 0.0f;
         if (step)
         {
-            const float tau = w.target > w.produce ? g_cfg.rampTime : 0.3f;
-            w.produce = tau > 0.01f ? w.produce + (w.target - w.produce) * (1.0f - std::exp(-kDt / tau)) : w.target;
+            const auto follow = [](float value, float target) {
+                const float tau = 0.5f * (target > value ? g_cfg.rampTime : 0.3f);
+                return tau > 0.005f ? value + (target - value) * (1.0f - std::exp(-kDt / tau)) : target;
+            };
+            w.lead = follow(w.lead, w.target);
+            w.produce = follow(w.produce, w.lead);
             if (w.produce < 0.0005f && w.target <= 0.0f)
             {
-                w.produce = 0.0f;
+                w.lead = w.produce = 0.0f;
             }
         }
 
@@ -613,8 +633,8 @@ void lfsp_smoke::AfterSetUpdate(void * set, int enable)
                                    "smoke %.2f, particles %d", i, w.slideQ, w.slideL, w.power, w.heat, w.core, w.coolTau, w.produce,
                                    emitter ? At<int>(emitter, 0x50) : -1);
             }
-            Log("Tire smoke: %u ticks in %.1f s, dry %.2f, gear %d, %.0f rpm, engine wheel speed %.1f, long %.1f m/s, "
-                "throttle %s%s", g_logTicks, (now - g_logTime) / 1000.0f, dry, gear, rpm, engineSpeed, along,
+            Log("Tire smoke: %u ticks in %.1f s, dry %.2f (roof %.2f), gear %d, %.0f rpm, engine wheel speed %.1f, long %.1f m/s, "
+                "throttle %s%s", g_logTicks, (now - g_logTime) / 1000.0f, dry, s.roof, gear, rpm, engineSpeed, along,
                 throttle ? "yes" : "no", line);
             g_logTime = now;
             g_logTicks = 0;

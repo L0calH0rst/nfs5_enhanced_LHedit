@@ -146,8 +146,13 @@ namespace dx11z
 
         // Skid marks lie flat at the height of the car body and run straight for several metres, the curved
         // road cuts through them (BUGS.md 19.1). Moving them by a share of the distance keeps the bias small up close.
+        // Grass and dirt (a brown mark, see lfsp/skidmarks.cpp) are more uneven than the road.
         if (m_SkidDraw)
-            vertex.m_Z = std::max( 0.0f, vertex.m_Z - m_ConfigSkidBias * (1.0f - vertex.m_Z) );
+        {
+            const int brown = static_cast<int>(vertex.m_Diffuse >> 16 & 0xFF) - static_cast<int>(vertex.m_Diffuse & 0xFF);
+            const float share = m_ConfigSkidSoil && brown > 8 ? m_ConfigSkidBias * 5.0f : m_ConfigSkidBias;
+            vertex.m_Z = std::max( 0.0f, vertex.m_Z - share * (1.0f - vertex.m_Z) );
+        }
 
         // Lamp reflections on the wet road (REFLEXION-WETTER.md 16.2d): one flat quad per lamp, a bump of the road hides it.
         if (m_LampStreakDraw)
@@ -1077,6 +1082,7 @@ namespace dx11z
         // B42: glass of a car waits for the end of the car.
         if (CarGlassKeep())
             return;
+        GaugeBatch();
 
         if (m_BatchPrimitive == Primitive::LINES)
             WidenLines();

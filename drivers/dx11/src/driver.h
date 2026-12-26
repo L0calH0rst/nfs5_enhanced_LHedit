@@ -249,8 +249,11 @@ namespace dx11z
         bool m_GlassPage = false;
         // Size of all levels as uploaded.
         std::uint64_t m_Bytes = 0;
-        // FNV-1a over the converted top level, names the texture in the measure log.
+        // FNV-1a over the converted top level, names the texture in the measure log. A page of a car keeps the one of its first
+        // upload when damage paints into it, so what is kept by it stays.
         std::uint32_t m_Hash = 0;
+        // How often damage (or its repair) has painted into this page of a car.
+        std::uint32_t m_Repaints = 0;
         // formats::ContentKey over all levels as the game passed them, with the palette, size and format: a texture with the same key
         // takes this one over after a reset ('[Debug] KeepTextures'). 0 = not uploaded.
         std::uint64_t m_ContentKey = 0;
@@ -453,6 +456,23 @@ namespace dx11z
         // Turn signal lamps per racer (11.5e): frames in a row a lamp stayed dark in its own blink phase (3 = broken).
         std::array<std::uintptr_t, 9> m_SignalCar = {};
         std::array<std::array<std::uint8_t, 16>, 9> m_SignalMiss = {};
+        // Light of the instruments in the cockpit (driver_gauges.cpp): '[Lights] InstrumentGlow', '...Colour'.
+        struct GaugeDial // its picture on a texture page
+        {
+            std::uint32_t m_Page = 0;
+            float m_Low[2] = {}, m_High[2] = {};
+        };
+        void GaugeBegin( const void * layer );
+        void GaugeBatch();
+        void GaugeConstants( DrawConstants & constants ) const;
+        float m_ConfigInstrumentGlow = 1.0f;
+        std::uint32_t m_ConfigInstrumentGlowColour = 0xFFEBC8u;
+        bool m_GaugeCar = false; // the car being drawn is the player's and its instruments shine
+        bool m_GaugeOn = false;
+        int m_GaugeDraw = 0; // the batch being drawn: 1 dials, 2 needles
+        float m_GaugeLevel = 0.0f; // 0 off ... 1 on
+        std::uint64_t m_GaugeTick = 0;
+        std::vector<GaugeDial> m_GaugeDials;
         int m_ConfigTailGlow = 1;
         std::uint32_t m_ConfigTailColour = 0xFF1A0Au;
         float m_ConfigTailStrength = 0.0f;
@@ -478,6 +498,11 @@ namespace dx11z
         int m_ConfigCarRefl = 0;
         float m_ConfigCarReflStrength = 0.8f;
         float m_ConfigCarReflF0 = 0.15f;
+        float m_ConfigCarReflSkyStrength = 1.8f; // '[CarReflections] SkyStrength': the clear coat where it mirrors the sky
+        const void * m_CarSkyOpenLayer = nullptr; // of the value kept by CarSkyOpen
+        std::uint64_t m_CarSkyOpenFlip = 0;
+        float m_CarSkyOpen = 0.0f;
+        float CarSkyOpen( const void * layer ); // driver_bake.cpp
         float m_ConfigCarReflBlur = 2.0f;
         float m_ConfigCarReflFresnel = 3.0f; // '[CarReflections] Fresnel': exponent, 5 = Schlick, smaller = softer
         int m_ConfigCarReflDebug = 0;
@@ -709,6 +734,7 @@ namespace dx11z
             std::array<std::array<float, 3>, 8> m_ObjCheck = {};
             std::array<std::uint32_t, 8> m_ObjCheckIndex = {};
             int m_ObjCheckCount = 0;
+            std::uint32_t m_ObjRepaints = 0; // Texture::m_Repaints they were built at: damage bends the part when it paints
             float m_ObjCrease = -3.0f;
             int m_ObjSeam = -1;
             float m_ObjExtent = 0.0f;
@@ -722,6 +748,12 @@ namespace dx11z
         // (by the faces the GPU draws, by the centre of the part, mixed winding = turned per face as before), drawn
         // triangles against the batch's sign, corners on the middle seam set straight.
         std::uint64_t m_CarReflObjCached = 0, m_CarReflObjBuilt = 0;
+        // After an impact all parts of a car want new normals at once: only so many corners per frame, the other parts keep the
+        // old ones for a few frames.
+        static constexpr std::size_t CAR_REFL_DENT_CORNERS = 1200;
+        std::uint32_t m_CarReflDentFlip = 0;
+        std::size_t m_CarReflDentCorners = 0;
+        std::uint64_t m_CarReflDentLater = 0;
         std::uint64_t m_CarReflOrientCull = 0, m_CarReflOrientCentre = 0, m_CarReflOrientMixed = 0;
         std::uint64_t m_CarReflOrientVisible = 0, m_CarReflOrientAgainst = 0, m_CarReflSeamCorners = 0;
         // Reflection draws of one R3DCarLOD::Draw collected per state and drawn at its end (9.13c).
@@ -1721,6 +1753,7 @@ namespace dx11z
         std::uint32_t m_ConfigReflectionTint = 0xFFFFFF;
         int m_ConfigRemoveBaked = 1;
         bool m_ConfigGuardBand = true;
+        bool m_ConfigSkidSoil = true; // '[World] SkidMarkSoil': marks in grass and dirt as torn up earth in the light of the track
         float m_ConfigSkidBias = 0.003f; // '[World] SkidDepthBias' (BUGS.md B22): skid marks moved towards the camera, share of the distance
         float m_ConfigTextureLodBias = 0.0f; // '[World] TextureLodBias' (HD-TEXTUREN.md): added to the game's mip bias, > 0 = blurrier, less shimmer
         bool m_ConfigForceMips = false; // '[World] ForceMips': sample mip levels even where the game turns the mip filter off
@@ -2112,6 +2145,10 @@ namespace dx11z
         float m_ConfigSunSoftness = 1.6f;
         int m_ConfigSunMapSize = 2048;
         float m_ConfigSunCarBlob = 0.5f; // 'GameCarShadow'
+        float m_ConfigSunCarContact = 1.0f; // 'CarContact': dark on the ground below and beside the cars
+        float m_ConfigSunCarSoftness = 1.2f; // 'CarSoftness': size of the sun for the shadows of cars against 'SunSize'
+        std::vector<std::uintptr_t> m_ContactCars; // cars with a contact shadow in the light of the track
+        std::uint64_t m_ContactFlip = 0; // frame of it
         int m_ConfigSunDebug = 0;
         float m_ConfigSunNewLight = 1.0f; // 'NewLight': share of the light worked out anew instead of the baked one
         float m_SunShare = 0.0f; // strength of the real shadows in the last main view, 0 = none drawn
@@ -2360,7 +2397,7 @@ namespace dx11z
             bool painted_shadow = false
         );
         void NoteTrackMaterial( std::uint32_t material );
-        void OnCarShadow( bool begin );
+        void OnCarShadow( const void * model, bool begin );
         [[nodiscard]] bool SunShadowsOn() const { return m_ConfigSun != 0; }
         [[nodiscard]] bool NewTrackLightOn() const { return m_ConfigSun != 0 && m_ConfigSunNewLight > 0.0f; }
         void InstallCarShadowHook();

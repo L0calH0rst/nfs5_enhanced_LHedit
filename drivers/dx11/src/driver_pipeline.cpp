@@ -462,6 +462,8 @@ namespace dx11z
         }
         if (m_ParticleDraw && m_SpriteLightWanted)
             SetSpriteLight( constants );
+        if (m_GaugeDraw != 0)
+            GaugeConstants( constants );
 
         // Projected headlight overlays share depth with the underlying road geometry (upstream caaa305).
         // Not on car parts: their 64x64 window textures matched too, the bias put them in front of the car reflection (B34).
@@ -483,6 +485,13 @@ namespace dx11z
             (render[rs::ALPHABLENDENABLE] == 0 || (render[rs::SRCBLEND] == 5 && render[rs::DESTBLEND] == 6));
         constants.m_HeadHigh[3] = !track_light ? 0.0f : m_NightWhole ? (m_TrackLitBatch == 1 ? 3.0f : -m_NightWholeShare) :
             m_NightLamps ? (m_TrackLitBatch == 1 ? 2.0f : 0.0f) : m_TrackLitBatch == 1 ? 1.0f : -m_ConfigSunNewLight;
+        // Skid marks in grass and dirt ('[World] SkidMarkSoil'): torn up earth, in the light of the ground they lie on.
+        if (m_SkidDraw && m_ConfigSkidSoil && m_CarLodMask == 0)
+        {
+            constants.m_Flags[3] |= 4;
+            if (TrackLightReady() && (!m_NightLamps || m_NightWhole))
+                constants.m_HeadHigh[3] = 4.0f;
+        }
 
         UploadDrawConstants( &constants, sizeof( constants ) );
 

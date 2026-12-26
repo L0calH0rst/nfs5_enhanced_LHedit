@@ -377,6 +377,9 @@ namespace dx11z
         Log( "Config high beam: range %.2f width %.2f strength %.2f height %.2f", m_ConfigHighRange, m_ConfigHighWidth, m_ConfigHighStrength,
             m_ConfigHighHeight );
 
+        m_ConfigInstrumentGlow = to_float( light_value( "InstrumentGlow", "1.0" ), 0.0f, 3.0f );
+        m_ConfigInstrumentGlowColour = static_cast<std::uint32_t>(std::strtoul( light_value( "InstrumentGlowColour", "FFEBC8" ).c_str(), nullptr, 16 )) & 0xFFFFFFu;
+        Log( "Config instrument glow %.2f colour %06X", m_ConfigInstrumentGlow, m_ConfigInstrumentGlowColour );
         m_ConfigTailGlow = to_int( light_value( "TailGlow", "1" ), 0, 1 );
         m_ConfigTailColour = static_cast<std::uint32_t>(std::strtoul( light_value( "TailGlowColour", "FF1A0A" ).c_str(), nullptr, 16 )) & 0xFFFFFFu;
         m_ConfigTailStrength = to_float( light_value( "TailGlowStrength", "0" ), 0.0f, 4.0f );
@@ -409,6 +412,7 @@ namespace dx11z
             m_ConfigReflectionTint = static_cast<std::uint32_t>(std::strtoul( water_value( "ReflectionTint", "C8D2DC" ).c_str(), nullptr, 16 )) & 0xFFFFFFu;
             m_ConfigGuardBand = ini_int( "World", "GuardBand", 0, lights_ini.c_str() ) != 0;
             {
+                m_ConfigSkidSoil = ini_int( "World", "SkidMarkSoil", 1, lights_ini.c_str() ) != 0;
                 m_ConfigSkidBias = ini_float( "World", "SkidDepthBias", "0.003", 0.0f, 0.1f );
                 m_ConfigLampStreakLift = ini_float( "World", "LampStreakLift", "0.4", 0.0f, 2.0f );
                 m_ConfigLightConeAdd = ini_int( "World", "LightConeAdd", 1, lights_ini.c_str() ) != 0;
@@ -536,6 +540,8 @@ namespace dx11z
             m_ConfigCarRefl = to_int( car_value( "Reflections", "1" ), 0, 1 );
             m_ConfigCarReflStrength = to_float( car_value( "Strength", "0.35" ), 0.0f, 1.0f );
             m_ConfigCarReflF0 = to_float( car_value( "Reflectance", "0.06" ), 0.0f, 1.0f );
+            m_ConfigCarReflSkyStrength = to_float( car_value( "SkyStrength", "1.8" ), 0.0f, 4.0f );
+            Log( "Config car reflections: SkyStrength %.2f", m_ConfigCarReflSkyStrength );
             m_ConfigCarReflBlur = to_float( car_value( "Blur", "2.0" ), 0.0f, 8.0f );
             m_ConfigCarReflFresnel = to_float( car_value( "Fresnel", "5" ), 1.0f, 8.0f );
             m_ConfigCarReflInterval = to_int( car_value( "UpdateInterval", "1" ), 1, 8 );
@@ -633,6 +639,9 @@ namespace dx11z
                 m_ConfigSunSoftness = to_float( sun_value( "Softness", "1.6" ), 0.5f, 6.0f );
                 m_ConfigSunMapSize = std::clamp( std::atoi( sun_value( "MapSize", "2048" ).c_str() ), 512, 4096 );
                 m_ConfigSunCarBlob = to_float( sun_value( "GameCarShadow", "0.5" ), 0.0f, 1.0f );
+                m_ConfigSunCarContact = to_float( sun_value( "CarContact", "1.0" ), 0.0f, 2.0f );
+                m_ConfigSunCarSoftness = to_float( sun_value( "CarSoftness", "1.2" ), 0.0f, 3.0f );
+                Log( "Config sun shadows of cars: CarContact %.2f, CarSoftness %.2f", m_ConfigSunCarContact, m_ConfigSunCarSoftness );
                 m_ConfigSunDebug = to_int( sun_value( "Debug", "0" ), 0, 1 );
                 m_ConfigSunNewLight = to_float( sun_value( "NewLight", "1" ), 0.0f, 1.0f );
                 m_ConfigSunLampColour = to_float( sun_value( "LampColour", "1.25" ), 0.0f, 3.0f );
@@ -870,7 +879,7 @@ namespace dx11z
             InstallHeadlightHooks();
         }
 
-        Log( "Config SkidDepthBias %.4f", m_ConfigSkidBias );
+        Log( "Config SkidDepthBias %.4f SkidMarkSoil %d", m_ConfigSkidBias, m_ConfigSkidSoil ? 1 : 0 );
         m_ConfigLightConeTilt = ini_float( "World", "LightConeTilt", "1", -1.0f, 10.0f );
         Log( "Config LampStreakLift %.2f m, LightConeAdd %d, LightConeTilt %.1f, LampStreakTest %d", m_ConfigLampStreakLift, m_ConfigLightConeAdd ? 1 : 0,
             m_ConfigLightConeTilt, m_ConfigLampStreakTest ? 1 : 0 );

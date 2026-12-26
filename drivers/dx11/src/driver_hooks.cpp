@@ -311,9 +311,9 @@ namespace dx11z
         void __fastcall CarShadowHook( void * car )
         {
             Driver & driver = Driver::GetInstance();
-            driver.OnCarShadow( true );
+            driver.OnCarShadow( car, true );
             reinterpret_cast<void( __fastcall * )(void *)>(CAR_SHADOW_DRAW)(car);
-            driver.OnCarShadow( false );
+            driver.OnCarShadow( car, false );
         }
 
         // Light of the road at a place: TrkPos::Copy( this, float out[4], const float place[3] ), thiscall, here called by

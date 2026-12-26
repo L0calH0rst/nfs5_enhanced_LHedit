@@ -13,11 +13,15 @@ LHedit build on top of upstream 1.4.0.
 - Renamed in `lfsp.ini`: the section `[TyreSmoke]` is now `[TireSmoke]`, its key `TyreWidth` is now `TireWidth`. The old names are no
   longer read, so own values have to be moved to the new section.
 - Tire smoke builds up more slowly and is thinner and brighter, a dense cloud stays longer (`Opacity`, `RampTime`,
-  `LifetimeDense`). Your own tires also smoke in the cockpit view (`Cockpit`).
+  `LifetimeDense`). Your own tires also smoke in the cockpit view (`Cockpit`), and in rain where a roof keeps the road dry.
+- Exhaust smoke of a damaged engine starts at less damage and is denser and darker (`ExhaustSmokeStart`, `ExhaustSmokeFull`,
+  `ExhaustSmokeMin`, `ExhaustSmokeMax`).
+- Skid marks in grass and dirt look like torn up earth in the light of the track, and marks begin and end softly, also between road and
+  grass (`[World] SkidMarkSoil`).
 - New light for the track by day (dx11z, `[SunShadows]`): a sun with real shadows of rocks, trees, bridges and cars
   (`NewLight`, `Distance`), stronger lamps (`LampColour`, `LampsDay`, `LampsNight`), a visible sun if wanted
   (`VisibleSun`). Tracks without a sun keep the light of the game. Trees are lit as round
-  crowns; signs, crates, animals and smoke get the new light too, also in mirrored races.
+  crowns, house fronts, bridges and fences only on the side of the sun; signs, crates, animals and smoke get the new light too, also in mirrored races.
 - Baked light (dx11z, `[BakedLight]`): light from the sky and light thrown back by ground, walls and lamps, for the track
   and the cars, at night with moonlight (`Night`, `NightMoon`). Worked out once per track in the background, for all
   tracks ahead while the menu is open (`InMenu`), and kept in `drivers/dx11z_light`;
@@ -25,12 +29,15 @@ LHedit build on top of upstream 1.4.0.
 - Water (dx11z, `[Water]`): it mirrors sky and scenery from every view (`ReflectionAnyAngle`, `ReflectionTrack`), and has
   long waves with ripples like a sea (`SeaWaves` and the other `Sea...` keys).
 - Wet road (dx11z, `[Wet]`): the road gets wet, mirrors sky, cars and lamps, and dries again; puddles.
-- Fallen leaves (dx11z, `[Leaves]`): autumn leaves lie under the trees, on the road and beside it, and passing cars whirl them
-  up as in the intro of the game. Wet leaves stick to the ground.
+- Light of the instruments (dx11z, `[Lights] InstrumentGlow`, `InstrumentGlowColour`): with the light switch on, the scales and
+  needles on the dashboard of your car shine.
+- Fallen leaves (dx11z, `[Leaves]`): autumn leaves lie among groups of trees, on the road and beside it, and passing cars whirl
+  them up as in the intro of the game. Wet leaves stick to the ground.
 - Grass (dx11z, `[Grass]`): wheels on grass tear out blades, tufts and lumps of earth that fly on their own path, bounce and
   stay on the ground for a while, with dust when it is dry. In place of the grass effect of the game.
 - Crash parts (dx11z, `[Crash]`): in a hard impact sheet metal in the colour of the car, plastic, glass of the lamps, screws
   and rubber strips fly off, stay on the road for a while and are thrown up again by other cars.
+- The frame of a hard impact takes less time (dx11z): the new shape of the car reaches reflections and shadow over a few frames.
 - Smoke, spray and dust are as bright as the place they are in (`[Particles] TrackLight`) and are mixed with finer steps, no
   hard edges in dense smoke (`FineMix`). They are drawn at half the resolution, dense smoke costs far less (`HalfRes`).
 - Traffic cars have the warmer headlights of older cars (`[Lights] TrafficLightYear`, `TrafficLampColour`), lamps of the

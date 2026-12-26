@@ -26,6 +26,7 @@ add_library( dx11z SHARED
     src/driver_pipeline.cpp
     src/driver_reflect.cpp
     src/driver_spritelight.cpp
+    src/driver_gauges.cpp
     src/driver_particlelayer.cpp
     src/particle_layer.cpp
     src/driver_state.cpp

@@ -1321,6 +1321,12 @@ INI back to `TrackDetail = 1`, `TrackDiag = 0`.
 - Setting `[World] SkidDepthBias` in `lfsp.ini` (default 0.003, 0 = off, max 0.1). Log: `Config SkidDepthBias …`, `Skid hook installed at 005B3D30 …`.
 - Build `nfs5_enhanced_LHedit/drivers/dx11/build/dx11z.dll` (MD5 `ef350018…`), installed 2026-10-22 in `Game CD/drivers/` (old DLL: `drivers/_backup/dx11z.dll.vor-b22.dll`, MD5 `b1a09b00…`), `SkidDepthBias = 0.003` in the installed `lfsp.ini`. **👤 test (2026-10-22) ✅:** looks correct; only covered in rare situations.
 
+### 19.3 Marks in grass and dirt, change from road to grass (reported 2026-12-26)
+
+- **Cause ✅ code:** the game has one fixed colour per surface (table `0x5D00A8`, 3 = grass `785C27`, 5 = dirt `4E330D`), without any light, so the mark is a bright yellow stripe in the shade. At a change of surface the old piece ends and the new one begins at half opacity (`AND 7FFFFFFF` at `0x479310` and `0x4794F1`): a hard cut.
+- **Change (`[World] SkidMarkSoil` = 1, LFSP and dx11z):** both ends go to opacity 0, so the marks fade into each other over one step (about 0.125 s); the last corners also fade when the wheel grips again. Grass and dirt get the colour of dark earth, their corners lie on the ground (+0.02 m), v counts the steps. dx11z draws them as torn earth with ragged sides and gaps (`SoilMark` in `shaders_scene.h`), in the light of the ground below, and moves them forward five times as far (`SkidDepthBias` × 5). Black marks on the road keep their look.
+- **State:** installed 2026-12-26. Patch places checked against `Porsche.exe` ✅, all shader variants compile ✅. Tested in the game, looks good ✅.
+
 ## 20. B24 – rear view mirror, minimap and ESC menu in the replay (reported 2026-10-24)
 
 **Picture:** rear view mirror light blue, minimap missing, ESC menu blue in the replay camera; happened now and then before, lately always, on all tracks.

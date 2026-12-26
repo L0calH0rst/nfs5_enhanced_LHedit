@@ -74,6 +74,7 @@ cbuffer CarReflectConstants : register( b0 )
     float4 g_CarDropFar; // x beads too small to draw darken and soften the mirror ('[Weather] CarDropFar', Paket B V2; 0 = off),
                          // y glints ('CarDropGlints', 15.3m), z water film ('CarDropFilm', V4), w dark rim of a bead ('CarDropEdge', V1)
     float4 g_SnowUp; // B50: xyz up of the world in view space (the part's up when not known), for snow and drop density
+                     // w strength of the clear coat where it mirrors the sky ('[CarReflections] SkyStrength'), 0 = as everywhere
     float4 g_CarDrop2; // Paket B2: x shine of beads on paint against glass ('[Weather] CarDropPaintShine'), y contrast after the
                        // brightness of paint and surroundings ('CarDropContrast'), z dark specks far away ('CarDropSpecks'),
                        // w warp of the bead grid ('CarDropRandom'); g_CarDrop.x + 4 = glass seen from inside the car (cockpit)
@@ -373,6 +374,7 @@ float4 MainPS( PixelIn input ) : SV_Target
     // B34: on glass the sky has its own boost below; both together turned a bright sky into a fully covered, white window.
     if ( g_Highlight.z != 0.0 )
         highlight *= 1.0 - sky_amount;
+    float3 plain_colour = colour; // without the boost
     colour += highlight * colour;
 
     float a = saturate( strength * fresnel );
@@ -391,7 +393,15 @@ float4 MainPS( PixelIn input ) : SV_Target
         base_colour = lerp( base_colour, sky_seen, sky_amount );
         float hue_scale = max( max( paint.r, paint.g ), max( paint.b, 0.05 ) );
         base_colour *= lerp( float3( 1.0, 1.0, 1.0 ), paint.rgb / hue_scale, g_Coat.w );
-        float lacquer_part = saturate( strength * lacquer );
+        // The sky is far brighter than a picture can show it, so the coat mirrors it stronger than the ground. Only where the body
+        // bends down (shoulders of the wings, edges of the roof, mirrors): level faces like bonnet and deck would turn pale as a
+        // whole, most of all for the low camera behind the car. The highlight boost does not count for this sheen.
+        float level_face = has_up ? dot( n, g_Up.xyz ) : 1.0;
+        float bend = ( 1.0 - smoothstep( 0.80, 0.97, level_face ) ) * saturate( level_face * 3.0 );
+        float sheen = has_up ? g_SnowUp.w * saturate( upward * 3.0 ) * lerp( 0.35, 1.0, bend ) : 0.0;
+        float mirror_part = saturate( strength * lacquer );
+        float lacquer_part = max( mirror_part, min( sheen * lacquer, lerp( 0.08, 0.4, bend ) ) );
+        colour = lerp( plain_colour, colour, mirror_part / max( lacquer_part, 1e-4 ) );
         float base_part = saturate( g_Coat.y * ( strength / max( g_Params.x, 1e-4 ) ) ) * ( 1.0 - lacquer_part );
         float coat_a = saturate( lacquer_part + base_part );
         colour = ( colour * lacquer_part + base_colour * base_part ) / max( coat_a, 1e-4 );

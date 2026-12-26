@@ -14,6 +14,12 @@ namespace dx11z
         constexpr float CALM = 1.0f; // seconds until a wake has lost most of its speed
         constexpr float LIFT = 0.012f; // metres over the ground
 
+        // Leaves lie only among several trees: this many of them have to stand close to a place. All rows of trees that are only a
+        // picture on a long wall in the background count as one tree together, and lose no leaves themselves.
+        constexpr std::size_t SEVERAL = 3;
+        constexpr float CLOSE = 5.0f, FAR_OFF = 11.0f; // metres from the crown of the last of them: all leaves lie there ... none
+        constexpr float TREE_HIGH = 3.0f; // metres, lower ones are shrubs
+
         // Textures of the trees and bushes that lose leaves, looked through on all tracks. Not in the list: firs, cypresses,
         // dry shrubs, grass, fern, corn. Leaves per square metre of the cards, colour (0 green, 0.35 yellow, 0.65 orange, 1 brown)
         // and how far it varies.
@@ -21,13 +27,14 @@ namespace dx11z
         {
             char m_Image[5];
             float m_Leaves, m_Colour, m_Spread;
+            enum { TREE, BRANCH, WALL } m_Kind = TREE; // one tree, a part of the crown of one, a row of trees in the background
         };
         constexpr Tree TREES[] = {
-            { "cbb1", 1.0f, 0.58f, 0.34f }, { "cbb2", 1.0f, 0.58f, 0.34f }, { "cbb3", 1.0f, 0.58f, 0.34f }, { "cbb4", 0.8f, 0.60f, 0.30f }, // maples
-            { "fhca", 1.0f, 0.55f, 0.35f }, { "lin1", 0.9f, 0.50f, 0.36f }, { "lin2", 0.9f, 0.50f, 0.36f },
+            { "cbb1", 1.0f, 0.58f, 0.34f, Tree::BRANCH }, { "cbb2", 1.0f, 0.58f, 0.34f, Tree::WALL }, { "cbb3", 1.0f, 0.58f, 0.34f, Tree::WALL }, { "cbb4", 0.8f, 0.60f, 0.30f, Tree::BRANCH }, // maples
+            { "fhca", 1.0f, 0.55f, 0.35f, Tree::WALL }, { "lin1", 0.9f, 0.50f, 0.36f, Tree::WALL }, { "lin2", 0.9f, 0.50f, 0.36f, Tree::WALL },
             { "deca", 1.4f, 0.42f, 0.26f }, { "decc", 1.4f, 0.40f, 0.24f }, { "decb", 0.6f, 0.22f, 0.30f }, { "decf", 0.6f, 0.22f, 0.30f },
-            { "fht5", 0.9f, 0.46f, 0.34f }, { "fht6", 0.9f, 0.46f, 0.34f }, { "fhtb", 0.9f, 0.46f, 0.34f }, { "fhtl", 0.9f, 0.46f, 0.34f },
-            { "fhtm", 0.9f, 0.46f, 0.34f }, { "oaka", 1.0f, 0.68f, 0.30f }, { "oake", 0.8f, 0.68f, 0.30f }, { "oakg", 1.2f, 0.62f, 0.28f },
+            { "fht5", 0.9f, 0.46f, 0.34f, Tree::WALL }, { "fht6", 0.9f, 0.46f, 0.34f }, { "fhtb", 0.9f, 0.46f, 0.34f, Tree::WALL }, { "fhtl", 0.9f, 0.46f, 0.34f, Tree::WALL },
+            { "fhtm", 0.9f, 0.46f, 0.34f, Tree::WALL }, { "oaka", 1.0f, 0.68f, 0.30f }, { "oake", 0.8f, 0.68f, 0.30f }, { "oakg", 1.2f, 0.62f, 0.28f },
             { "aldr", 0.6f, 0.25f, 0.30f }, { "evra", 1.0f, 0.85f, 0.18f }, { "bsha", 0.7f, 0.55f, 0.30f }, { "fhb4", 0.8f, 0.48f, 0.26f } };
 
         const Tree * TreeOf( const char * image )
@@ -36,6 +43,12 @@ namespace dx11z
                 if (std::strncmp( tree.m_Image, image, 4 ) == 0)
                     return &tree;
             return nullptr;
+        }
+
+        // The upper half of 'cbb1' is the roof of leaves over the road, the lower half has branches.
+        bool IsBackground( const Tree & tree, const TrackVertex * v )
+        {
+            return tree.m_Kind == Tree::WALL || (std::strncmp( tree.m_Image, "cbb1", 4 ) == 0 && std::max( { v[0].m_Uv[1], v[1].m_Uv[1], v[2].m_Uv[1] } ) < 0.55f);
         }
 
         float Dot( const float * a, const float * b ) { return a[0] * b[0] + a[1] * b[1] + a[2] * b[2]; }
@@ -102,6 +115,165 @@ namespace dx11z
         }
     }
 
+    // Where the trees of the track stand, to find the places among several of them.
+    class LeafLitter::Groves
+    {
+    public:
+        void AddWall( const TrackVertex * v ) // a triangle of the background
+        {
+            Wall wall;
+            for (int c = 0; c < 3; ++c)
+            {
+                wall.m_At[c][0] = v[c].m_Position[0];
+                wall.m_At[c][1] = v[c].m_Position[2];
+            }
+            float low[2], high[2];
+            for (int j = 0; j < 2; ++j)
+            {
+                low[j] = std::min( { wall.m_At[0][j], wall.m_At[1][j], wall.m_At[2][j] } );
+                high[j] = std::max( { wall.m_At[0][j], wall.m_At[1][j], wall.m_At[2][j] } );
+            }
+            const auto number = static_cast<std::uint32_t>(m_Walls.size());
+            m_Walls.push_back( wall );
+            Cells( low, high, [&]( Square & square ) { square.m_Walls.push_back( number ); } );
+        }
+
+        void AddCard( const Tree & tree, const TrackVertex * v ) // a triangle of a tree
+        {
+            Card card = { &tree };
+            for (int j = 0; j < 3; ++j)
+            {
+                card.m_Low[j] = std::min( { v[0].m_Position[j], v[1].m_Position[j], v[2].m_Position[j] } );
+                card.m_High[j] = std::max( { v[0].m_Position[j], v[1].m_Position[j], v[2].m_Position[j] } );
+            }
+            m_Cards.push_back( card );
+        }
+
+        // Cards across each other are one tree, the branches around a trunk as well. The largest first, the others join them.
+        void Finish()
+        {
+            std::stable_sort( m_Cards.begin(), m_Cards.end(), []( const Card & a, const Card & b ) { return a.Wide() > b.Wide(); } );
+            std::unordered_map<std::uint64_t, std::vector<std::uint32_t>> stand;
+            for (const Card & card : m_Cards)
+            {
+                if (card.m_High[1] - card.m_Low[1] < TREE_HIGH)
+                    continue;
+                const float middle[2] = { 0.5f * (card.m_Low[0] + card.m_High[0]), 0.5f * (card.m_Low[2] + card.m_High[2]) };
+                const int x = Of( middle[0] ), z = Of( middle[1] );
+                bool part = false;
+                for (int i = x - 1; i <= x + 1 && !part; ++i)
+                    for (int k = z - 1; k <= z + 1 && !part; ++k)
+                        if (const auto found = stand.find( Key( i, k ) ); found != stand.end())
+                            for (const std::uint32_t t : found->second)
+                            {
+                                const Stand & other = m_Stands[t];
+                                const bool branches = other.m_Tree->m_Kind == Tree::BRANCH && card.m_Tree->m_Kind == Tree::BRANCH;
+                                const float reach = branches ? 8.0f : std::max( other.m_Half * (other.m_Tree == card.m_Tree ? 0.9f : 0.6f), 2.0f );
+                                if (std::hypot( other.m_At[0] - middle[0], other.m_At[1] - middle[1] ) < std::min( reach, SQUARE ))
+                                {
+                                    part = true;
+                                    break;
+                                }
+                            }
+                if (part)
+                    continue;
+                const auto number = static_cast<std::uint32_t>(m_Stands.size());
+                const float half = 0.5f * card.Wide();
+                m_Stands.push_back( { { middle[0], middle[1] }, half, card.m_Tree } );
+                stand[Key( x, z )].push_back( number );
+                const float low[2] = { middle[0] - half, middle[1] - half }, high[2] = { middle[0] + half, middle[1] + half };
+                Cells( low, high, [&]( Square & square ) { square.m_Trees.push_back( number ); } );
+            }
+        }
+
+        // 1 among several trees ... 0 where fewer stand.
+        [[nodiscard]] float Among( float x, float z )
+        {
+            // Asked for very often; one answer for each half metre.
+            const float i = std::floor( x * 2.0f ), k = std::floor( z * 2.0f );
+            const auto [known, fresh] = m_Known.try_emplace( Key( static_cast<int>(i), static_cast<int>(k) ), 0.0f );
+            if (fresh)
+                known->second = Find( (i + 0.5f) * 0.5f, (k + 0.5f) * 0.5f );
+            return known->second;
+        }
+
+        [[nodiscard]] std::size_t Trees() const { return m_Stands.size(); }
+
+    private:
+        static constexpr float SQUARE = 16.0f;
+
+        [[nodiscard]] float Find( float x, float z ) const
+        {
+            const auto found = m_Squares.find( Key( Of( x ), Of( z ) ) );
+            if (found == m_Squares.end())
+                return 0.0f;
+            float away[SEVERAL];
+            std::fill_n( away, SEVERAL, FAR_OFF );
+            const auto add = [&]( float distance )
+            {
+                for (float & a : away) // the nearest ones, sorted
+                    if (distance < a)
+                        std::swap( distance, a );
+            };
+            for (const std::uint32_t t : found->second.m_Trees)
+                add( std::max( std::hypot( m_Stands[t].m_At[0] - x, m_Stands[t].m_At[1] - z ) - m_Stands[t].m_Half, 0.0f ) );
+            if (away[SEVERAL - 2] >= FAR_OFF)
+                return 0.0f; // the background is one tree at most
+            float wall = FAR_OFF;
+            for (const std::uint32_t w : found->second.m_Walls)
+                wall = std::min( wall, m_Walls[w].Away( x, z ) );
+            add( wall );
+            return std::clamp( (FAR_OFF - away[SEVERAL - 1]) / (FAR_OFF - CLOSE), 0.0f, 1.0f );
+        }
+
+        struct Card
+        {
+            const Tree * m_Tree;
+            float m_Low[3] = {}, m_High[3] = {};
+            [[nodiscard]] float Wide() const { return std::hypot( m_High[0] - m_Low[0], m_High[2] - m_Low[2] ); }
+        };
+        struct Stand
+        {
+            float m_At[2], m_Half;
+            const Tree * m_Tree;
+        };
+        struct Wall
+        {
+            float m_At[3][2];
+            [[nodiscard]] float Away( float x, float z ) const // from its edges; a wall seen from above is a line, a roof has narrow triangles
+            {
+                float least = 1e9f;
+                for (int c = 0; c < 3; ++c)
+                {
+                    const float * a = m_At[c], * b = m_At[(c + 1) % 3];
+                    const float d[2] = { b[0] - a[0], b[1] - a[1] };
+                    const float t = std::clamp( ((x - a[0]) * d[0] + (z - a[1]) * d[1]) / std::max( d[0] * d[0] + d[1] * d[1], 1e-6f ), 0.0f, 1.0f );
+                    least = std::min( least, std::hypot( a[0] + d[0] * t - x, a[1] + d[1] * t - z ) );
+                }
+                return least;
+            }
+        };
+        struct Square // with everything that is close to it
+        {
+            std::vector<std::uint32_t> m_Trees, m_Walls;
+        };
+
+        static int Of( float x ) { return static_cast<int>(std::floor( x / SQUARE )); }
+        static std::uint64_t Key( int x, int z ) { return static_cast<std::uint64_t>(static_cast<std::uint32_t>(x)) << 32 | static_cast<std::uint32_t>(z); }
+        template <typename Add> void Cells( const float low[2], const float high[2], Add add )
+        {
+            for (int x = Of( low[0] - FAR_OFF ); x <= Of( high[0] + FAR_OFF ); ++x)
+                for (int z = Of( low[1] - FAR_OFF ); z <= Of( high[1] + FAR_OFF ); ++z)
+                    add( m_Squares[Key( x, z )] );
+        }
+
+        std::vector<Card> m_Cards;
+        std::vector<Stand> m_Stands;
+        std::vector<Wall> m_Walls;
+        std::unordered_map<std::uint64_t, Square> m_Squares;
+        std::unordered_map<std::uint64_t, float> m_Known;
+    };
+
     bool LeafLitter::Build( const TrackGeometry & track, const RoadMap & map, std::shared_ptr<const TrackGround> ground, const Settings & settings )
     {
         *this = LeafLitter();
@@ -117,6 +289,8 @@ namespace dx11z
         const auto wanted = [&]( const TrackMaterial & material, std::uint32_t i, const Tree & tree, float a[3], float b[3] )
         {
             const TrackVertex * v = &track.m_Vertices[material.m_First + i];
+            if (IsBackground( tree, v ))
+                return 0.0f;
             for (int j = 0; j < 3; ++j)
             {
                 a[j] = v[1].m_Position[j] - v[0].m_Position[j];
@@ -128,9 +302,24 @@ namespace dx11z
             if (away > RoadMap::NEAR_ROAD + 8.0f)
                 return 0.0f;
             Cross( a, b, n );
-            return std::min( 0.5f * std::sqrt( Dot( n, n ) ), 2000.0f ) * tree.m_Leaves * settings.m_Density * 60.0f;
+            return std::min( 0.5f * std::sqrt( Dot( n, n ) ), 2000.0f ) * tree.m_Leaves * settings.m_Density * 45.0f;
         };
         const auto tree_of = []( const TrackMaterial & material ) { return material.m_Opaque && std::strncmp( material.m_Image, "cbb", 3 ) != 0 ? nullptr : TreeOf( material.m_Image ); };
+        Groves groves;
+        for (const TrackMaterial & material : track.m_Materials)
+            if (const Tree * tree = tree_of( material ); tree != nullptr)
+                for (std::uint32_t i = 0; i + 2 < material.m_Count; i += 3)
+                {
+                    const TrackVertex * v = &track.m_Vertices[material.m_First + i];
+                    if (map.Away( v->m_Position[0], v->m_Position[2] ) > 60.0f)
+                        continue;
+                    if (IsBackground( *tree, v ))
+                        groves.AddWall( v );
+                    else
+                        groves.AddCard( *tree, v );
+                }
+        groves.Finish();
+        m_Trees = groves.Trees();
         // More trees than leaves: all of them get fewer. About one in sixteen tries stays.
         float all = 0.0f, a[3], b[3];
         for (const TrackMaterial & material : track.m_Materials)
@@ -146,7 +335,10 @@ namespace dx11z
             for (std::uint32_t i = 0; i + 2 < material.m_Count && leaves.size() < settings.m_Most; i += 3)
             {
                 const TrackVertex * v = &track.m_Vertices[material.m_First + i];
-                const int tries = static_cast<int>(wanted( material, i, *tree, a, b ) * fewer + Chance());
+                const float want = wanted( material, i, *tree, a, b );
+                if (want <= 0.0f)
+                    continue;
+                const int tries = static_cast<int>(want * fewer + Chance());
                 for (int t = 0; t < tries && leaves.size() < settings.m_Most; ++t)
                 {
                     float s = Chance(), r = Chance();
@@ -161,11 +353,11 @@ namespace dx11z
                     const float away = map.Away( x, z );
                     // Dense drifts next to thinly strewn ground, less where the traffic keeps the road clear and far beside it.
                     const float dense = Drift( x * 0.45f, z * 0.45f ) * 0.6f + Drift( x * 0.13f + 31.0f, z * 0.13f ) * 0.4f;
-                    float keep = std::clamp( (dense - 0.52f) * 6.0f, 0.05f, 1.0f );
+                    float keep = std::clamp( (dense - 0.54f) * 6.0f, 0.05f, 1.0f );
                     if (away < 3.0f)
                         keep *= 0.75f;
                     keep *= std::clamp( 1.0f - (away - 8.0f) / 6.0f, 0.04f, 1.0f );
-                    if (away > RoadMap::NEAR_ROAD || Chance() > keep)
+                    if (away > RoadMap::NEAR_ROAD || Chance() > keep || Chance() > groves.Among( x, z ))
                         continue;
                     LitterLeaf leaf = {};
                     float normal[3];

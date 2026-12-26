@@ -64,6 +64,11 @@ namespace dx11z
         return (g > 1.4f * b && r < 1.2f * g) || (g > 1.8f * b && r < 1.6f * g) || (g > r && g > 1.25f * b);
     }
 
+    bool IsHard( const TrackMaterial & material )
+    {
+        return !material.m_Opaque && !IsPlant( material ) && !OneOf( material.m_Image, { "dedt", "oakf" } ); // a bare tree and a red one
+    }
+
     void FindCrowns( TrackGeometry & track )
     {
         for (const TrackMaterial & material : track.m_Materials)

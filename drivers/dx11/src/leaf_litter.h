@@ -32,7 +32,7 @@ namespace dx11z
         {
             float m_Density = 1.0f;
             float m_Swirl = 1.0f; // how strongly cars throw them up
-            std::size_t m_Most = 450000;
+            std::size_t m_Most = 330000;
             std::size_t m_MostFlying = 4000;
         };
 
@@ -51,7 +51,7 @@ namespace dx11z
             bool m_Changed = false;
         };
 
-        // Takes some 0.1 s, meant for a thread of its own. Leaves lie only near the road. The same
+        // Takes some 0.1 s, meant for a thread of its own. Leaves lie only near the road and among several trees. The same
         // leaves in every race. False when the track has no trees that lose leaves.
         bool Build( const TrackGeometry & track, const RoadMap & road, std::shared_ptr<const TrackGround> ground, const Settings & settings );
 
@@ -67,7 +67,10 @@ namespace dx11z
         [[nodiscard]] const std::vector<std::uint32_t> & Near() const { return m_Near; }
         [[nodiscard]] const std::vector<LitterLeaf> & Flying() const { return m_Air; } // after the last Step
 
+        [[nodiscard]] std::size_t Trees() const { return m_Trees; } // that stand near the road, without those of the background
+
     private:
+        class Groves;
         struct Flyer
         {
             std::uint32_t m_Leaf;
@@ -93,6 +96,7 @@ namespace dx11z
         std::vector<LitterLeaf> m_Air;
         std::unordered_map<std::uint32_t, LitterLeaf> m_Moved; // where the leaves that have moved lay at the start
         std::size_t m_MostFlying = 0;
+        std::size_t m_Trees = 0;
 
         std::shared_ptr<const TrackGround> m_Ground;
         std::minstd_rand m_Random{ 7 };

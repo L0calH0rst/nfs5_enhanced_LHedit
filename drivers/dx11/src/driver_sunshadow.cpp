@@ -113,9 +113,11 @@ namespace dx11z
             struct Spring { int m_Number; float m_Shift[3]; };
             std::vector<Spring> m_Springs; // where the springs (wheels) stood when the mesh was made
             int m_Mesh = -1;
+            int m_Waits = 0; // looks since the mesh no longer fits
         };
 
         SunShadow m_Shadow;
+        std::uint32_t m_CarBuildFlip = 0; // frame in which a mesh of a car was made again
         LooseLight m_Loose;
         bool m_LooseOk = false; // its maps are those of the track
         std::uint32_t m_CarAsks = 0, m_CarBuilds = 0;
@@ -143,6 +145,7 @@ namespace dx11z
     {
         SunShadow::View m_View;
         std::vector<SunShadow::Caster> m_Casters;
+        std::vector<std::uintptr_t> m_Cars; // of the casters
     };
 
     Driver::SunStatePtr::SunStatePtr() = default;
@@ -180,11 +183,16 @@ namespace dx11z
         state->m_Shadow.SetImage( material, m_TrackChunkTexture->m_View.Get(), m_TrackChunkTexture->m_AlphaMin == 0xFF );
     }
 
-    // The painted shadow under a car (R3DCar::DrawShadow): weaker where the car casts a real one.
-    void Driver::OnCarShadow( bool begin )
+    // The painted shadow under a car (R3DCar::DrawShadow): weaker where the car casts a real one. A car with a contact shadow in the
+    // light of the track ('CarContact') does not need it: both together would be a dark patch with a hard outline.
+    void Driver::OnCarShadow( const void * model, bool begin )
     {
         Flush();
         m_CarShadowAlpha = begin ? 1.0f - m_SunShare * (1.0f - m_ConfigSunCarBlob) : 1.0f;
+        constexpr std::uintptr_t CAR_OF_MODEL = 0xF4;
+        if (begin && m_ReflViewIsMain && m_ContactFlip == m_FlipCount && !m_ContactCars.empty() &&
+            std::find( m_ContactCars.begin(), m_ContactCars.end(), Peek<std::uint32_t>( reinterpret_cast<std::uintptr_t>(model) + CAR_OF_MODEL ) ) != m_ContactCars.end())
+            m_CarShadowAlpha *= 1.0f - std::min( m_ConfigSunCarContact, 1.0f ) * (m_NightWhole ? m_NightWholeShare : m_ConfigSunNewLight);
         if (begin && !m_CarShadowLogged && m_SunShare > 0.0f)
         {
             m_CarShadowLogged = true;
@@ -249,6 +257,8 @@ namespace dx11z
         settings.m_SunSize = m_ConfigSunSize;
         settings.m_LeastEdge = m_ConfigSunTrackEdge;
         settings.m_Softness = m_ConfigSunSoftness;
+        settings.m_CarSoftness = m_ConfigSunCarSoftness;
+        settings.m_CarContact = m_ConfigSunCarContact;
         settings.m_MapSize = m_ConfigSunMapSize;
         settings.m_Debug = m_ConfigSunDebug != 0;
         settings.m_NewLight = m_ConfigSunNewLight;
@@ -459,7 +469,15 @@ namespace dx11z
             return std::fabs( shift[0] - spring.m_Shift[0] ) + std::fabs( shift[1] - spring.m_Shift[1] ) + std::fabs( shift[2] - spring.m_Shift[2] ) > SPRING_STEP;
         } );
         if (!sprung && car.m_Key == key_of( car.m_Slots ))
+        {
+            car.m_Waits = 0;
             return car.m_Mesh;
+        }
+        // One mesh per frame, and not in the frame of an impact, which has enough to do. The old shape stays for a few frames.
+        if (car.m_Mesh >= 0 && (++car.m_Waits < 3 || (state.m_CarBuildFlip == m_FlipCount && car.m_Waits < 12)))
+            return car.m_Mesh;
+        car.m_Waits = 0;
+        state.m_CarBuildFlip = m_FlipCount;
         ++state.m_CarBuilds;
         std::uint32_t slots = 0;
         car.m_Springs.clear();
@@ -651,6 +669,7 @@ namespace dx11z
             std::memcpy( caster.m_World + 12, at, sizeof( at ) );
             caster.m_World[15] = 1.0f;
             casters.push_back( caster );
+            scene.m_Cars.push_back( car );
         }
         state->m_CastersLast = casters.size();
         return true;
@@ -751,6 +770,11 @@ namespace dx11z
             m_LooseReady = m_NightWhole && state->m_LooseOk && state->m_Loose.Update( GpuContext(), state->m_Shadow, scene.m_View, true, static_cast<UINT>(m_RenderWidth), static_cast<UINT>(m_RenderHeight) );
             m_NightWholeShare = m_NightWhole ? state->m_Shadow.NightShare() : 0.0f;
             if (m_NightWhole)
+            {
+                m_ContactCars = scene.m_Cars;
+                m_ContactFlip = m_FlipCount;
+            }
+            if (m_NightWhole)
                 m_SunShare = m_ConfigBakeMoon * m_NightWholeShare * scene.m_View.m_Weather;
             m_Context.Forget();
             InvalidatePipeline();
@@ -779,6 +803,8 @@ namespace dx11z
         }
         m_LooseReady = state->m_LooseOk && state->m_Loose.Update( GpuContext(), state->m_Shadow, scene.m_View, false, static_cast<UINT>(m_RenderWidth), static_cast<UINT>(m_RenderHeight) );
         NoteSpriteSun( state->m_Shadow.Light(), scene.m_View.m_Weather ); // asks LooseGround
+        m_ContactCars = scene.m_Cars;
+        m_ContactFlip = m_FlipCount;
         m_SunShare = scene.m_View.m_Weather;
         SunReport( scene );
     }

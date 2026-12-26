@@ -37,7 +37,8 @@ Each LHedit release comes as one package with everything needed: `nfs5_enhanced.
 | Waves like a sea | Long waves with ripples on them instead of the flat mirror, length and height adjustable (`SeaWaves`, `SeaSwell` and the other `Sea...` keys in `[Water]`). |
 | Sun and shadows | A new light for the track by day with real shadows of rocks, trees, bridges and cars (`[SunShadows]`). Tracks without a sun keep the light of the game. |
 | Baked light | Light from the sky and light thrown back by ground, walls and lamps, by day and at night, also on the cars. Worked out once per track in the background (`[BakedLight]`). |
-| Fallen leaves | Autumn leaves under the trees, on the road and beside it, whirled up by passing cars as in the intro (`[Leaves]`). |
+| Light of the instruments | With the light switch on, the scales and needles on the dashboard of your car shine (`[Lights] InstrumentGlow`). |
+| Fallen leaves | Autumn leaves among groups of trees, on the road and beside it, whirled up by passing cars as in the intro (`[Leaves]`). |
 | Grass from the wheels | Blades, tufts, lumps of earth and dust torn out by the wheels, flying on their own path and staying on the ground for a while (`[Grass]`). |
 | Crash parts | Small parts of metal, plastic and glass that fly off in a hard impact, bounce and stay on the road for a while (`[Crash]`). |
 | Wet road | The road gets wet in rain, mirrors sky, cars and lamps, and dries again (`[Wet]`). |

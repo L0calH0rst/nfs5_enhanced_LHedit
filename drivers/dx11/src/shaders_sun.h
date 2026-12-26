@@ -27,6 +27,8 @@ cbuffer SunConstants : register( b0 )
     float4 g_Night; // the light of the night sky on level ground in the open, w share of the light worked out for the night
     float4 g_Moon; // x its share of that light, y its light on level ground in the open, as a factor on 'facing', z from g_Night to the factor on the colours of the day
     float4 g_FogTable[64];
+    float4 g_Contact; // x number of cars in g_ContactCars, y power of the dark below them (0 = off), z width of the edge per metre for shadows of cars, w how far to look for it in metres
+    float4 g_ContactCars[96]; // four each: a place in the world -> across, up, along the car from the middle of its floor; half its width, half its length, height that shuts out the sky, clearance
 };
 
 cbuffer CasterConstants : register( b1 )
@@ -253,7 +255,7 @@ float2 CarBlockers( float4 place, uint map, float2 plane, float2 turn, float up 
 {
     if (any( place.xy != saturate( place.xy ) ))
         return 0.0;
-    return Blockers( place, map, map, plane, max( 0.3, 2.0 * g_Texel[map] ), turn, 8, up );
+    return Blockers( place, map, map, plane, max( g_Contact.w, 2.0 * g_Texel[map] ), turn, 8, up );
 }
 
 // x visible share of the sun, y half the width of the edge.
@@ -262,8 +264,8 @@ float2 CarShadow( float2 found, float4 place, uint map, float2 plane, float2 tur
     float2 seen = float2( 1.0, 1.0 );
     [branch] if (found.y > 0.0)
     {
-        seen.y = max( min( found.x / found.y * g_Size.y, 1.0 ), g_Bias.w * g_Texel[map] );
-        seen.x = Looks( place, map, map, plane, seen.y, turn, 16 );
+        seen.y = max( min( found.x / found.y * g_Contact.z, 1.0 ), g_Bias.w * g_Texel[map] );
+        seen.x = Looks( place, map, map, plane, seen.y, turn, 32 );
     }
     return seen;
 }
@@ -480,6 +482,40 @@ float2 CrownLight( float4 crown, float3 world, float3 to_sun )
     return lerp( float2( 0.75, 1.0 ), light, saturate( crown.w ) );
 }
 
+// Contact shadow: how much of the sky the ground still sees below the cars and in their shadow ('[SunShadows] CarContact'). A car is a
+// box with round corners over a gap: below it only a strip of sky through the gap is left. Beside it the wall hides up to half of the
+// sky, but that counts only by 'taken', the share of the sun this car takes away here: on ground in the sun it would be a dark halo
+// around the whole car. 1 = all.
+float CarOpen( float3 world, float3 normal, float taken )
+{
+    float open = 1.0;
+    int number = int( g_Contact.x );
+    [branch] if (g_Contact.y > 0.0 && normal.y > 0.2)
+    {
+        [loop] for (int i = 0; i < number; ++i)
+        {
+            float4 place = float4( world, 1.0 ), size = g_ContactCars[i * 4 + 3];
+            float3 at = float3( dot( place, g_ContactCars[i * 4] ), dot( place, g_ContactCars[i * 4 + 1] ), dot( place, g_ContactCars[i * 4 + 2] ) );
+            const float ROUND = 0.4, FAR = 3.0; // metres
+            float2 beside = abs( at.xz ) - size.xy;
+            [branch] if (max( beside.x, beside.y ) < FAR && abs( at.y ) < 3.0)
+            {
+                beside += ROUND;
+                float off = length( max( beside, 0.0 ) ) + min( max( beside.x, beside.y ), 0.0 ) - ROUND; // below 0 = under the car
+                float tall = off > 0.0 ? size.z : size.w;
+                float shut = 0.5 - 0.5 * off / sqrt( off * off + tall * tall );
+                shut = lerp( smoothstep( 0.0, 0.3, -off ), shut * saturate( FAR - off ), taken );
+                // Weaker with the height of a jump, and not on what stands higher than the floor of the car.
+                float lift = max( -at.y - 0.1, 0.0 ) * 2.0;
+                shut *= saturate( 1.5 - 1.5 * at.y ) / ( 1.0 + lift * lift );
+                open *= 1.0 - shut;
+            }
+        }
+        open = lerp( 1.0, pow( max( open, 1e-3 ), g_Contact.y ), saturate( normal.y * 2.0 - 0.4 ) );
+    }
+    return open;
+}
+
 LightPixel LightPS( LightOut whole )
 {
     LightPixel output;
@@ -530,6 +566,9 @@ LightPixel LightPS( LightOut whole )
             lamps_back = root * root * 2.0 * g_Bake.x;
         }
     }
+    float open = CarOpen( input.m_World, normal, shadows.x * shadows.z * ( 1.0 - shadows.w ) );
+    corner *= open;
+    sky_seen *= open;
 #endif
     // Clouds spread a part of the sun over the whole sky, without its colour.
     float3 spread = dot( g_NewSun.rgb, 1.0 / 3.0 ) * 0.35 * sky_seen;
@@ -538,7 +577,7 @@ LightPixel LightPS( LightOut whole )
 #ifdef LEAVES
         light += g_Size.w * LampLight( whole.m_Lamps, whole.m_Corner, input.m_World, normal, true );
 #else
-        light += g_Size.w * LampLight( whole.m_Lamps, whole.m_Corner, input.m_World, normalize( input.m_Round + normal * 1e-3 ), false );
+        light += g_Size.w * open * LampLight( whole.m_Lamps, whole.m_Corner, input.m_World, normalize( input.m_Round + normal * 1e-3 ), false );
 #endif
     // Only the light from all sides has the shade in corners: in the sun and close to a lamp it hardly shows.
     float lost = dot( ( around + lamps_back ) * ( 1.0 - corner ), float3( 0.30, 0.59, 0.11 ) );
@@ -642,6 +681,10 @@ LightPixel NightWorldPS( LightOut whole )
     float4 shadows = Shadows( input.m_World, normal, to_moon, facing, away, reach > 0.0 && round_facing > 0.0, input.m_Position.xy, leaves_away );
     float through = 0.3 * saturate( leaves_away / LOW_THINGS );
     float visible = lerp( input.m_Baked, shadows.x * lerp( through, 1.0, shadows.z ) * shadows.w * turned, g_Shade.w > 0.0 ? reach / g_Shade.w : 0.0 ) * ( 1.0 - shut );
+#ifndef LEAVES
+    float under = CarOpen( input.m_World, normal, shadows.x * shadows.z * ( 1.0 - shadows.w ) );
+    corner *= under;
+#endif
 
     // The moon comes on top of the sky, which it takes some of its light; in rain clouds there is none. Nowhere quite black: the eyes
     // get used to the dark.
@@ -658,7 +701,7 @@ LightPixel NightWorldPS( LightOut whole )
 #ifdef LEAVES
         float3 straight = LampLight( whole.m_Lamps, whole.m_Corner, input.m_World, normal, true );
 #else
-        float3 straight = LampLight( whole.m_Lamps, whole.m_Corner, input.m_World, normalize( input.m_Round + normal * 1e-3 ), false );
+        float3 straight = under * LampLight( whole.m_Lamps, whole.m_Corner, input.m_World, normalize( input.m_Round + normal * 1e-3 ), false );
 #endif
         lamps += straight;
         old += straight;

@@ -1255,8 +1255,11 @@ namespace dx11z
         // modelled apart, the same part of two cars) shared one entry and threw each other out every frame (17 % rebuilt
         // in the garage, 29 % in a race). A fingerprint of the index list and the texture coordinates tells them apart.
         const std::uint64_t shape = CarReflShape( m_BatchVertices.data(), count, m_BatchIndices.data(), m_BatchIndices.size(), false );
+        // The texture itself too: two cars of the same model and colour have the same pages, but not the same dents.
+        const std::uint32_t repaints = m_Bound[0] != nullptr ? m_Bound[0]->m_Repaints : 0;
         const std::uint64_t weld_key = cells_key ^ (static_cast<std::uint64_t>(count) * 0xC2B2AE3D27D4EB4Full) ^
-            (static_cast<std::uint64_t>(blended ? 1 : 0) << 63) ^ (shape * 0x9E3779B97F4A7C15ull);
+            (static_cast<std::uint64_t>(blended ? 1 : 0) << 63) ^ (shape * 0x9E3779B97F4A7C15ull) ^
+            (static_cast<std::uint64_t>(reinterpret_cast<std::uintptr_t>(m_Bound[0])) * 0x165667B19E3779F9ull);
         CarReflWeld * weld_entry = nullptr;
         bool weld_known = false;
         {
@@ -1394,6 +1397,7 @@ namespace dx11z
             // Built far away (few pixels, rounded screen positions) and now drawn much larger: build anew.
             cached = weld.m_ObjNormal.size() == count && weld.m_ObjCrease == m_ConfigCarReflCreaseCos && weld.m_ObjSeam == seam_fix &&
                 extent <= weld.m_ObjExtent * 2.0f + 1.0f;
+            const bool usable = cached;
             for (int k = 0; cached && k < weld.m_ObjCheckCount; ++k)
             {
                 const std::uint32_t index = weld.m_ObjCheckIndex[static_cast<std::size_t>(k)];
@@ -1407,6 +1411,19 @@ namespace dx11z
                 const auto & kept = weld.m_ObjCheck[static_cast<std::size_t>(k)];
                 for (int j = 0; j < 3; ++j)
                     cached = cached && std::abs( p[j] - kept[static_cast<std::size_t>(j)] ) < 0.005;
+            }
+            if (weld.m_ObjRepaints != repaints)
+            {
+                if (m_CarReflDentFlip != m_FlipCount)
+                {
+                    m_CarReflDentFlip = m_FlipCount;
+                    m_CarReflDentCorners = 0;
+                }
+                cached = usable && m_CarReflDentCorners >= CAR_REFL_DENT_CORNERS;
+                if (cached)
+                    ++m_CarReflDentLater;
+                else if (usable)
+                    m_CarReflDentCorners += count;
             }
         }
 
@@ -1666,6 +1683,7 @@ namespace dx11z
                         break;
                     }
             }
+            weld.m_ObjRepaints = repaints;
             weld.m_ObjCrease = m_ConfigCarReflCreaseCos;
             weld.m_ObjSeam = seam_fix;
             weld.m_ObjExtent = extent;
@@ -2318,6 +2336,7 @@ namespace dx11z
             constants[93] = m_ConfigCarReflBaseCoat;
             constants[94] = m_ConfigCarReflBaseBlur;
             constants[95] = m_ConfigCarReflBaseTint;
+            constants[123] = m_ConfigCarReflSkyStrength * CarSkyOpen( m_CarLodObject ); // g_SnowUp.w
             constants[2] = 1.0f / static_cast<float>(std::max( m_Width, 1 ));
             constants[3] = 1.0f / static_cast<float>(std::max( m_Height, 1 ));
             std::memcpy( constants + 4, viewport, sizeof( float ) * 4 );

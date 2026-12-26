@@ -390,7 +390,7 @@ namespace dx11z
 
             case 0x18:
             case 0x66:
-                if (m_LoggedDepthBias.insert( static_cast<std::int32_t>(v) ).second)
+                if (m_LoggedDepthBias.size() < 64 && m_LoggedDepthBias.insert( static_cast<std::int32_t>(v) ).second)
                     Log( "Depth bias %d (state 0x%X) first used", static_cast<std::int32_t>(v), state );
                 m_DepthBias = m_ConfigTestNoZBias ? 0.0f : static_cast<float>(static_cast<std::int32_t>(v)) * DEPTH_BIAS_UNIT;
                 break;

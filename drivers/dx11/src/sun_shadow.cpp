@@ -14,6 +14,7 @@ namespace dx11z
     namespace
     {
         constexpr int MAP_PLACES = 4; // as SunShadow::MAP_PLACES
+        constexpr std::size_t MAX_CONTACTS = 24; // g_ContactCars
         constexpr UINT STENCIL_DONE = 16; // the light went over this sample already
 
         struct Constants
@@ -35,6 +36,8 @@ namespace dx11z
             float m_Night[4];
             float m_Moon[4];
             float m_FogTable[256];
+            float m_Contact[4];
+            float m_ContactCars[MAX_CONTACTS][4][4];
         };
     }
 
@@ -172,6 +175,7 @@ namespace dx11z
         m_Baked.Clear();
         m_Images.clear();
         m_Whole.clear();
+        m_Hard.clear();
         m_AsSolid = 0;
         m_Materials.clear();
         m_SolidVertices = 0;
@@ -281,6 +285,9 @@ namespace dx11z
         m_Materials = track.m_Materials;
         m_SolidVertices = track.m_SolidVertices;
         m_AsSolid = track.m_AsSolid;
+        for (const TrackMaterial & material : track.m_Materials)
+            if (IsHard( material ))
+                m_Hard.insert( material.m_Id );
         m_Light = light;
         m_Settings = settings;
         m_Low = 1e9f;
@@ -334,6 +341,21 @@ namespace dx11z
         if (FAILED( device->CreateBuffer( &desc, &data, mesh.m_Buffer.Put() ) ))
             return -1;
         mesh.m_Count = static_cast<UINT>(vertices.size());
+        // The floor of a car: only its lower half, without mirrors and wings.
+        for (const TrackVertex & one : vertices)
+            mesh.m_Height = std::max( mesh.m_Height, one.m_Position[1] );
+        float least[2] = { 1e9f, 1e9f }, most[2] = { -1e9f, -1e9f };
+        for (const TrackVertex & one : vertices)
+            for (int i = 0; i < 2 && one.m_Position[1] <= 0.45f * mesh.m_Height; ++i)
+            {
+                least[i] = std::min( least[i], one.m_Position[i * 2] );
+                most[i] = std::max( most[i], one.m_Position[i * 2] );
+            }
+        for (int i = 0; i < 2 && least[i] <= most[i]; ++i)
+        {
+            mesh.m_Floor[i] = 0.5f * (least[i] + most[i]);
+            mesh.m_Floor[2 + i] = 0.5f * (most[i] - least[i]);
+        }
         if (replace >= 0 && replace < static_cast<int>(m_Meshes.size()))
         {
             m_Meshes[static_cast<std::size_t>(replace)] = mesh;
@@ -492,7 +514,7 @@ namespace dx11z
         }
     }
 
-    bool SunShadow::UploadConstants( ID3D11DeviceContext * context, const View & view, bool cars, bool night )
+    bool SunShadow::UploadConstants( ID3D11DeviceContext * context, const View & view, const std::vector<Caster> & casters, bool night )
     {
         const float spans[MAP_PLACES] = { m_Settings.m_NearSpan, m_Settings.m_FarSpan, m_Settings.m_CarSpan, m_Settings.m_FarCarSpan };
         const float size = static_cast<float>(m_Settings.m_MapSize);
@@ -526,7 +548,7 @@ namespace dx11z
         c.m_Depth[2] = std::tan( m_Settings.m_SunSize * 0.0174533f );
         c.m_Depth[3] = m_Settings.m_WidestEdge;
         c.m_FogMore[1] = m_Settings.m_Relight;
-        c.m_FogMore[2] = cars ? 1.0f : 0.0f;
+        c.m_FogMore[2] = casters.empty() ? 0.0f : 1.0f;
         c.m_FogMore[3] = m_Settings.m_LeastEdge;
         for (int i = 0; i < 3; ++i)
             c.m_NewSun[i] = m_Light.m_NewSun[i];
@@ -552,6 +574,38 @@ namespace dx11z
         }
         for (int i = 0; i < 256; ++i)
             c.m_FogTable[i] = view.m_FogTable != nullptr ? static_cast<float>(view.m_FogTable[i]) / 255.0f : 1.0f;
+        const float edge = std::tan( m_Settings.m_SunSize * m_Settings.m_CarSoftness * 0.0174533f );
+        c.m_Contact[1] = 0.8f * m_Settings.m_CarContact; // matched to a picture, the ambient occlusion of the frame comes on top
+        c.m_Contact[2] = edge;
+        c.m_Contact[3] = std::clamp( 4.5f * edge, 0.3f, 1.0f ); // the edge of the roof's shadow with a low sun
+        std::size_t number = 0;
+        for (const Caster & caster : casters)
+        {
+            if (number >= MAX_CONTACTS || caster.m_Mesh < 0 || caster.m_Mesh >= static_cast<int>(m_Meshes.size()))
+                continue;
+            const Mesh & mesh = m_Meshes[static_cast<std::size_t>(caster.m_Mesh)];
+            const float * world = caster.m_World;
+            const float square = world[4] * world[4] + world[5] * world[5] + world[6] * world[6];
+            if (square < 1e-6f || mesh.m_Floor[2] <= 0.0f || mesh.m_Floor[3] <= 0.0f)
+                continue;
+            const float scale = std::sqrt( square ); // of the model, the same on all axes
+            auto & to = c.m_ContactCars[number++];
+            for (int r = 0; r < 3; ++r)
+            {
+                for (int i = 0; i < 3; ++i)
+                {
+                    to[r][i] = world[r * 4 + i] / scale;
+                    to[r][3] -= to[r][i] * world[12 + i];
+                }
+                if (r != 1)
+                    to[r][3] -= mesh.m_Floor[r / 2] * scale;
+            }
+            to[3][0] = mesh.m_Floor[2] * scale;
+            to[3][1] = mesh.m_Floor[3] * scale;
+            to[3][2] = 0.25f * mesh.m_Height * scale; // the body leans away above the bumpers and lets the sky in
+            to[3][3] = 0.18f * scale;
+        }
+        c.m_Contact[0] = static_cast<float>(number);
         return Upload( context, m_Constants.Get(), &c, sizeof( c ) );
     }
 
@@ -584,7 +638,7 @@ namespace dx11z
         }
 
         DrawMaps( context, view, casters );
-        if (!UploadConstants( context, view, !casters.empty() ))
+        if (!UploadConstants( context, view, casters ))
             return;
 
         ID3D11ShaderResourceView * none = nullptr;
@@ -661,8 +715,8 @@ namespace dx11z
         return ok && SUCCEEDED( device->CreateRenderTargetView( m_LightTexture.Get(), nullptr, m_LightTarget.Put() ) );
     }
 
-    // The materials with holes whose texture is known, at t0.
-    void SunShadow::DrawLeaves( ID3D11DeviceContext * context )
+    // The materials with holes whose texture is known, at t0. What is lit as a wall comes with its fronts only, as in the game.
+    void SunShadow::DrawLeaves( ID3D11DeviceContext * context, ID3D11RasterizerState * fronts )
     {
         for (const TrackMaterial & material : m_Materials)
         {
@@ -671,12 +725,13 @@ namespace dx11z
                 continue;
             ID3D11ShaderResourceView * texture = image->second.Get();
             context->PSSetShaderResources( 0, 1, &texture );
+            context->RSSetState( LitAsWall( material.m_Id ) ? fronts : m_ReceiverRaster.Get() );
             context->Draw( material.m_Count, material.m_First );
         }
     }
 
     // Solid faces as the game draws them, without their backs: with the camera behind a rock wall the wall is not in the picture,
-    // and its distance here would keep the light from what is seen through it. Leaves and fences from both sides.
+    // and its distance here would keep the light from what is seen through it. Leaves from both sides.
     ID3D11RasterizerState * SunShadow::Fronts( const View & view ) const
     {
         const float * m = view.m_ClipOfWorld;
@@ -694,7 +749,7 @@ namespace dx11z
         if (!CreateLightTarget( device.Get(), width, height ))
             return nullptr;
         DrawMaps( context, view, casters );
-        if (!UploadConstants( context, view, !casters.empty() ))
+        if (!UploadConstants( context, view, casters ))
             return nullptr;
 
         DrawTrackDepth( context, view, width, height );
@@ -730,7 +785,6 @@ namespace dx11z
         context->ClearDepthStencilView( m_LightDepth.Get(), D3D11_CLEAR_DEPTH, view.m_ReversedZ ? 0.0f : 1.0f, 0 );
         context->RSSetViewports( 1, &viewport );
         context->RSSetScissorRects( 1, &scissor );
-        ID3D11RasterizerState * const both = m_ReceiverRaster.Get();
         ID3D11RasterizerState * const fronts = Fronts( view );
         context->RSSetState( fronts );
         context->OMSetDepthStencilState( m_LightFirst[view.m_ReversedZ ? 1 : 0].Get(), 0 );
@@ -746,27 +800,27 @@ namespace dx11z
         context->VSSetShader( m_LightVs.Get(), nullptr, 0 );
         context->PSSetShader( nullptr, nullptr, 0 );
         context->Draw( m_SolidVertices, 0 );
-        context->RSSetState( both );
         ID3D11SamplerState * wrap = m_Wrap.Get();
         context->PSSetSamplers( 0, 1, &wrap );
         context->PSSetShader( m_LightHolesPs.Get(), nullptr, 0 );
-        DrawLeaves( context );
+        DrawLeaves( context, fronts );
     }
 
-    // All faces of the track whose texture is known: solid ones, those with holes that have none, and leaves.
+    // All faces of the track whose texture is known: solid ones, hard ones whose texture may have holes, and leaves. As leaves a house
+    // front with a hole in its texture let the sun through from behind.
     void SunShadow::DrawTrackFaces( ID3D11DeviceContext * context, ID3D11RasterizerState * fronts, ID3D11PixelShader * solid, ID3D11PixelShader * leaves )
     {
         context->PSSetShader( solid, nullptr, 0 );
         context->RSSetState( fronts );
         context->Draw( m_SolidVertices, 0 );
-        context->RSSetState( m_ReceiverRaster.Get() );
-        const auto is_whole = [this]( const TrackMaterial & material ) { return m_AsSolid != 0 && m_Whole.find( material.m_Id ) != m_Whole.end(); };
+        const auto as_wall = [this]( const TrackMaterial & material ) { return m_AsSolid != 0 && LitAsWall( material.m_Id ); };
         for (const TrackMaterial & material : m_Materials)
-            if (!material.m_Opaque && is_whole( material ) && m_Images.find( material.m_Id ) != m_Images.end())
+            if (!material.m_Opaque && as_wall( material ) && m_Images.find( material.m_Id ) != m_Images.end())
                 context->Draw( material.m_Count, m_AsSolid + material.m_First - m_SolidVertices );
         context->PSSetShader( leaves, nullptr, 0 );
+        context->RSSetState( m_ReceiverRaster.Get() );
         for (const TrackMaterial & material : m_Materials)
-            if (!material.m_Opaque && !is_whole( material ) && m_Images.find( material.m_Id ) != m_Images.end())
+            if (!material.m_Opaque && !as_wall( material ) && m_Images.find( material.m_Id ) != m_Images.end())
                 context->Draw( material.m_Count, material.m_First );
     }
 
@@ -822,19 +876,18 @@ namespace dx11z
         context->PSSetShader( solid, nullptr, 0 );
         context->RSSetState( fronts );
         context->Draw( m_NightSolid, 0 );
-        context->RSSetState( m_ReceiverRaster.Get() );
         const auto there = [this]( const TrackGeometry::NightPart & part )
         {
             const auto image = m_Images.find( part.m_Id );
             return image != m_Images.end() && image->second;
         };
-        const auto is_whole = [this]( const TrackGeometry::NightPart & part ) { return m_Whole.find( part.m_Id ) != m_Whole.end(); };
         for (const TrackGeometry::NightPart & part : m_NightParts)
-            if (is_whole( part ) && there( part ))
+            if (LitAsWall( part.m_Id ) && there( part ))
                 context->Draw( part.m_CountAsSolid, part.m_FirstAsSolid );
         context->PSSetShader( leaves, nullptr, 0 );
+        context->RSSetState( m_ReceiverRaster.Get() );
         for (const TrackGeometry::NightPart & part : m_NightParts)
-            if (!is_whole( part ) && there( part ))
+            if (!LitAsWall( part.m_Id ) && there( part ))
                 context->Draw( part.m_Count, part.m_First );
     }
 
@@ -848,7 +901,7 @@ namespace dx11z
         const bool moon = m_Settings.m_Moon > 0.0f && view.m_Weather > 0.0f;
         if (moon)
             DrawMaps( context, view, casters );
-        if (!UploadConstants( context, view, moon && !casters.empty(), true ))
+        if (!UploadConstants( context, view, moon ? casters : std::vector<Caster>(), true ))
             return false;
         DrawTrackDepth( context, view, width, height );
 
@@ -885,7 +938,7 @@ namespace dx11z
             return nullptr;
         ComPtr<ID3D11Device> device;
         context->GetDevice( device.Put() );
-        if (!CreateLightTarget( device.Get(), width, height ) || !UploadConstants( context, view, false, true ))
+        if (!CreateLightTarget( device.Get(), width, height ) || !UploadConstants( context, view, {}, true ))
             return nullptr;
 
         // What stands before these triangles is not in the picture: the scene shader compares the distances (TrackSun).
@@ -926,6 +979,7 @@ namespace dx11z
             if (ID3D11ShaderResourceView * texture = texture_of( part ); texture != nullptr)
             {
                 context->PSSetShaderResources( 0, 1, &texture );
+                context->RSSetState( LitAsWall( part.m_Id ) ? fronts : both );
                 context->Draw( part.m_Count, part.m_First );
             }
 

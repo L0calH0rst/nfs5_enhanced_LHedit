@@ -206,8 +206,8 @@ namespace dx11z
             state.m_Ground = std::move( made.m_Ground );
             state.m_Litter = std::move( made.m_Litter );
             const bool ok = state.m_Litter != nullptr && state.m_Draw.SetLeaves( m_Device.Get(), *state.m_Litter, state.m_MostFlying );
-            Log( "Leaves: track '%s', ground %s, %zu leaves in %zu squares%s", state.m_Path.c_str(), state.m_Ground ? "read" : "FAILED", state.m_Litter ? state.m_Litter->Leaves().size() : 0,
-                state.m_Litter ? state.m_Litter->Cells().size() : 0, ok || !state.m_Created ? "" : state.m_Litter ? ", buffers FAILED" : ", no trees that lose leaves" );
+            Log( "Leaves: track '%s', ground %s, %zu leaves in %zu squares, %zu trees%s", state.m_Path.c_str(), state.m_Ground ? "read" : "FAILED", state.m_Litter ? state.m_Litter->Leaves().size() : 0,
+                state.m_Litter ? state.m_Litter->Cells().size() : 0, state.m_Litter ? state.m_Litter->Trees() : 0, ok || !state.m_Created ? "" : state.m_Litter ? ", buffers FAILED" : ", no group of trees that lose leaves" );
             if (!ok)
                 state.m_Litter.reset();
         }

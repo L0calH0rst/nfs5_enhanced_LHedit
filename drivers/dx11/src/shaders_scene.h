@@ -212,7 +212,7 @@ cbuffer DrawConstants : register( b0 )
     float4 g_Factor;
     float4 g_FogColor;
     float4 g_FogParams; // start, end, density, table mode
-    int4 g_Flags; // fog enable, specular enable, alpha func, texture mask
+    int4 g_Flags; // fog enable, specular enable, alpha func, texture mask (+ 4: skid marks, SoilMark)
     float4 g_AlphaRef; // x: reference 0 to 1, y: shore fade ('[Water] ShoreFade', alpha below it transparent), z/w: water far fade start/end (w)
     float4 g_Debug; // x: tint for '[Dx11] Measure = 2', y: edge pass, z: edge reference, w: '[Dx11] AlphaMipScale'
     float4 g_Head; // '[Dx11] Headlights': x on, y scale x, z scale z, w scale y
@@ -220,7 +220,7 @@ cbuffer DrawConstants : register( b0 )
     float4 g_HeadProjection; // fx, fy, cx, cy of the game projection
     row_major float4x4 g_ViewToLight;
     int4 g_Extra; // x: number of other racers' headlights (PLAN.md 9.11), y z soft particles, w scale of the depth over rhw (asfloat, SceneDepth)
-    float4 g_HeadHigh; // high beam of the player's light: factors on the z, x and y scales (PLAN.md 9.10); w: 1 = take the new light of the track (TrackSun), 2 = add its lamps at night, 3 = the same picture has the whole light of the night, below 0: painted shadow, times 1 + w
+    float4 g_HeadHigh; // high beam of the player's light: factors on the z, x and y scales (PLAN.md 9.10); w: 1 = take the new light of the track (TrackSun), 2 = add its lamps at night, 3 = the same picture has the whole light of the night, 4 = skid mark, takes the light of the ground (day or whole night), below 0: painted shadow, times 1 + w
     int4 g_Rear; // x: number of tail light glows (PLAN.md 11.5), y: 1 = lighthouse beam with a soft edge ('[Weather] BeamSoftEdge'), z depth shift, w offset of the depth over rhw (asfloat, SceneDepth)
     float4 g_RearShape; // rear offset, reach, lamp x, lamp spread
     float4 g_Test; // test switches (BUGS.md B21): x '[Dx11] TestVertexAlpha', y '[Weather] NightEdgeLight'
@@ -233,6 +233,8 @@ cbuffer DrawConstants : register( b0 )
     // g_Weather2.yzw light of the track in the shadow; g_SnowToWorld (screen x w, y w, w, 1) to cells of the map, metres of height.
     row_major float4x4 g_SnowToWorld; // screen side (xc, yc, wc, 1) to track space, for the slope of the snow
     float4 g_Wet; // 16.2a wet surfaces: x darkening (1 - factor, 0 = none), y class (1 road, 2 rough, 3 other track), z test view, w wet amount
+    // Instruments of the player's car (driver_gauges.cpp) use places of snow and wet road, which a car does not have: g_Wet.y -1 dials,
+    // -2 needles, g_Wet.w brightness, g_Weather2.yzw colour of the bulbs.
     // The light arrays come last (the driver uploads only the used entries of each).
     float4 g_ExtraColour[16];
     row_major float4x4 g_ExtraViewToLight[16];
@@ -584,6 +586,104 @@ float4 Pipeline( float4 diffuse, float4 specular, float4 tex0, float4 tex1 )
 #define NO_SNOW_SLOPE
 #endif
 
+#if !defined( MIRROR_PASS ) && !defined( SPRITE_PASS )
+#define INSTRUMENTS
+// Light of the instruments. A mark of the scale is brighter than what is around it, whatever the car: white, green or orange on
+// black. Not the rim, bright all along the circle, and not the hub. White dials are lit through from behind, but weakly.
+float3 DialTexel( float2 uv, float2 dx, float2 dy ) { return g_Texture0.SampleGrad( g_Sampler0, uv, dx, dy ).rgb; }
+float Brightest( float3 c ) { return max( max( c.r, c.g ), c.b ); }
+
+float3 InstrumentLight( float4 uv, float3 tex, float2 dx, float2 dy )
+{
+    float bright = Brightest( tex );
+    float3 own = tex / max( bright, 0.25 ); // the colour at full light
+    if ( g_Wet.y < -1.5 )
+        return 0.8 * own * smoothstep( 0.08, 0.3, bright );
+
+    // uv.zw: 1 + u of the middle + 4 x half the size in 1/1024, v of the middle (GaugeBatch).
+    float size = floor( uv.z * 0.25 ) / 1024.0;
+    float2 off = uv.xy - float2( uv.z - floor( uv.z * 0.25 ) * 4.0 - 1.0, uv.w );
+    bool round_dial = size > 0.0;
+    float r = round_dial ? length( off ) / size : 0.5;
+    float reach = round_dial ? 0.17 * size : 0.02;
+    float around = 0.0;
+    float3 halo = 0.0;
+    [unroll] for ( int i = 0; i < 8; ++i )
+    {
+        float2 way;
+        sincos( ( i + 0.5 ) * 0.785398, way.y, way.x );
+        float3 t = DialTexel( uv.xy + way * reach, dx, dy );
+        float b = Brightest( t );
+        around += b / 8.0;
+        halo += t * smoothstep( 0.35, 0.7, b ) / 8.0;
+    }
+    float ring = 0.0;
+    if ( round_dial )
+    {
+        ring = 1.0;
+        static const float turns[4] = { 0.07, -0.06, 0.13, -0.145 };
+        [unroll] for ( int k = 0; k < 4; ++k )
+        {
+            float s, c;
+            sincos( turns[k], s, c );
+            ring = min( ring, Brightest( DialTexel( uv.xy - off + float2( off.x * c - off.y * s, off.x * s + off.y * c ), dx, dy ) ) );
+        }
+    }
+    // A white dial: most of a circle half way out is bright. Its marks are the dark ones, only coloured digits shine there.
+    float white = 0.0;
+    if ( round_dial )
+    {
+        float2 centre = uv.xy - off;
+        [unroll] for ( int j = 0; j < 8; ++j )
+        {
+            float2 way;
+            sincos( j * 0.785398 + 0.2, way.y, way.x );
+            white += smoothstep( 0.55, 0.75, Brightest( DialTexel( centre + way * ( j & 1 ? 0.5 : 0.36 ) * size, dx, dy ) ) ) / 8.0;
+        }
+        white = smoothstep( 0.35, 0.6, white );
+    }
+    float coloured = smoothstep( 0.45, 0.7, ( bright - min( min( tex.r, tex.g ), tex.b ) ) / max( bright, 0.01 ) );
+    float outside = 1.0 - smoothstep( 0.97, 1.02, r );
+    float hub = smoothstep( 0.16, 0.26, r );
+    float mark = smoothstep( 0.07, 0.28, bright - max( around, ring ) ) * outside * hub * ( 1.0 - white * ( 1.0 - coloured ) );
+    float face = max( smoothstep( 0.42, 0.7, around ), white );
+    return 0.85 * own * mark + 0.3 * halo * ( 1.0 - face ) * ( 1.0 - white ) * ( 1.0 - smoothstep( 0.78, 0.9, r ) ) * hub + 0.28 * tex * face * ( 1.0 - smoothstep( 0.86, 0.94, r ) );
+}
+#endif
+
+#if !defined( MIRROR_PASS ) && !defined( SPRITE_PASS )
+#define SOIL_MARKS
+float SoilHash( float2 p )
+{
+    float3 q = frac( p.xyx * 0.1031 );
+    q += dot( q, q.yzx + 33.33 );
+    return frac( ( q.x + q.y ) * q.z );
+}
+
+float SoilNoise( float2 p )
+{
+    float2 i = floor( p ), f = p - i;
+    f = f * f * ( 3.0 - 2.0 * f );
+    return lerp( lerp( SoilHash( i ), SoilHash( i + float2( 1, 0 ) ), f.x ), lerp( SoilHash( i + float2( 0, 1 ) ), SoilHash( i + 1.0 ), f.x ), f.y );
+}
+
+// Torn up earth of a skid mark in grass or dirt: ragged at the sides, with clumps and gaps of grass. uv: across 0 ... 1, along one per
+// step of the wheel. rgb factor on the colour of the earth, a how much of the grass it hides.
+float4 SoilMark( float2 uv, float2 wide )
+{
+    // Far away the grains are smaller than a pixel: then their mean.
+    float grain = saturate( 1.5 - max( wide.x * 22.0, wide.y * 53.0 ) ), clump = saturate( 1.5 - max( wide.x * 8.0, wide.y * 17.0 ) );
+    float coarse = SoilNoise( uv * float2( 3.0, 4.0 ) + float2( 7.0, 0.0 ) );
+    float middle = lerp( 0.5, SoilNoise( uv * float2( 8.0, 17.0 ) + float2( 0.0, 3.0 ) ), clump );
+    float fine = lerp( 0.5, SoilNoise( uv * float2( 22.0, 53.0 ) ), grain );
+    float side = abs( uv.x * 2.0 - 1.0 ) + ( coarse - 0.5 ) * 0.55 + ( middle - 0.5 ) * 0.45;
+    float cover = ( 1.0 - smoothstep( 0.45, 0.95, side ) ) * ( 1.0 - smoothstep( 0.9, 1.0, abs( uv.x * 2.0 - 1.0 ) ) );
+    cover *= 0.3 + 0.6 * smoothstep( 0.25, 0.65, coarse * 0.4 + middle * 0.35 + fine * 0.25 );
+    float3 dry = lerp( 1.0, float3( 1.9, 1.75, 1.45 ), 0.7 * smoothstep( 0.55, 0.8, middle ) );
+    return float4( dry * ( 0.55 + 0.9 * fine ), cover );
+}
+#endif
+
 #ifdef EARLYZ
 [earlydepthstencil]
 #endif
@@ -608,7 +708,15 @@ float4 MainPS( PixelIn input ) : SV_Target
     // 3 = night as well, but the picture is all of the light: the colour of the pixel is not darkened again.
     float3 trackLamps = float3( 0.0, 0.0, 0.0 );
     bool loose = g_LooseTexel.x > 0.0; // nothing bound = 0
-    if ( g_HeadHigh.w > 2.5 )
+    if ( g_HeadHigh.w > 3.5 )
+    {
+        // Skid mark: it lies a little above the ground, so the pixel of the ground there and no look at the distance. On the
+        // road it is black and stays that.
+        float4 light = g_TrackSun.Load( int3( input.m_Position.xy, 0 ) );
+        nightLit = g_Night.w > 0.5 && g_Night.w < 1.5;
+        diffuse.rgb *= light.a > 0.0 ? light.rgb : nightLit ? g_Night.rgb : float3( 0.5, 0.5, 0.5 );
+    }
+    else if ( g_HeadHigh.w > 2.5 )
     {
         float4 light = TrackSun( input.m_Position.xy, input.m_EyeDepth, 1e6 );
         if ( light.a > 0.5 && g_Night.w > 0.5 && g_Night.w < 1.5 )
@@ -650,6 +758,11 @@ float4 MainPS( PixelIn input ) : SV_Target
 
     float4 tex0 = ( g_Flags.w & 1 ) ? g_Texture0.Sample( g_Sampler0, input.m_Uv.xy ) : float4( 1, 1, 1, 1 );
     float4 tex1 = ( g_Flags.w & 2 ) ? g_Texture1.Sample( g_Sampler1, input.m_Uv.zw ) : float4( 1, 1, 1, 1 );
+#ifdef SOIL_MARKS
+    float2 soilWide = fwidth( input.m_Uv.xy );
+    [branch] if ( ( g_Flags.w & 4 ) && input.m_Diffuse.r > input.m_Diffuse.b + 0.03 )
+        tex0 = SoilMark( input.m_Uv.xy, soilWide );
+#endif
 
     // Lighthouse beam: four faces, texture u 0.02 at the lamp to 0.98 at the far end, v 0.98 on the middle line of the beam to
     // 0.02 at the outer edges. The game's texture is nowhere clear (alpha 12 of 255 outside the light, 26 at the far end), so
@@ -685,6 +798,10 @@ float4 MainPS( PixelIn input ) : SV_Target
             snowUp = smoothstep( 0.35, 0.85, n.y );
         }
     }
+#endif
+
+#ifdef INSTRUMENTS
+    float2 dialDx = ddx( input.m_Uv.xy ), dialDy = ddy( input.m_Uv.xy );
 #endif
 
     // Shore textures fade out towards the water: the lower alpha range becomes transparent, the rest ramps up.
@@ -893,6 +1010,12 @@ float4 MainPS( PixelIn input ) : SV_Target
     // Night, sky (2) and light sprites (3): the factor of the draw.
     if ( g_Night.w > 1.5 )
         current.rgb *= g_Night.rgb;
+
+#ifdef INSTRUMENTS
+    // On top of night, storm and fog: the bulbs do not care. By day they hardly show.
+    [branch] if ( g_Wet.y < -0.5 )
+        current.rgb = lerp( current.rgb, 1.0, saturate( InstrumentLight( input.m_Uv, tex0.rgb, dialDx, dialDy ) * g_Weather2.yzw * g_Wet.w ) );
+#endif
 
 #ifndef NO_SNOW
     // '[Weather] SnowDebug': 1 = snow share as grey (white = full snow), 2 = face normal in track space as colour.

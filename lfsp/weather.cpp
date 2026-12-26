@@ -40,6 +40,8 @@ namespace lfsp_weather
     bool WeatherFx(float * out16);
     bool WeatherCar(float * out8);
     bool WeatherState(float * out8);
+    bool RoofAbove(const float * pos);
+    bool GroundBelow(const float * pos, float * height);
     void NoteFrontend();
     void Reload();
     int RoofHint();
@@ -1728,6 +1730,29 @@ bool lfsp_weather::WeatherState(float * out)
     out[4] = g_cover;
     out[5] = StormMode(g_effMode) ? g_stormDropWind : 0.0f;
     out[7] = (g_wetStep - g_wetStartStep) / 64.0f;
+    return true;
+}
+
+// A tunnel, a bridge or another surface of the track above this place: its road stays dry in the rain (tiresmoke.cpp).
+bool lfsp_weather::RoofAbove(const float * pos)
+{
+    CoverProbe probe;
+    std::memcpy(probe.pos, pos, sizeof(probe.pos));
+    ProbeCover(probe);
+    return probe.valid && probe.covered;
+}
+
+// Height of the nearest road or ground below this place (skidmarks.cpp).
+bool lfsp_weather::GroundBelow(const float * pos, float * height)
+{
+    CoverProbe probe;
+    std::memcpy(probe.pos, pos, sizeof(probe.pos));
+    ProbeCover(probe);
+    if (!probe.valid || !probe.haveGround)
+    {
+        return false;
+    }
+    *height = probe.ground;
     return true;
 }
 

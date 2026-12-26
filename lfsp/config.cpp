@@ -257,7 +257,7 @@ namespace lfsp
     int g_forceCops = 0;
     // [Debug] StateLog: menu and mode variables to the log on every change (StartStateLog)
     int g_stateLog = 0;
-    float g_exhaustStart = 45.0f, g_exhaustFull = 200.0f, g_exhaustMin = 0.25f, g_exhaustMax = 1.8f;
+    float g_exhaustStart = 15.0f, g_exhaustFull = 100.0f, g_exhaustMin = 0.7f, g_exhaustMax = 2.0f;
     float g_exhaustBack = 0.9f, g_exhaustSide = 0.62f, g_exhaustHeight = -0.05f;
     // Exhaust vapour without damage: standing (idle), in rain and in snow (cold air)
     float g_exhaustIdle = 0.12f, g_exhaustRain = 0.1f, g_exhaustSnow = 0.25f;
@@ -335,6 +335,7 @@ namespace lfsp
         g_trackFollowView = IniInt("World", "TrackRangeFollowsView", 1, ini) != 0 ? 1 : 0;
         g_skidMarks = std::clamp(static_cast<int>(IniInt("World", "SkidMarks", 120, ini)), 20, 127);
         g_skidRange = IniFloat("World", "SkidMarkRange", "200", 100.0f, 400.0f, ini);
+        g_skidSoil = IniInt("World", "SkidMarkSoil", 1, ini) != 0;
         g_trackDiag =lfsp_ini::IntMoved("Debug", "TrackDiag", "World", "TrackDiag", 0, ini);
         {
             const char * sec = lfsp_ini::Has("Debug", "TrackDiagKey", ini) || !lfsp_ini::Has("World", "TrackDiagKey", ini)
@@ -640,10 +641,10 @@ namespace lfsp
                 IniString("Damage", name, fallback, text, sizeof(text), ini);
                 return std::fmax(lo, std::fmin(static_cast<float>(std::atof(text)), hi));
             };
-            g_exhaustStart = readDamage("ExhaustSmokeStart", "45", 0.0f, 300.0f);
-            g_exhaustFull = readDamage("ExhaustSmokeFull", "200", 0.0f, 300.0f);
-            g_exhaustMin = readDamage("ExhaustSmokeMin", "0.25", 0.0f, 4.0f);
-            g_exhaustMax = readDamage("ExhaustSmokeMax", "1.8", 0.0f, 4.0f);
+            g_exhaustStart = readDamage("ExhaustSmokeStart", "15", 0.0f, 300.0f);
+            g_exhaustFull = readDamage("ExhaustSmokeFull", "100", 0.0f, 300.0f);
+            g_exhaustMin = readDamage("ExhaustSmokeMin", "0.7", 0.0f, 4.0f);
+            g_exhaustMax = readDamage("ExhaustSmokeMax", "2.0", 0.0f, 4.0f);
             g_exhaustBack = readDamage("ExhaustBack", "0.9", -3.0f, 3.0f);
             g_exhaustSide = readDamage("ExhaustSide", "0.62", -1.5f, 1.5f);
             g_exhaustHeight = readDamage("ExhaustHeight", "-0.05", -1.0f, 1.0f);

@@ -147,6 +147,31 @@ namespace dx11z
         }
     }
 
+    // How much of the sky a car sees, for the sheen of its paint: 1 in the open and in the shade of trees and rocks, 0 deep in a tunnel and
+    // in the menu. From the light by day at the car, which the bake has at night as well. 'layer' = its R3DCarLOD.
+    float Driver::CarSkyOpen( const void * layer )
+    {
+        if (layer == nullptr || m_TrackLight == nullptr || m_FlipCount - m_TrackLightFlip > 2u)
+            return 0.0f;
+        if (layer == m_CarSkyOpenLayer && m_CarSkyOpenFlip == m_FlipCount)
+            return m_CarSkyOpen;
+        m_CarSkyOpenLayer = layer;
+        m_CarSkyOpenFlip = m_FlipCount;
+        m_CarSkyOpen = 1.0f;
+        std::uint32_t model = 0, car = 0;
+        float place[3], light[3], lamps[3], night[3];
+        const BakeState & state = *m_Bake.m_State;
+        if (state.m_Share > 0.0f && SafeCopy( reinterpret_cast<const void *>(reinterpret_cast<std::uintptr_t>(layer) + MODEL_OF_LAYER), &model, sizeof( model ) ) && model != 0 &&
+            SafeCopy( reinterpret_cast<const void *>(model + CAR_OF_MODEL), &car, sizeof( car ) ) && car != 0 &&
+            SafeCopy( reinterpret_cast<const void *>(car + CAR_PLACE), place, sizeof( place ) ))
+            if (const float share = state.m_Cars.LightAt( place, light, lamps, night ) * state.m_Share; share > 0.0f)
+            {
+                const float grey = 0.30f * light[0] + 0.59f * light[1] + 0.11f * light[2];
+                m_CarSkyOpen = 1.0f + share * (std::clamp( (grey - 0.06f) / 0.16f, 0.0f, 1.0f ) - 1.0f);
+            }
+        return m_CarSkyOpen;
+    }
+
     // The lamps of the track at night for the draws of one car from here on, 'layer' = its R3DCarLOD, null = no car.
     void Driver::SetCarLamps( const void * layer, bool inside )
     {

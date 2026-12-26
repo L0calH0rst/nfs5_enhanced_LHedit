@@ -69,7 +69,7 @@ namespace lfsp
     {
         unsigned char * emitter = nullptr;
         float strength = 0.0f; // opacity factor on the colours of the game (1 = as in particle.ini)
-        float look = 0.0f;     // 0 dry/warm … 1 snow or engine damage (ExhaustDefine)
+        float look = 0.0f;     // 0 dry/warm … 1 snow, 2 … 3 engine damage (ExhaustDefine)
         float record[12] = {}; // +0 position, +0xC ground y, +0x10 axis x, +0x1C axis y, +0x28 tag
     };
 
@@ -163,13 +163,14 @@ namespace lfsp
 
     // Set the definition VehicleExhaust by [Damage], per pipe before tick and draw (all pipes share the definition).
     // look 0..1: dry and warm (0) the vapour evaporates fast and stays small, lifetime and end size
-    // kDryShare of ExhaustLifetime/ExhaustEndSize; cold (snow) and engine damage (1) the full values.
+    // kDryShare of ExhaustLifetime/ExhaustEndSize; cold (snow) the full values (1), a damaged engine more: 2 … 3 with the
+    // damage, thicker and longer clouds that are seen from behind the car while driving.
     // Reason (👤 picture 2026-12-07, calculation): at 2.5 s ~28 particles per pipe lay almost on top of each other (jet
     // slowed down after 0.6 m); at 4 % opacity each they gave about 90 % together.
     constexpr float kDryShare = 0.5f;
     void ExhaustDefine(unsigned char * def, float look)
     {
-        const float share = kDryShare + (1.0f - kDryShare) * std::fmin(1.0f, std::fmax(0.0f, look));
+        const float share = kDryShare + (1.0f - kDryShare) * std::fmin(3.0f, std::fmax(0.0f, look));
         const int life = std::max(4, static_cast<int>(g_exhaustLifetime * share / kExhaustDt + 0.5f));
         *reinterpret_cast<float *>(def + 0x08) = 0.02f;  // position ± x
         *reinterpret_cast<float *>(def + 0x10) = 0.02f;  // position ± z
@@ -263,6 +264,9 @@ namespace lfsp
         const float hurt = damage > g_exhaustStart ? g_exhaustMin + (g_exhaustMax - g_exhaustMin) * t : 0.0f;
         const float strength = hurt + steam;
         const int detail = *reinterpret_cast<int *>(0x6197E0);
+        // Smoke of a damaged engine: up to three times as many puffs at speed, else they lie metres apart.
+        const float * vel = reinterpret_cast<const float *>(car + kCarVel);
+        const float rate = kExhaustRate * (hurt > 0.0f ? 1.0f + std::fmin(2.0f, std::sqrt(vel[0] * vel[0] + vel[2] * vel[2]) / 15.0f) : 1.0f);
         const float vBack = g_exhaustSpeed * kExhaustDt;
         const float vUp = 0.05f * kExhaustDt; // hardly any lift at the pipe, the rising comes with time
 
@@ -323,7 +327,7 @@ namespace lfsp
                 g_exhaustColoursSaved = true;
             }
             p.strength = strength;
-            p.look = damage > g_exhaustStart ? 1.0f : cold;
+            p.look = damage > g_exhaustStart ? 2.0f + t : cold;
             ExhaustDefine(def, p.look);
             const float dx = p.record[0] - *reinterpret_cast<float *>(0x627EA4);
             const float dy = p.record[1] - *reinterpret_cast<float *>(0x627EA8);
@@ -332,7 +336,7 @@ namespace lfsp
             *reinterpret_cast<float *>(p.emitter + 0x30) = 0.0f; // vertical spread
             *reinterpret_cast<float *>(p.emitter + 0x34) = 1.0f;
             *reinterpret_cast<float *>(p.emitter + 0x38) = 0.0f;
-            *reinterpret_cast<float *>(p.emitter + 0x40) = kExhaustRate;
+            *reinterpret_cast<float *>(p.emitter + 0x40) = rate;
             *reinterpret_cast<float *>(p.emitter + 0x44) = 1.0f;
             *reinterpret_cast<int *>(p.emitter + 0x54) = std::max(1, kExhaustMaxParticles * detail / 256);
             *reinterpret_cast<int *>(p.emitter + 0x08) = 100;
@@ -387,14 +391,18 @@ namespace lfsp
                     ExhaustDefine(*reinterpret_cast<unsigned char **>(p.emitter + 0x24), p.look);
                     if (slot == 1 && g_exhaustColoursSaved)
                     {
-                        // opacity of this pipe: alpha of the game colours × strength
+                        // opacity of this pipe: alpha of the game colours × strength; burning oil is darker than steam
+                        const float tone = 1.0f - 0.45f * std::fmin(1.0f, std::fmax(0.0f, p.look - 2.0f) + (p.look > 1.5f ? 0.3f : 0.0f));
+                        const auto dim = [tone](std::uint32_t colour, int shift) {
+                            return static_cast<std::uint32_t>(static_cast<float>(colour >> shift & 0xFF) * tone + 0.5f) << shift;
+                        };
                         auto * def = *reinterpret_cast<unsigned char **>(p.emitter + 0x24);
                         for (int i = 0; i < 4; ++i)
                         {
                             const std::uint32_t c = g_exhaustColours[i];
                             const float a = static_cast<float>(c >> 24) * p.strength;
                             const std::uint32_t ai = static_cast<std::uint32_t>(std::fmin(255.0f, std::fmax(0.0f, a)) + 0.5f);
-                            *reinterpret_cast<std::uint32_t *>(def + 0x6C + 4 * i) = (ai << 24) | (c & 0x00FFFFFFu);
+                            *reinterpret_cast<std::uint32_t *>(def + 0x6C + 4 * i) = (ai << 24) | dim(c, 16) | dim(c, 8) | dim(c, 0);
                         }
                     }
                     auto ** vtbl = *reinterpret_cast<void ***>(p.emitter);

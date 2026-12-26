@@ -40,6 +40,7 @@ namespace lfsp_weather
     void NoteFrontend();
     int RoofHint();
     bool WeatherState(float * out8);
+    bool GroundBelow(const float * pos, float * height);
 }
 
 namespace lfsp_coverage
@@ -676,6 +677,7 @@ namespace lfsp
     // skidmarks.cpp
     extern int g_skidMarks;    // pieces per square of the track
     extern float g_skidRange;  // metres
+    extern bool g_skidSoil;    // torn earth in grass and dirt, soft ends
     void InstallSkidMarks();
 
     // debug_model.cpp

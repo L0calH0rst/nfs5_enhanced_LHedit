@@ -62,6 +62,7 @@ namespace dx11z
         m_CarDepthPass = mask;
         m_CarDepthPart = -1;
         m_PartShareCount = room ? 0 : AskPartShares( object, m_PartShares );
+        GaugeBegin( room ? nullptr : object );
 
         if (m_ConfigCarRefl <= 0)
             return previous;
@@ -157,6 +158,10 @@ namespace dx11z
     {
         SetPartShare( -1 );
         m_PartShareCount = 0;
+        if (m_GaugeCar)
+            Flush(); // the last batch may be instruments
+        m_GaugeCar = false;
+        m_GaugeDraw = 0;
         // B42: the glass of this call after all its other parts (before the reflections of the call).
         if (!m_GlassMarks.empty())
         {
@@ -186,7 +191,7 @@ namespace dx11z
     {
         SetPartShare( part );
         // B42: the batch so far belongs to the part before (glass is kept by part).
-        if (m_ConfigCarGlassLast && m_CarDepthDraw)
+        if ((m_ConfigCarGlassLast || m_GaugeCar) && m_CarDepthDraw)
             Flush();
         m_CarDepthPart = part >= 0 ? part << 8 | (variant & 0xFF) : -1;
         if (m_ConfigCarRefl <= 0 || m_CarLodMask == 0)
